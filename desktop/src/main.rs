@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod archive;
+mod map;
 mod monitor;
 mod server;
 
@@ -45,6 +46,7 @@ fn main() -> eframe::Result {
 enum View {
     Live,
     History,
+    Map,
 }
 
 type SaveResult = Result<(Entry, Option<String>), String>;
@@ -82,6 +84,11 @@ struct Dashboard {
     locations: BTreeMap<Ipv4Addr, server::Location>,
     server_message: String,
     observed_since: BTreeMap<String, (Timestamp, Timestamp)>,
+    map_period: map::Period,
+    map_heat: bool,
+    map_selected: Option<String>,
+    map_lookup: Option<mpsc::Receiver<Vec<(Ipv4Addr, server::Location)>>>,
+    map_message: String,
 }
 
 impl Dashboard {
@@ -138,6 +145,11 @@ impl Dashboard {
             locations,
             server_message: String::new(),
             observed_since: BTreeMap::new(),
+            map_period: map::Period::All,
+            map_heat: false,
+            map_selected: None,
+            map_lookup: None,
+            map_message: String::new(),
         };
         app.reload();
         app
@@ -154,6 +166,27 @@ impl Dashboard {
     }
 
     fn refresh(&mut self) {
+        if let Some(result) = self.map_lookup.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok(locations) => {
+                    self.map_message =
+                        format!("Resolved {} archived IP locations.", locations.len());
+                    self.locations.extend(locations);
+                    if let Some(error) = self
+                        .workspace
+                        .as_deref()
+                        .and_then(|root| server::save_locations(root, &self.locations).err())
+                    {
+                        self.map_message = error;
+                    }
+                    self.map_lookup = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.map_lookup = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if let Some(result) = self.ping_request.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
                 Ok(ping) => {
@@ -733,6 +766,90 @@ impl Dashboard {
             });
         });
     }
+
+    fn map(&mut self, ui: &mut egui::Ui) {
+        ui.heading(RichText::new("Server locations").size(33.0).strong());
+        ui.label(RichText::new("Estimated IP locations for reviewed sessions with an identified gameplay endpoint.").color(MUTED));
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.map_period, map::Period::All, "All time");
+            ui.selectable_value(&mut self.map_period, map::Period::Month, "30 days");
+            ui.selectable_value(&mut self.map_period, map::Period::Week, "7 days");
+            ui.separator();
+            ui.selectable_value(&mut self.map_heat, false, "Pins");
+            ui.selectable_value(&mut self.map_heat, true, "Density");
+        });
+        let data = map::aggregate(&self.entries, &self.locations, self.map_period);
+        panel().show(ui, |ui| {
+            if let Some(index) = map::draw(ui, &data.points, self.map_heat) {
+                self.map_selected = Some(data.points[index].label.clone());
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(MINT, "No reported loss");
+                ui.colored_label(AMBER, "Includes reported loss");
+                ui.label(format!(
+                    "{} mapped · {} missing a location",
+                    data.mapped_sessions, data.unmapped_sessions
+                ));
+            });
+        });
+        if !data.missing.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        self.map_lookup.is_none(),
+                        egui::Button::new("Look up unmapped IPs with IPinfo"),
+                    )
+                    .clicked()
+                {
+                    let missing: Vec<_> = data.missing.iter().copied().take(12).collect();
+                    let (tx, rx) = mpsc::channel();
+                    self.map_lookup = Some(rx);
+                    self.map_message = format!("Looking up {} archived IPs…", missing.len());
+                    std::thread::spawn(move || {
+                        let locations = missing
+                            .into_iter()
+                            .filter_map(|ip| server::lookup(ip).ok().map(|location| (ip, location)))
+                            .collect();
+                        let _ = tx.send(locations);
+                    });
+                }
+                ui.label(
+                    RichText::new("Sends up to 12 archived endpoint IPs per click.")
+                        .color(MUTED)
+                        .small(),
+                );
+            });
+        }
+        if !self.map_message.is_empty() {
+            ui.label(&self.map_message);
+        }
+        for point in &data.points {
+            let expanded = self.map_selected.as_deref() == Some(&point.label);
+            ui.horizontal_wrapped(|ui| {
+                let text = format!(
+                    "{} · {} sessions · {} with reported loss",
+                    point.label, point.sessions, point.spikes
+                );
+                if ui.selectable_label(expanded, text).clicked() {
+                    self.map_selected = if expanded {
+                        None
+                    } else {
+                        Some(point.label.clone())
+                    };
+                }
+                if expanded {
+                    for key in &point.endpoints {
+                        if ui.button(key).clicked() {
+                            self.selected_server = Some(key.clone());
+                            self.server_message.clear();
+                        }
+                    }
+                }
+            });
+        }
+        ui.label(RichText::new("Basemap: Natural Earth").color(MUTED).small());
+    }
 }
 
 impl eframe::App for Dashboard {
@@ -746,6 +863,7 @@ impl eframe::App for Dashboard {
                     ui.separator();
                     ui.selectable_value(&mut self.view, View::Live, "Live");
                     ui.selectable_value(&mut self.view, View::History, "History");
+                    ui.selectable_value(&mut self.view, View::Map, "Map");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(capture) = &self.capture {
                             ui.label(format_duration(
@@ -826,6 +944,7 @@ impl eframe::App for Dashboard {
                 egui::ScrollArea::vertical().show(ui, |ui| match self.view {
                     View::Live => self.live(ui),
                     View::History => self.history(ui),
+                    View::Map => self.map(ui),
                 });
             });
         self.show_server(ctx);
