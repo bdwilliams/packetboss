@@ -2,6 +2,7 @@
 
 mod archive;
 mod monitor;
+mod server;
 
 use archive::Entry;
 use eframe::egui::{
@@ -10,6 +11,7 @@ use eframe::egui::{
 use monitor::{Capture, Endpoint, Event, Method, Probe, Timestamp};
 use std::{
     collections::{BTreeMap, VecDeque},
+    net::Ipv4Addr,
     path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
@@ -58,7 +60,6 @@ struct Dashboard {
     candidate: Option<Endpoint>,
     events: Vec<Event>,
     notes: VecDeque<Event>,
-    displayed_server_started: Option<Timestamp>,
     burst_active: bool,
     router_status: String,
     message: String,
@@ -74,6 +75,13 @@ struct Dashboard {
     selected_entry: Option<usize>,
     selected_capture: Option<String>,
     history_probe: Vec<Probe>,
+    selected_server: Option<String>,
+    server_ping: Option<(Ipv4Addr, Option<f64>, Timestamp)>,
+    ping_request: Option<mpsc::Receiver<(Ipv4Addr, Option<f64>, Timestamp)>>,
+    location_request: Option<mpsc::Receiver<(Ipv4Addr, Result<server::Location, String>)>>,
+    locations: BTreeMap<Ipv4Addr, server::Location>,
+    server_message: String,
+    observed_since: BTreeMap<String, (Timestamp, Timestamp)>,
 }
 
 impl Dashboard {
@@ -93,6 +101,10 @@ impl Dashboard {
             },
             Err(error) => (None, None, error),
         };
+        let locations = workspace
+            .as_deref()
+            .map(server::load_locations)
+            .unwrap_or_default();
         let mut app = Self {
             workspace,
             settings,
@@ -105,7 +117,6 @@ impl Dashboard {
             candidate: None,
             events: Vec::new(),
             notes: VecDeque::new(),
-            displayed_server_started: None,
             burst_active: false,
             router_status: String::new(),
             last_refresh: Instant::now() - Duration::from_secs(5),
@@ -120,6 +131,13 @@ impl Dashboard {
             selected_entry: None,
             selected_capture: None,
             history_probe: Vec::new(),
+            selected_server: None,
+            server_ping: None,
+            ping_request: None,
+            location_request: None,
+            locations,
+            server_message: String::new(),
+            observed_since: BTreeMap::new(),
         };
         app.reload();
         app
@@ -136,6 +154,39 @@ impl Dashboard {
     }
 
     fn refresh(&mut self) {
+        if let Some(result) = self.ping_request.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok(ping) => {
+                    self.server_ping = Some(ping);
+                    self.ping_request = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ping_request = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = self.location_request.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok((address, Ok(location))) => {
+                    self.locations.insert(address, location);
+                    self.server_message = self
+                        .workspace
+                        .as_deref()
+                        .and_then(|root| server::save_locations(root, &self.locations).err())
+                        .unwrap_or_default();
+                    self.location_request = None;
+                }
+                Ok((_, Err(error))) => {
+                    self.server_message = error;
+                    self.location_request = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.location_request = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if let Some(receiver) = &self.saving {
             match receiver.try_recv() {
                 Ok(result) => {
@@ -186,22 +237,25 @@ impl Dashboard {
             }
         }
         let time = monitor::now();
-        let next = monitor::candidate(&self.endpoints, time).cloned();
-        match (&self.candidate, &next) {
-            (Some(old), Some(new)) if old.key() == new.key() => {}
-            (_, Some(new)) => {
-                self.displayed_server_started = self
-                    .endpoints
-                    .iter()
-                    .filter(|row| {
-                        row.key() == new.key() && (new.time - row.time).num_seconds() <= 25
-                    })
-                    .map(|row| row.time)
-                    .min();
+        self.observed_since
+            .retain(|_, (_, last)| (time - *last).num_seconds() <= 60);
+        for endpoint in self
+            .endpoints
+            .iter()
+            .filter(|endpoint| (time - endpoint.time).num_seconds() <= 26)
+        {
+            let age = self
+                .observed_since
+                .entry(endpoint.key())
+                .or_insert((endpoint.time, endpoint.time));
+            if endpoint.time > age.1 {
+                if (endpoint.time - age.1).num_seconds() > 25 {
+                    age.0 = endpoint.time;
+                }
+                age.1 = endpoint.time;
             }
-            _ => self.displayed_server_started = None,
         }
-        self.candidate = next;
+        self.candidate = monitor::candidate(&self.endpoints, time).cloned();
         let burst = monitor::detect_burst(&self.probes, time);
         if let Some(summary) = burst.filter(|_| !self.burst_active) {
             self.add_event(summary.to_owned());
@@ -259,7 +313,7 @@ impl Dashboard {
         });
     }
 
-    fn session_header(&self, ui: &mut egui::Ui) {
+    fn session_header(&mut self, ui: &mut egui::Ui) {
         panel().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
@@ -283,12 +337,174 @@ impl Dashboard {
                         ))
                         .color(MUTED),
                     );
+                    if ui.button("Server details").clicked() {
+                        self.selected_server = Some(candidate.key());
+                        self.server_message.clear();
+                    }
+                } else if let Some(endpoint) = self
+                    .endpoints
+                    .iter()
+                    .rev()
+                    .find(|endpoint| (monitor::now() - endpoint.time).num_seconds() <= 25)
+                {
+                    if ui.button("Observed servers").clicked() {
+                        self.selected_server = Some(endpoint.key());
+                        self.server_message.clear();
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(&self.router_status).color(MUTED).small());
                 });
             });
+            if let Some(endpoint) = &self.candidate {
+                let key = endpoint.key();
+                let spikes = server::associated(&self.entries, &key)
+                    .filter(|entry| entry.outcome.as_deref() == Some("spike"))
+                    .count();
+                if spikes > 0 {
+                    ui.label(
+                        RichText::new(format!(
+                            "Watch: {spikes} prior {} with reported loss on this endpoint",
+                            if spikes == 1 { "session" } else { "sessions" }
+                        ))
+                        .color(AMBER)
+                        .strong(),
+                    );
+                }
+            }
         });
+    }
+
+    fn show_server(&mut self, ctx: &egui::Context) {
+        let Some(mut key) = self.selected_server.clone() else {
+            return;
+        };
+        let mut open = true;
+        let active: std::collections::BTreeSet<_> = self
+            .endpoints
+            .iter()
+            .filter(|endpoint| (monitor::now() - endpoint.time).num_seconds() <= 25)
+            .map(Endpoint::key)
+            .collect();
+        egui::Window::new("Server details")
+            .open(&mut open)
+            .default_width(470.0)
+            .show(ctx, |ui| {
+                egui::ComboBox::from_id_salt("active_server")
+                    .selected_text(&key)
+                    .show_ui(ui, |ui| {
+                        for choice in &active {
+                            ui.selectable_value(&mut key, choice.clone(), choice);
+                        }
+                    });
+                let Some(ip) = server::endpoint_address(&key) else {
+                    return;
+                };
+                if let Some((start, last)) = self.observed_since.get(&key) {
+                    if (monitor::now() - *last).num_seconds() <= 25 {
+                        ui.label(format!(
+                            "Observed for {} · last seen {}",
+                            format_duration((*last - *start).num_seconds()),
+                            last.format("%H:%M:%S")
+                        ));
+                    } else {
+                        ui.label("This endpoint is no longer being observed.");
+                    }
+                } else {
+                    ui.label("No current router observation for this endpoint.");
+                }
+                if let Some(location) = self.locations.get(&ip) {
+                    ui.label(format!("Estimated location: {}", location.label()));
+                    if !location.network.is_empty() {
+                        ui.label(format!("Network: {}", location.network));
+                    }
+                } else {
+                    ui.label("Estimated location: unavailable");
+                    if ui
+                        .add_enabled(
+                            self.location_request.is_none(),
+                            egui::Button::new("Look up with IPinfo"),
+                        )
+                        .clicked()
+                    {
+                        let (tx, rx) = mpsc::channel();
+                        self.location_request = Some(rx);
+                        self.server_message = "Looking up endpoint location…".into();
+                        std::thread::spawn(move || {
+                            let _ = tx.send((ip, server::lookup(ip)));
+                        });
+                    }
+                }
+                ui.label(
+                    RichText::new(
+                        "IP geolocation is approximate. Lookup sends this endpoint IP to IPinfo.",
+                    )
+                    .color(MUTED)
+                    .small(),
+                );
+                if let Some((_, reply, time)) =
+                    self.server_ping.filter(|(address, _, _)| *address == ip)
+                {
+                    let result = reply
+                        .map(|ms| format!("{ms:.1} ms"))
+                        .unwrap_or_else(|| "No ICMP reply".into());
+                    ui.label(format!(
+                        "Direct ICMP: {result} · {}",
+                        time.format("%H:%M:%S")
+                    ));
+                } else {
+                    ui.label("Direct ICMP: no measurement");
+                }
+                if ui
+                    .add_enabled(
+                        self.ping_request.is_none(),
+                        egui::Button::new("Ping endpoint"),
+                    )
+                    .clicked()
+                {
+                    let (tx, rx) = mpsc::channel();
+                    self.ping_request = Some(rx);
+                    std::thread::spawn(move || {
+                        let _ = tx.send((ip, monitor::ping(ip), monitor::now()));
+                    });
+                }
+                ui.label(
+                    RichText::new("Direct ICMP measures echo RTT when the endpoint responds.")
+                        .color(MUTED)
+                        .small(),
+                );
+                if !self.server_message.is_empty() {
+                    ui.label(RichText::new(&self.server_message).color(AMBER));
+                }
+                ui.separator();
+                let entries: Vec<_> = server::associated(&self.entries, &key).collect();
+                let spikes = entries
+                    .iter()
+                    .filter(|entry| entry.outcome.as_deref() == Some("spike"))
+                    .count();
+                let clear = entries
+                    .iter()
+                    .filter(|entry| entry.outcome.as_deref() == Some("clear"))
+                    .count();
+                ui.heading("Previous sessions");
+                ui.label(format!(
+                    "{} reviewed · {spikes} with reported loss · {clear} reported clear",
+                    entries.len()
+                ));
+                egui::ScrollArea::vertical()
+                    .id_salt("server_history")
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        for entry in entries {
+                            ui.label(format!(
+                                "{} · {}",
+                                entry.title,
+                                entry.outcome.as_deref().unwrap_or("unreported")
+                            ));
+                        }
+                    });
+            });
+        self.selected_server = open.then_some(key);
     }
 
     fn live(&mut self, ui: &mut egui::Ui) {
@@ -496,6 +712,12 @@ impl Dashboard {
                     .and_then(|index| self.entries.get(index))
                 {
                     ui.heading(&entry.title);
+                    if let Some(endpoint) = &entry.endpoint {
+                        if ui.button(format!("Server details · {endpoint}")).clicked() {
+                            self.selected_server = Some(endpoint.clone());
+                            self.server_message.clear();
+                        }
+                    }
                     for detail in &entry.details {
                         ui.label(detail);
                     }
@@ -606,6 +828,7 @@ impl eframe::App for Dashboard {
                     View::History => self.history(ui),
                 });
             });
+        self.show_server(ctx);
         if ctx.input(|input| input.viewport().close_requested())
             && (self.capture.is_some() || self.saving.is_some())
         {

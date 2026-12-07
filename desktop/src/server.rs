@@ -1,0 +1,157 @@
+use crate::{archive::Entry, monitor};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fs, net::Ipv4Addr, path::Path};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Location {
+    pub city: String,
+    pub region: String,
+    pub country: String,
+    pub network: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+impl Location {
+    pub fn label(&self) -> String {
+        [&self.city, &self.region, &self.country]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+pub fn endpoint_address(key: &str) -> Option<Ipv4Addr> {
+    let (address, port) = key.rsplit_once(':')?;
+    port.parse::<u16>().ok().filter(|port| *port != 0)?;
+    address.parse().ok()
+}
+
+pub fn associated<'a>(entries: &'a [Entry], key: &str) -> impl Iterator<Item = &'a Entry> {
+    let key = key.to_owned();
+    entries
+        .iter()
+        .filter(move |entry| entry.endpoint.as_deref() == Some(key.as_str()))
+}
+
+pub fn load_locations(workspace: &Path) -> BTreeMap<Ipv4Addr, Location> {
+    let mut locations: BTreeMap<Ipv4Addr, Location> =
+        fs::read(workspace.join("work/packetboss-locations.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+    for address in [
+        Ipv4Addr::new(144, 202, 75, 26),
+        Ipv4Addr::new(155, 138, 254, 143),
+    ] {
+        locations.entry(address).or_insert_with(|| Location {
+            city: "Dallas".into(),
+            region: "Texas".into(),
+            country: "US".into(),
+            network: "Vultr (AS20473)".into(),
+            lat: 32.78,
+            lon: -96.80,
+        });
+    }
+    locations
+}
+
+pub fn save_locations(
+    workspace: &Path,
+    locations: &BTreeMap<Ipv4Addr, Location>,
+) -> Result<(), String> {
+    let directory = workspace.join("work");
+    let file = directory.join("packetboss-locations.json");
+    let temporary = directory.join("packetboss-locations.tmp");
+    let data = serde_json::to_vec_pretty(locations).map_err(|error| error.to_string())?;
+    fs::write(&temporary, data).map_err(|error| error.to_string())?;
+    fs::rename(temporary, file).map_err(|error| error.to_string())
+}
+
+fn public_address(ip: Ipv4Addr) -> bool {
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || ip.is_broadcast()
+        || ip.is_unspecified()
+        || ip.octets()[0] == 0
+        || ip.octets()[0] >= 240
+        || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1])))
+}
+
+pub fn lookup(ip: Ipv4Addr) -> Result<Location, String> {
+    if !public_address(ip) {
+        return Err("This endpoint has no public IP location.".into());
+    }
+    let output = monitor::quiet("curl")
+        .args([
+            "-q",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "5",
+            "--proto",
+            "=https",
+            "--max-filesize",
+            "65536",
+        ])
+        .arg(format!("https://ipinfo.io/{ip}/json"))
+        .output()
+        .map_err(|error| format!("Location lookup requires curl: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "IPinfo lookup unavailable: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let field = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+    };
+    let (lat, lon) = field("loc")
+        .split_once(',')
+        .ok_or("IPinfo returned no coordinates")?;
+    let lat: f64 = lat.parse().map_err(|_| "Invalid latitude")?;
+    let lon: f64 = lon.parse().map_err(|_| "Invalid longitude")?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return Err("Invalid coordinates".into());
+    }
+    Ok(Location {
+        city: field("city").into(),
+        region: field("region").into(),
+        country: field("country").into(),
+        network: field("org").into(),
+        lat,
+        lon,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn matches_exact_endpoint() {
+        let entries = [
+            Entry {
+                endpoint: Some("203.0.113.3:1234".into()),
+                ..Default::default()
+            },
+            Entry {
+                endpoint: Some("203.0.113.3:5678".into()),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(associated(&entries, "203.0.113.3:1234").count(), 1);
+        assert!(!public_address("192.168.50.1".parse().unwrap()));
+        assert!(public_address("144.202.75.26".parse().unwrap()));
+    }
+}
