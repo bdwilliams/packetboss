@@ -26,12 +26,17 @@ const MUTED: Color32 = Color32::from_rgb(173, 193, 216);
 const MINT: Color32 = Color32::from_rgb(101, 243, 176);
 const BLUE: Color32 = Color32::from_rgb(112, 172, 237);
 const AMBER: Color32 = Color32::from_rgb(255, 183, 76);
+const APP_ICON: &[u8] = include_bytes!("../assets/packetboss.png");
 
 fn main() -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1240.0, 820.0])
+        .with_min_inner_size([840.0, 620.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1240.0, 820.0])
-            .with_min_inner_size([840.0, 620.0]),
+        viewport,
         vsync: true,
         ..Default::default()
     };
@@ -52,6 +57,7 @@ enum View {
 type SaveResult = Result<(Entry, Option<String>), String>;
 
 struct Dashboard {
+    icon: Option<egui::TextureHandle>,
     workspace: Option<PathBuf>,
     settings: Option<monitor::Settings>,
     capture: Option<Capture>,
@@ -113,6 +119,18 @@ impl Dashboard {
             .map(server::load_locations)
             .unwrap_or_default();
         let mut app = Self {
+            icon: eframe::icon_data::from_png_bytes(APP_ICON)
+                .ok()
+                .map(|icon| {
+                    ctx.load_texture(
+                        "PacketBoss mark",
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [icon.width as usize, icon.height as usize],
+                            &icon.rgba,
+                        ),
+                        egui::TextureOptions::LINEAR,
+                    )
+                }),
             workspace,
             settings,
             message,
@@ -859,6 +877,9 @@ impl eframe::App for Dashboard {
             .frame(Frame::new().fill(BACKGROUND).inner_margin(14))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if let Some(icon) = &self.icon {
+                        ui.image((icon.id(), vec2(26.0, 26.0)));
+                    }
                     ui.label(RichText::new("PacketBoss").size(25.0).strong());
                     ui.separator();
                     ui.selectable_value(&mut self.view, View::Live, "Live");

@@ -2,9 +2,12 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.2] - 2026-12-06
+
 ### Added
 
-- A changelog for readers comparing PacketBoss builds. GitHub release drafts use the matching version section and include this file.
+- A PacketBoss icon for the desktop window, Windows executable, and macOS application bundle.
+- Version-specific notes in GitHub release drafts, with this changelog available as a download.
 
 ## [3.0.0-alpha.1] - 2026-12-06
 
