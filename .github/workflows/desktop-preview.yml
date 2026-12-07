@@ -113,16 +113,30 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: packages
           merge-multiple: true
       - name: Create cross-platform prerelease draft
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(find packages -maxdepth 1 -type f | wc -l)" -eq 8
-          (cd packages && sha256sum -c -- *.sha256)
-          gh release create "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --prerelease --title "PacketBoss ${GITHUB_REF_NAME#desktop-v}" \
-            --notes "Native desktop preview. Unsigned Windows, macOS and Linux packages. Verify downloads with the matching SHA-256 file."
+          $files = @(Get-ChildItem -File packages)
+          $checksums = @($files | Where-Object Name -like '*.sha256')
+          if ($files.Count -ne 8 -or $checksums.Count -ne 4) { throw 'Expected four binaries and four checksums.' }
+          foreach ($checksum in $checksums) {
+            $binary = $checksum.FullName.Substring(0, $checksum.FullName.Length - '.sha256'.Length)
+            $expected = ((Get-Content $checksum.FullName -Raw).Trim() -split '\s+')[0]
+            if ((Get-FileHash $binary -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch for $binary." }
+          }
+          $version = $env:GITHUB_REF_NAME.Substring('desktop-v'.Length)
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          ./Release-Notes.ps1 -Version $version -OutputPath $notes
+          $assets = @($files.FullName) + 'CHANGELOG.md'
+          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft --prerelease `
+            --title "PacketBoss $version" --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the release draft.' }

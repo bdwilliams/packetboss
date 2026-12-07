@@ -1,0 +1,36 @@
+# Changelog
+
+## [Unreleased]
+
+### Added
+
+- A changelog for readers comparing PacketBoss builds. GitHub release drafts use the matching version section and include this file.
+
+## [3.0.0-alpha.1] - 2026-12-06
+
+### Added
+
+- Rust desktop preview for Windows x64, macOS on Apple Silicon and Intel, and Linux x64.
+- A second-monitor live view with recording status, current endpoint, recent probe metrics, synchronized charts, and a session event timeline.
+- Server details with on-demand direct ICMP, approximate IP location, observed connection duration, and the loss history for the exact endpoint.
+- An archive map with pins and session density by region, date filters, and explicit lookup for unmapped locations.
+- Configurable router connection tracking for other games, including Minecraft servers on a known TCP or UDP port.
+
+### Changed
+
+- Live monitoring uses a bounded sample window and leaves complete capture data on disk for history and export.
+- Native previews use the existing capture workspace and can refresh the legacy HTML dashboard when its builder is available.
+
+### Preview limitations
+
+- Exact endpoint firewall rules remain available in the Windows 2.x app.
+- Router observations identify connection candidates. They do not provide the game's internal match ID or loss counter.
+
+## [2.0.0] - 2026-12-06
+
+### Added
+
+- Standalone Windows desktop utility with native charts, active game connections, burst notices, and manual incident marking.
+- Searchable session history and Markdown reports, with an optional refresh of the legacy HTML dashboard.
+- Windows Firewall controls for a selected remote UDP endpoint.
+- A build-and-test workflow that creates a draft release with a portable executable and SHA-256 checksum.

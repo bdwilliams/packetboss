@@ -34,7 +34,9 @@ jobs:
           PACKETBOSS_ASSET: ${{ steps.package.outputs.asset }}
           PACKETBOSS_CHECKSUM: ${{ steps.package.outputs.checksum }}
         run: |
-          gh release create $env:GITHUB_REF_NAME $env:PACKETBOSS_ASSET $env:PACKETBOSS_CHECKSUM `
-            --repo $env:GITHUB_REPOSITORY --verify-tag --draft --generate-notes `
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          ./Release-Notes.ps1 -Version $env:GITHUB_REF_NAME.Substring(1) -OutputPath $notes
+          gh release create $env:GITHUB_REF_NAME $env:PACKETBOSS_ASSET $env:PACKETBOSS_CHECKSUM CHANGELOG.md `
+            --repo $env:GITHUB_REPOSITORY --verify-tag --draft --notes-file $notes `
             --title "PacketBoss $env:GITHUB_REF_NAME"
           if ($LASTEXITCODE -ne 0) { throw 'Could not create the release draft.' }
