@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    tags: ['desktop-v*']
     paths:
       - 'desktop/**'
       - '.github/workflows/desktop-preview.yml'
@@ -50,22 +51,78 @@ jobs:
         run: cargo test --locked
       - name: Build
         run: cargo build --locked --release
-      - name: Upload Windows executable
+      - name: Read package version
+        id: metadata
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($LASTEXITCODE -ne 0 -or !$version) { throw 'Cannot determine Cargo version.' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "desktop-v$version") {
+            throw "The tag does not match Cargo version $version."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          New-Item -ItemType Directory -Path "${{ runner.temp }}/package" -Force | Out-Null
+      - name: Package Windows executable
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: packetboss-${{ matrix.platform }}
-          path: desktop/target/release/packetboss.exe
-          if-no-files-found: error
-      - name: Package Unix executable
-        if: runner.os != 'Windows'
+        shell: pwsh
         env:
+          PACKAGE: ${{ runner.temp }}/package
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: Copy-Item target/release/packetboss.exe (Join-Path $env:PACKAGE "PacketBoss-$env:VERSION-windows-x64.exe")
+      - name: Package Linux executable
+        if: runner.os == 'Linux'
+        env:
+          PACKAGE: ${{ runner.temp }}/package
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: tar -C target/release -czf "$PACKAGE/PacketBoss-$VERSION-linux-x64.tar.gz" packetboss
+      - name: Package macOS application
+        if: runner.os == 'macOS'
+        env:
+          PACKAGE: ${{ runner.temp }}/package
+          VERSION: ${{ steps.metadata.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
-        run: tar -C target/release -czf "packetboss-${PLATFORM}.tar.gz" packetboss
-      - name: Upload Unix executable
-        if: runner.os != 'Windows'
+        run: |
+          app="$RUNNER_TEMP/PacketBoss.app"
+          mkdir -p "$app/Contents/MacOS"
+          install -m 755 target/release/packetboss "$app/Contents/MacOS/packetboss"
+          /usr/bin/plutil -create xml1 "$app/Contents/Info.plist"
+          /usr/bin/plutil -insert CFBundleExecutable -string packetboss "$app/Contents/Info.plist"
+          /usr/bin/plutil -insert CFBundleIdentifier -string app.packetboss.desktop "$app/Contents/Info.plist"
+          /usr/bin/plutil -insert CFBundleName -string PacketBoss "$app/Contents/Info.plist"
+          /usr/bin/plutil -insert CFBundlePackageType -string APPL "$app/Contents/Info.plist"
+          /usr/bin/plutil -insert CFBundleShortVersionString -string "${VERSION%%-*}" "$app/Contents/Info.plist"
+          /usr/bin/ditto -c -k --keepParent "$app" "$PACKAGE/PacketBoss-$VERSION-$PLATFORM.zip"
+      - name: Generate checksum
+        shell: pwsh
+        run: |
+          $asset = Get-ChildItem -File "${{ runner.temp }}/package"
+          if (@($asset).Count -ne 1) { throw 'Expected exactly one package.' }
+          $hash = (Get-FileHash $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($asset.Name)" | Set-Content "$($asset.FullName).sha256" -Encoding ascii
+      - name: Upload preview package
         uses: actions/upload-artifact@v4
         with:
           name: packetboss-${{ matrix.platform }}
-          path: desktop/packetboss-${{ matrix.platform }}.tar.gz
+          path: ${{ runner.temp }}/package/*
           if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Create cross-platform prerelease draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(find packages -maxdepth 1 -type f | wc -l)" -eq 8
+          (cd packages && sha256sum -c -- *.sha256)
+          gh release create "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --prerelease --title "PacketBoss ${GITHUB_REF_NAME#desktop-v}" \
+            --notes "Native desktop preview. Unsigned Windows, macOS and Linux packages. Verify downloads with the matching SHA-256 file."
