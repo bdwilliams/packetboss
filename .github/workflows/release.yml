@@ -1,0 +1,40 @@
+name: PacketBoss release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: packetboss-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build, verify, and package the executable
+        id: package
+        shell: powershell
+        run: |
+          $package = .\Package-Release.ps1 -ExpectedTag $env:GITHUB_REF_NAME
+          "asset=$($package.Asset)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "checksum=$($package.Checksum)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Create a draft release with both downloads
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKETBOSS_ASSET: ${{ steps.package.outputs.asset }}
+          PACKETBOSS_CHECKSUM: ${{ steps.package.outputs.checksum }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME $env:PACKETBOSS_ASSET $env:PACKETBOSS_CHECKSUM `
+            --repo $env:GITHUB_REPOSITORY --verify-tag --draft --generate-notes `
+            --title "PacketBoss $env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the release draft.' }
