@@ -53,3 +53,11 @@ Keep local workspace paths, capture files, and router credentials out of Git. Th
 Set the version in src/AssemblyInfo.cs and commit it. Push the matching tag, such as v2.1.0, to trigger the Windows release workflow. The workflow builds from that tag, runs the native self-test, and creates a draft GitHub release containing the portable EXE and a SHA-256 checksum. Review the draft and its assets before publishing. Keep binaries out of Git history and use a new version for a replacement release.
 
 For a local release candidate, run Package-Release.ps1 in Windows PowerShell. It produces the same versioned EXE and checksum under dist. The release is unsigned. Compare the download with the accompanying checksum to verify it matches the published file.
+
+## Rust desktop preview
+
+The next PacketBoss desktop app lives in desktop/. It uses Rust with egui and OpenGL for the same native interface across Windows, macOS, and Linux. It samples on background workers, retains a bounded live window, and writes full captures to the existing workspace format.
+
+From desktop/, run cargo test --locked and cargo run --release --locked. The Rust desktop build workflow produces preview artifacts for Windows x64, macOS Apple silicon and Intel, and Linux x64. These preview builds are separate from the published Windows release channel.
+
+On Linux and macOS, PacketBoss uses the system ping utility for ICMP. Automatic endpoint tracking requires SSH access to a router exposing Linux connection tracking. In work/packetboss-settings.json, set router and client to your IPv4 addresses. For a Minecraft Java server using the default port, set transport to "tcp", local_port to null, and remote_port to 25565. Use the actual server port for a non-default setup. Core probes do not need router SSH.

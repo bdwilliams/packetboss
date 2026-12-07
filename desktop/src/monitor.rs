@@ -1,0 +1,713 @@
+use chrono::{DateTime, FixedOffset, Local};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs::{self, File},
+    io,
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub type Timestamp = DateTime<FixedOffset>;
+
+pub fn now() -> Timestamp {
+    Local::now().fixed_offset()
+}
+
+pub fn csv_time(time: Timestamp) -> String {
+    time.format("%Y-%m-%d %H:%M:%S%.3f %:z").to_string()
+}
+
+pub fn parse_time(value: &str) -> Option<Timestamp> {
+    DateTime::parse_from_rfc3339(value)
+        .or_else(|_| DateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f %:z"))
+        .ok()
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub router: Ipv4Addr,
+    pub isp_first_hop: Option<Ipv4Addr>,
+    pub isp_upstream: Option<Ipv4Addr>,
+    pub client: Ipv4Addr,
+    pub ssh_user: String,
+    pub transport: String,
+    pub local_port: Option<u16>,
+    pub remote_port: Option<u16>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            router: Ipv4Addr::new(192, 168, 50, 1),
+            isp_first_hop: None,
+            isp_upstream: None,
+            client: Ipv4Addr::new(192, 168, 50, 23),
+            ssh_user: "routeradmin".into(),
+            transport: "udp".into(),
+            local_port: Some(3074),
+            remote_port: None,
+        }
+    }
+}
+
+impl Settings {
+    pub fn read(workspace: &Path) -> Result<Self, String> {
+        let work = workspace.join("work");
+        match fs::read(work.join("packetboss-settings.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| format!("Invalid monitor settings: {error}")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut settings = Self::default();
+                if work.join("routeradmin_ed25519").is_file() {
+                    settings.isp_first_hop = Some(Ipv4Addr::new(23, 236, 20, 1));
+                    settings.isp_upstream = Some(Ipv4Addr::new(64, 19, 97, 137));
+                } else if let Some(gateway) = system_gateway() {
+                    settings.router = gateway;
+                }
+                Ok(settings)
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+fn system_gateway() -> Option<Ipv4Addr> {
+    #[cfg(target_os = "windows")]
+    let (program, arguments) = ("route", &["PRINT", "-4"][..]);
+    #[cfg(target_os = "macos")]
+    let (program, arguments) = ("route", &["-n", "get", "default"][..]);
+    #[cfg(target_os = "linux")]
+    let (program, arguments) = ("ip", &["-4", "route", "show", "default"][..]);
+    let output = quiet(program).args(arguments).output().ok()?;
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        let candidate = match parts.as_slice() {
+            ["0.0.0.0", "0.0.0.0", gateway, ..] => gateway,
+            ["gateway:", gateway, ..] | ["default", "via", gateway, ..] => gateway,
+            _ => continue,
+        };
+        if let Ok(address) = candidate.parse() {
+            return Some(address);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Icmp,
+    Tcp,
+}
+
+impl Method {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Icmp => "ICMP",
+            Self::Tcp => "TCP",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Probe {
+    pub time: Timestamp,
+    pub method: Method,
+    pub target: String,
+    pub address: Ipv4Addr,
+    pub ms: Option<f64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Endpoint {
+    pub time: Timestamp,
+    pub address: Ipv4Addr,
+    pub port: u16,
+    pub transport: String,
+}
+
+impl Endpoint {
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.address, self.port)
+    }
+}
+
+#[derive(Default)]
+pub struct Snapshot {
+    pub probes: VecDeque<Probe>,
+    pub endpoints: VecDeque<Endpoint>,
+    pub router_status: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Event {
+    pub time: Timestamp,
+    pub summary: String,
+    pub endpoint: Option<String>,
+}
+
+pub struct Capture {
+    pub started: Timestamp,
+    pub stamp: String,
+    pub snapshot: Arc<Mutex<Snapshot>>,
+    pub output: PathBuf,
+    stop: Arc<AtomicBool>,
+    workers: Vec<thread::JoinHandle<()>>,
+}
+
+impl Capture {
+    pub fn start(workspace: &Path, settings: Settings) -> io::Result<Self> {
+        let started = now();
+        let stamp = started.format("%Y-%m-%d_%H%M%S-%3f").to_string();
+        let output = workspace.join("outputs");
+        fs::create_dir_all(&output)?;
+        let ping = File::create(output.join(format!("Expanded ICMP - {stamp}.csv")))?;
+        let tcp = File::create(output.join(format!("Expanded TCP - {stamp}.csv")))?;
+        let endpoint = File::create(output.join(format!("Warzone Endpoints - {stamp}.csv")))?;
+        let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let probe_snapshot = Arc::clone(&snapshot);
+        let probe_stop = Arc::clone(&stop);
+        let probe_settings = settings.clone();
+        let reader_snapshot = Arc::clone(&snapshot);
+        let reader_stop = Arc::clone(&stop);
+        let work = workspace.join("work");
+        let workers = vec![
+            thread::spawn(move || {
+                if let Err(error) =
+                    sample_probes(probe_settings, ping, tcp, &probe_snapshot, &probe_stop)
+                {
+                    probe_snapshot.lock().unwrap().error = Some(error.to_string());
+                }
+            }),
+            thread::spawn(move || {
+                if let Err(error) =
+                    sample_router(settings, work, endpoint, &reader_snapshot, &reader_stop)
+                {
+                    reader_snapshot.lock().unwrap().router_status = error.to_string();
+                }
+            }),
+        ];
+        Ok(Self {
+            started,
+            stamp,
+            snapshot,
+            output,
+            stop,
+            workers,
+        })
+    }
+
+    pub fn record_event(&self, event: &Event) -> Result<(), Box<dyn std::error::Error>> {
+        let path = self
+            .output
+            .join(format!("PacketBoss Events - {}.csv", self.stamp));
+        let new_file = !path.exists();
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        let mut writer = csv::Writer::from_writer(file);
+        if new_file {
+            writer.write_record(["Timestamp", "Event", "Endpoint"])?;
+        }
+        writer.write_record([
+            csv_time(event.time).as_str(),
+            &event.summary,
+            event.endpoint.as_deref().unwrap_or(""),
+        ])?;
+        writer.flush()?;
+        Ok(())
+    }
+
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::Release);
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Clone)]
+struct Target(&'static str, Ipv4Addr, Method);
+
+fn sample_probes(
+    settings: Settings,
+    ping: File,
+    tcp: File,
+    snapshot: &Mutex<Snapshot>,
+    stop: &AtomicBool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut ping = csv::Writer::from_writer(ping);
+    let mut tcp = csv::Writer::from_writer(tcp);
+    ping.write_record(["Timestamp", "Target", "Address", "Status", "RoundTripMs"])?;
+    tcp.write_record([
+        "Timestamp",
+        "Target",
+        "Address",
+        "Port",
+        "Status",
+        "ConnectMs",
+    ])?;
+    let mut targets = vec![
+        Target("Router", settings.router, Method::Icmp),
+        Target("Cloudflare", Ipv4Addr::new(1, 1, 1, 1), Method::Icmp),
+        Target("Google", Ipv4Addr::new(8, 8, 8, 8), Method::Icmp),
+        Target("Google", Ipv4Addr::new(8, 8, 8, 8), Method::Tcp),
+        Target(
+            "Dallas-Psychz",
+            Ipv4Addr::new(108, 181, 89, 251),
+            Method::Tcp,
+        ),
+        Target(
+            "Dallas-InnoScale",
+            Ipv4Addr::new(208, 93, 20, 22),
+            Method::Tcp,
+        ),
+    ];
+    if let Some(address) = settings.isp_first_hop {
+        targets.push(Target("ISPFirstHop", address, Method::Icmp));
+    }
+    if let Some(address) = settings.isp_upstream {
+        targets.push(Target("ISPUpstream", address, Method::Icmp));
+    }
+    while !stop.load(Ordering::Acquire) {
+        let cycle = Instant::now();
+        let time = now();
+        let samples = thread::scope(|scope| {
+            let tasks: Vec<_> = targets
+                .iter()
+                .map(|target| scope.spawn(move || measure(target, time)))
+                .collect();
+            tasks
+                .into_iter()
+                .filter_map(|task| task.join().ok())
+                .collect::<Vec<_>>()
+        });
+        for row in &samples {
+            let timestamp = csv_time(row.time);
+            let addr = row.address.to_string();
+            let ms = row.ms.map(|ms| format!("{ms:.2}")).unwrap_or_default();
+            match row.method {
+                Method::Icmp => ping.write_record([
+                    timestamp.as_str(),
+                    &row.target,
+                    &addr,
+                    if row.ms.is_some() {
+                        "Success"
+                    } else {
+                        "TimedOut"
+                    },
+                    &ms,
+                ])?,
+                Method::Tcp => tcp.write_record([
+                    timestamp.as_str(),
+                    &row.target,
+                    &addr,
+                    "443",
+                    if row.ms.is_some() {
+                        "Connected"
+                    } else {
+                        "Timeout"
+                    },
+                    &ms,
+                ])?,
+            }
+        }
+        ping.flush()?;
+        tcp.flush()?;
+        {
+            let mut view = snapshot.lock().unwrap();
+            view.probes.extend(samples);
+            while view.probes.len() > 640 {
+                view.probes.pop_front();
+            }
+        }
+        sleep_until(stop, cycle + Duration::from_secs(3));
+    }
+    Ok(())
+}
+
+fn measure(target: &Target, time: Timestamp) -> Probe {
+    let Target(name, address, method) = *target;
+    let ms = match method {
+        Method::Icmp => ping(address),
+        Method::Tcp => {
+            let started = Instant::now();
+            TcpStream::connect_timeout(
+                &SocketAddr::from((address, 443)),
+                Duration::from_millis(500),
+            )
+            .ok()
+            .map(|_| started.elapsed().as_secs_f64() * 1000.0)
+        }
+    };
+    Probe {
+        time,
+        method,
+        target: name.into(),
+        address,
+        ms,
+    }
+}
+
+pub fn quiet(program: &str) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+}
+
+#[cfg(windows)]
+pub fn ping(address: Ipv4Addr) -> Option<f64> {
+    use std::ffi::c_void;
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn IcmpCreateFile() -> *mut c_void;
+        fn IcmpCloseHandle(handle: *mut c_void) -> i32;
+        fn IcmpSendEcho(
+            handle: *mut c_void,
+            dest: u32,
+            request: *const u8,
+            size: u16,
+            options: *const c_void,
+            reply: *mut u64,
+            reply_size: u32,
+            timeout: u32,
+        ) -> u32;
+    }
+    let mut reply = [0_u64; 32];
+    // The reply begins with the IPv4 address, status and RTT as three ULONGs.
+    unsafe {
+        let handle = IcmpCreateFile();
+        if handle.is_null() || handle as usize == usize::MAX {
+            return None;
+        }
+        let packet = [0_u8; 12];
+        let count = IcmpSendEcho(
+            handle,
+            u32::from_ne_bytes(address.octets()),
+            packet.as_ptr(),
+            packet.len() as u16,
+            std::ptr::null(),
+            reply.as_mut_ptr(),
+            std::mem::size_of_val(&reply) as u32,
+            800,
+        );
+        IcmpCloseHandle(handle);
+        let fields = reply.as_ptr().cast::<u32>();
+        (count != 0 && *fields.add(1) == 0).then(|| f64::from(*fields.add(2)))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn ping(address: Ipv4Addr) -> Option<f64> {
+    #[cfg(target_os = "macos")]
+    const TIMEOUT: &str = "800";
+    #[cfg(target_os = "linux")]
+    const TIMEOUT: &str = "1";
+    let output = quiet("ping")
+        .env("LC_ALL", "C")
+        .args(["-n", "-c", "1", "-W", TIMEOUT])
+        .arg(address.to_string())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    if text.contains("time<") {
+        return Some(0.5);
+    }
+    text.split("time=")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn sleep_until(stop: &AtomicBool, until: Instant) {
+    while !stop.load(Ordering::Acquire) {
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(150)));
+    }
+}
+
+fn sample_router(
+    settings: Settings,
+    work: PathBuf,
+    file: File,
+    snapshot: &Mutex<Snapshot>,
+    stop: &AtomicBool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let key = work.join("routeradmin_ed25519");
+    let hosts = work.join("router_known_hosts");
+    let mut writer = csv::Writer::from_writer(file);
+    writer.write_record([
+        "Timestamp",
+        "RemoteIP",
+        "RemotePort",
+        "Bidirectional",
+        "SessionTTL",
+        "PingStatus",
+        "RoundTripMs",
+        "Transport",
+    ])?;
+    writer.flush()?;
+    if !key.is_file() || !hosts.is_file() {
+        snapshot.lock().unwrap().router_status = "Router SSH is not configured".into();
+        return Ok(());
+    }
+    if !matches!(settings.transport.as_str(), "udp" | "tcp")
+        || !settings
+            .ssh_user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        || settings.ssh_user.is_empty()
+    {
+        return Err("Invalid router transport or SSH username".into());
+    }
+    let command = format!(
+        "for f in /proc/net/nf_conntrack /proc/net/ip_conntrack; do if test -r \"$f\"; then grep 'src={} ' \"$f\"; exit 0; fi; done; exit 2",
+        settings.client
+    );
+    while !stop.load(Ordering::Acquire) {
+        let started = Instant::now();
+        let time = now();
+        let result = quiet("ssh")
+            .arg("-i")
+            .arg(&key)
+            .args([
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=3",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ServerAliveInterval=3",
+                "-o",
+                "ServerAliveCountMax=1",
+            ])
+            .arg("-o")
+            .arg(format!("UserKnownHostsFile={}", hosts.display()))
+            .arg(format!("{}@{}", settings.ssh_user, settings.router))
+            .arg(&command)
+            .output();
+        let (status, endpoints) = match result {
+            Ok(output) if output.status.success() => (
+                "Router connected".into(),
+                parse_router(&String::from_utf8_lossy(&output.stdout), &settings, time),
+            ),
+            Ok(_) => ("Router SSH check failed".into(), Vec::new()),
+            Err(error) => (format!("Router SSH unavailable: {error}"), Vec::new()),
+        };
+        for endpoint in &endpoints {
+            writer.write_record([
+                csv_time(time),
+                endpoint.address.to_string(),
+                endpoint.port.to_string(),
+                "True".into(),
+                "0".into(),
+                "Skipped".into(),
+                String::new(),
+                endpoint.transport.clone(),
+            ])?;
+        }
+        writer.flush()?;
+        {
+            let mut view = snapshot.lock().unwrap();
+            view.router_status = status;
+            view.endpoints.extend(endpoints);
+            while view.endpoints.len() > 512
+                || view
+                    .endpoints
+                    .front()
+                    .is_some_and(|entry| (time - entry.time).num_seconds() > 90)
+            {
+                view.endpoints.pop_front();
+            }
+        }
+        sleep_until(stop, started + Duration::from_secs(8));
+    }
+    Ok(())
+}
+
+fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoint> {
+    text.lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            if !fields.contains(&settings.transport.as_str()) || !fields.contains(&"[ASSURED]") {
+                return None;
+            }
+            let field = |name| fields.iter().find_map(|part| part.strip_prefix(name));
+            let client: Ipv4Addr = field("src=")?.parse().ok()?;
+            let local: u16 = field("sport=")?.parse().ok()?;
+            let port: u16 = field("dport=")?.parse().ok()?;
+            if client != settings.client
+                || settings.local_port.is_some_and(|value| value != local)
+                || settings.remote_port.is_some_and(|value| value != port)
+            {
+                return None;
+            }
+            let address = field("dst=")?.parse().ok()?;
+            Some(Endpoint {
+                time,
+                address,
+                port,
+                transport: settings.transport.clone(),
+            })
+        })
+        .collect()
+}
+
+pub fn candidate(endpoints: &[Endpoint], time: Timestamp) -> Option<&Endpoint> {
+    let mut grouped: BTreeMap<String, Vec<&Endpoint>> = BTreeMap::new();
+    for endpoint in endpoints.iter().filter(|entry| {
+        (time - entry.time).num_seconds() <= 25
+            && !(entry.address == Ipv4Addr::new(185, 34, 107, 128) && entry.port == 3074)
+    }) {
+        grouped.entry(endpoint.key()).or_default().push(endpoint);
+    }
+    let mut ranked: Vec<_> = grouped.values().collect();
+    ranked.sort_by_key(|group| std::cmp::Reverse(group.len()));
+    let first = ranked.first()?;
+    if first.len() < 2
+        || ranked
+            .get(1)
+            .is_some_and(|second| second.len() == first.len())
+    {
+        return None;
+    }
+    first.iter().copied().max_by_key(|item| item.time)
+}
+
+pub fn public(probe: &Probe) -> bool {
+    !matches!(
+        probe.target.as_str(),
+        "Router" | "ISPFirstHop" | "ISPUpstream"
+    )
+}
+
+pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<&'static str> {
+    let recent: Vec<_> = probes
+        .iter()
+        .filter(|row| public(row) && (time - row.time).num_seconds() <= 10)
+        .collect();
+    let failed: Vec<_> = recent
+        .iter()
+        .copied()
+        .filter(|row| row.ms.is_none())
+        .collect();
+    if failed.iter().any(|sample| {
+        failed
+            .iter()
+            .filter(|other| (other.time - sample.time).num_seconds().abs() <= 3)
+            .map(|other| other.address)
+            .collect::<BTreeSet<_>>()
+            .len()
+            >= 2
+    }) {
+        return Some("Probe-loss burst across public targets");
+    }
+    let mut by_target: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for probe in recent {
+        by_target
+            .entry((probe.method.label(), &probe.target))
+            .or_default()
+            .push(probe);
+    }
+    for mut group in by_target.into_values() {
+        group.sort_by_key(|row| std::cmp::Reverse(row.time));
+        if group.iter().take(3).filter(|row| row.ms.is_none()).count() == 3 {
+            return Some("Three consecutive missed probes at a public target");
+        }
+        let latest = group.iter().take(3);
+        let mut base: Vec<_> = probes
+            .iter()
+            .filter(|row| {
+                row.target == group[0].target
+                    && row.method == group[0].method
+                    && (time - row.time).num_seconds() > 10
+            })
+            .filter_map(|row| row.ms)
+            .collect();
+        base.sort_by(f64::total_cmp);
+        if base.len() >= 8
+            && latest
+                .filter(|row| {
+                    row.ms
+                        .is_some_and(|ms| ms >= (base[base.len() / 2] * 3.0).max(80.0))
+                })
+                .count()
+                == 3
+        {
+            return Some("Sustained public-target latency increase");
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn router_filters_client_and_port() {
+        let data =
+            "udp 17 100 src=192.168.50.23 dst=203.0.113.42 sport=3074 dport=33791 [ASSURED]\n\
+                    udp 17 100 src=192.168.50.24 dst=203.0.113.43 sport=3074 dport=33792 [ASSURED]";
+        let entries = parse_router(data, &Settings::default(), now());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].key(), "203.0.113.42:33791");
+    }
+
+    #[test]
+    fn loss_threshold_requires_distinct_destinations() {
+        let time = now();
+        let first = Probe {
+            time,
+            method: Method::Icmp,
+            target: "Google".into(),
+            address: Ipv4Addr::new(8, 8, 8, 8),
+            ms: None,
+        };
+        let second = Probe {
+            time,
+            method: Method::Tcp,
+            ..first.clone()
+        };
+        assert_eq!(detect_burst(&[first.clone(), second], time), None);
+        let distinct = Probe {
+            time,
+            method: Method::Icmp,
+            target: "Cloudflare".into(),
+            address: Ipv4Addr::new(1, 1, 1, 1),
+            ms: None,
+        };
+        assert!(detect_burst(&[first, distinct], time).is_some());
+    }
+}

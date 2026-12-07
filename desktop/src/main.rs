@@ -1,0 +1,837 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod archive;
+mod monitor;
+
+use archive::Entry;
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, FontId, Frame, RichText, Sense, Stroke, StrokeKind,
+};
+use monitor::{Capture, Endpoint, Event, Method, Probe, Timestamp};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+const BACKGROUND: Color32 = Color32::from_rgb(10, 19, 32);
+const PANEL: Color32 = Color32::from_rgb(15, 27, 43);
+const BORDER: Color32 = Color32::from_rgb(58, 79, 105);
+const INK: Color32 = Color32::from_rgb(240, 246, 252);
+const MUTED: Color32 = Color32::from_rgb(173, 193, 216);
+const MINT: Color32 = Color32::from_rgb(101, 243, 176);
+const BLUE: Color32 = Color32::from_rgb(112, 172, 237);
+const AMBER: Color32 = Color32::from_rgb(255, 183, 76);
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1240.0, 820.0])
+            .with_min_inner_size([840.0, 620.0]),
+        vsync: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "PacketBoss",
+        options,
+        Box::new(|context| Ok(Box::new(Dashboard::new(&context.egui_ctx)))),
+    )
+}
+
+#[derive(PartialEq, Eq)]
+enum View {
+    Live,
+    History,
+}
+
+type SaveResult = Result<(Entry, Option<String>), String>;
+
+struct Dashboard {
+    workspace: Option<PathBuf>,
+    settings: Option<monitor::Settings>,
+    capture: Option<Capture>,
+    external: Option<String>,
+    saving: Option<mpsc::Receiver<SaveResult>>,
+    probes: Vec<Probe>,
+    endpoints: Vec<Endpoint>,
+    candidate: Option<Endpoint>,
+    events: Vec<Event>,
+    notes: VecDeque<Event>,
+    displayed_server_started: Option<Timestamp>,
+    burst_active: bool,
+    router_status: String,
+    message: String,
+    last_refresh: Instant,
+    view: View,
+    pin: bool,
+    reported: f32,
+    clear: bool,
+    show_transport: Method,
+    entries: Vec<Entry>,
+    stamps: Vec<String>,
+    query: String,
+    selected_entry: Option<usize>,
+    selected_capture: Option<String>,
+    history_probe: Vec<Probe>,
+}
+
+impl Dashboard {
+    fn new(ctx: &egui::Context) -> Self {
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = BACKGROUND;
+        visuals.window_fill = PANEL;
+        visuals.override_text_color = Some(INK);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 47, 67);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 61, 81);
+        visuals.selection.bg_fill = Color32::from_rgb(28, 65, 69);
+        ctx.set_visuals(visuals);
+        let (workspace, settings, message) = match archive::workspace() {
+            Ok(path) => match monitor::Settings::read(&path) {
+                Ok(settings) => (Some(path), Some(settings), String::new()),
+                Err(error) => (Some(path), None, error),
+            },
+            Err(error) => (None, None, error),
+        };
+        let mut app = Self {
+            workspace,
+            settings,
+            message,
+            capture: None,
+            external: None,
+            saving: None,
+            probes: Vec::new(),
+            endpoints: Vec::new(),
+            candidate: None,
+            events: Vec::new(),
+            notes: VecDeque::new(),
+            displayed_server_started: None,
+            burst_active: false,
+            router_status: String::new(),
+            last_refresh: Instant::now() - Duration::from_secs(5),
+            view: View::Live,
+            pin: false,
+            reported: 0.0,
+            clear: false,
+            show_transport: Method::Icmp,
+            entries: Vec::new(),
+            stamps: Vec::new(),
+            query: String::new(),
+            selected_entry: None,
+            selected_capture: None,
+            history_probe: Vec::new(),
+        };
+        app.reload();
+        app
+    }
+
+    fn reload(&mut self) {
+        if let Some(root) = &self.workspace {
+            match archive::entries(root) {
+                Ok(entries) => self.entries = entries,
+                Err(error) => self.message = format!("History unavailable: {error}"),
+            }
+            self.stamps = archive::stamps(root);
+        }
+    }
+
+    fn refresh(&mut self) {
+        if let Some(receiver) = &self.saving {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.saving = None;
+                    self.message = match result {
+                        Ok((_, html)) => format!("Session archived. {}", html.unwrap_or_default()),
+                        Err(error) => {
+                            format!("Raw capture retained. Archive update failed: {error}")
+                        }
+                    };
+                    self.reload();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.saving = None;
+                    self.message = "Archive worker exited. Raw capture files are retained.".into();
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.last_refresh.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.last_refresh = Instant::now();
+        if let Some(capture) = &self.capture {
+            if let Ok(snapshot) = capture.snapshot.lock() {
+                self.probes = snapshot.probes.iter().cloned().collect();
+                self.endpoints = snapshot.endpoints.iter().cloned().collect();
+                self.router_status = snapshot.router_status.clone();
+                if let Some(error) = &snapshot.error {
+                    self.message = error.clone();
+                }
+            }
+            self.external = None;
+        } else if let Some(root) = &self.workspace {
+            self.external = if self.saving.is_none() {
+                archive::current_external(root)
+            } else {
+                None
+            };
+            if let Some(stamp) = &self.external {
+                self.probes = archive::capture_probes(root, stamp, true);
+                self.endpoints = archive::capture_endpoints(root, stamp, true);
+                self.router_status = "Existing capture".into();
+            } else {
+                self.probes.clear();
+                self.endpoints.clear();
+                self.router_status.clear();
+            }
+        }
+        let time = monitor::now();
+        let next = monitor::candidate(&self.endpoints, time).cloned();
+        match (&self.candidate, &next) {
+            (Some(old), Some(new)) if old.key() == new.key() => {}
+            (_, Some(new)) => {
+                self.displayed_server_started = self
+                    .endpoints
+                    .iter()
+                    .filter(|row| {
+                        row.key() == new.key() && (new.time - row.time).num_seconds() <= 25
+                    })
+                    .map(|row| row.time)
+                    .min();
+            }
+            _ => self.displayed_server_started = None,
+        }
+        self.candidate = next;
+        let burst = monitor::detect_burst(&self.probes, time);
+        if let Some(summary) = burst.filter(|_| !self.burst_active) {
+            self.add_event(summary.to_owned());
+        }
+        self.burst_active = burst.is_some();
+    }
+
+    fn add_event(&mut self, summary: String) {
+        let event = Event {
+            time: monitor::now(),
+            summary,
+            endpoint: self.candidate.as_ref().map(Endpoint::key),
+        };
+        if let Some(capture) = &self.capture {
+            if let Err(error) = capture.record_event(&event) {
+                self.message = format!("Event file: {error}");
+            }
+            self.events.push(event.clone());
+        }
+        self.notes.push_front(event);
+        while self.notes.len() > 30 {
+            self.notes.pop_back();
+        }
+    }
+
+    fn start(&mut self) {
+        if let (Some(root), Some(settings)) = (&self.workspace, &self.settings) {
+            match Capture::start(root, settings.clone()) {
+                Ok(capture) => {
+                    self.capture = Some(capture);
+                    self.events.clear();
+                    self.notes.clear();
+                    self.clear = false;
+                    self.burst_active = false;
+                    self.message.clear();
+                }
+                Err(error) => self.message = error.to_string(),
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        let (Some(capture), Some(root)) = (self.capture.take(), self.workspace.clone()) else {
+            return;
+        };
+        let events = std::mem::take(&mut self.events);
+        let clear = self.clear;
+        let candidate = self.candidate.as_ref().map(Endpoint::key);
+        let (tx, rx) = mpsc::channel();
+        self.saving = Some(rx);
+        std::thread::spawn(move || {
+            let result = archive::save(&root, capture, monitor::now(), events, clear, candidate)
+                .map(|entry| (entry, archive::update_legacy_dashboard(&root)));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn session_header(&self, ui: &mut egui::Ui) {
+        panel().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Likely gameplay endpoint")
+                        .color(MUTED)
+                        .size(15.0),
+                );
+                ui.separator();
+                let key = self
+                    .candidate
+                    .as_ref()
+                    .map(Endpoint::key)
+                    .unwrap_or_else(|| "Waiting for a candidate".into());
+                ui.label(RichText::new(key).size(23.0).strong());
+                if let Some(candidate) = &self.candidate {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!(
+                            "Bidirectional {}",
+                            candidate.transport.to_uppercase()
+                        ))
+                        .color(MUTED),
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(&self.router_status).color(MUTED).small());
+                });
+            });
+        });
+    }
+
+    fn live(&mut self, ui: &mut egui::Ui) {
+        ui.heading(RichText::new("Live session").size(34.0).strong());
+        ui.add_space(10.0);
+        self.session_header(ui);
+        ui.add_space(12.0);
+        let narrow = ui.available_width() < 925.0;
+        if narrow {
+            self.telemetry(ui);
+            ui.add_space(10.0);
+            self.timeline(ui, 190.0);
+        } else {
+            ui.horizontal_top(|ui| {
+                let left_width = ui.available_width() * 0.68 - 8.0;
+                ui.allocate_ui_with_layout(
+                    vec2(left_width, 440.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(left_width);
+                        self.telemetry(ui);
+                    },
+                );
+                self.timeline(ui, 440.0);
+            });
+        }
+    }
+
+    fn telemetry(&mut self, ui: &mut egui::Ui) {
+        let last = monitor::now() - chrono::Duration::seconds(60);
+        let recent: Vec<_> = self.probes.iter().filter(|row| row.time >= last).collect();
+        let public_rtt = median(
+            recent
+                .iter()
+                .copied()
+                .filter(|row| row.method == Method::Icmp && monitor::public(row))
+                .filter_map(|row| row.ms),
+        );
+        let router_rtt = median(
+            recent
+                .iter()
+                .copied()
+                .filter(|row| row.target == "Router")
+                .filter_map(|row| row.ms),
+        );
+        let miss = if recent.is_empty() {
+            "—".into()
+        } else {
+            format!(
+                "{:.1}%",
+                100.0 * recent.iter().filter(|row| row.ms.is_none()).count() as f64
+                    / recent.len() as f64
+            )
+        };
+        ui.columns(3, |columns| {
+            metric(&mut columns[0], "Public ICMP RTT", &format_ms(public_rtt));
+            metric(&mut columns[1], "Missed probes", &miss);
+            metric(&mut columns[2], "Router RTT", &format_ms(router_rtt));
+        });
+        ui.add_space(10.0);
+        let observations: Vec<_> = self.notes.iter().cloned().collect();
+        panel().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Network telemetry").strong().size(18.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.selectable_value(&mut self.show_transport, Method::Tcp, "TCP");
+                    ui.selectable_value(&mut self.show_transport, Method::Icmp, "ICMP");
+                });
+            });
+            chart(
+                ui,
+                &self.probes,
+                &observations,
+                self.show_transport,
+                false,
+                170.0,
+            );
+            chart(
+                ui,
+                &self.probes,
+                &observations,
+                self.show_transport,
+                true,
+                86.0,
+            );
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    MINT,
+                    if self.show_transport == Method::Icmp {
+                        "Public ICMP RTT"
+                    } else {
+                        "Public TCP connect time"
+                    },
+                );
+                if self.show_transport == Method::Icmp {
+                    ui.colored_label(BLUE, "Router RTT");
+                }
+                ui.colored_label(AMBER, "Session event");
+            });
+        });
+    }
+
+    fn timeline(&self, ui: &mut egui::Ui, height: f32) {
+        panel().show(ui, |ui| {
+            ui.set_min_height(height);
+            ui.label(RichText::new("Session events").size(22.0).strong());
+            ui.add_space(8.0);
+            if self.notes.is_empty() {
+                let text = if self.probes.is_empty() {
+                    "Probe results will appear here once monitoring starts."
+                } else {
+                    "No bursts or in-game loss marks recorded."
+                };
+                ui.label(RichText::new(text).color(MUTED));
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("timeline")
+                .max_height(height - 46.0)
+                .show(ui, |ui| {
+                    for event in &self.notes {
+                        Frame::new()
+                            .fill(Color32::from_rgb(48, 34, 24))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(115, 78, 38)))
+                            .corner_radius(6)
+                            .inner_margin(9)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new(&event.summary).strong().color(AMBER));
+                                ui.label(
+                                    RichText::new(event.time.format("%H:%M:%S").to_string())
+                                        .color(MUTED),
+                                );
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+        });
+    }
+
+    fn history(&mut self, ui: &mut egui::Ui) {
+        ui.heading("History and reports");
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Search dates, endpoints, or findings"),
+            );
+            if ui.button("Export matching sessions").clicked() {
+                if let Some(root) = &self.workspace {
+                    let selected: Vec<_> = self
+                        .entries
+                        .iter()
+                        .filter(|entry| matches_entry(entry, &self.query))
+                        .cloned()
+                        .collect();
+                    if selected.is_empty() {
+                        self.message = "No matching sessions to export.".into();
+                    } else {
+                        self.message = archive::report(root, &selected)
+                            .map(|path| format!("Saved {}", path.display()))
+                            .unwrap_or_else(|error| error.to_string());
+                    }
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.columns(2, |columns| {
+            panel().show(&mut columns[0], |ui| {
+                ui.label(RichText::new("Reviewed sessions").strong());
+                for (index, entry) in self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| matches_entry(entry, &self.query))
+                {
+                    if ui
+                        .selectable_label(self.selected_entry == Some(index), &entry.title)
+                        .clicked()
+                    {
+                        self.selected_entry = Some(index);
+                        self.selected_capture = None;
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new("Raw probe captures").strong());
+                for stamp in self
+                    .stamps
+                    .iter()
+                    .filter(|stamp| stamp.contains(self.query.trim()))
+                {
+                    if ui
+                        .selectable_label(self.selected_capture.as_ref() == Some(stamp), stamp)
+                        .clicked()
+                    {
+                        self.selected_entry = None;
+                        self.selected_capture = Some(stamp.clone());
+                        if let Some(root) = &self.workspace {
+                            self.history_probe = archive::capture_probes(root, stamp, false);
+                        }
+                    }
+                }
+            });
+            panel().show(&mut columns[1], |ui| {
+                if let Some(entry) = self
+                    .selected_entry
+                    .and_then(|index| self.entries.get(index))
+                {
+                    ui.heading(&entry.title);
+                    for detail in &entry.details {
+                        ui.label(detail);
+                    }
+                } else if let Some(stamp) = &self.selected_capture {
+                    ui.heading(stamp);
+                    chart(ui, &self.history_probe, &[], Method::Icmp, false, 125.0);
+                    for detail in archive::summarize(&self.history_probe) {
+                        ui.label(detail);
+                    }
+                } else {
+                    ui.label("Select a session or capture to view its details.");
+                }
+            });
+        });
+    }
+}
+
+impl eframe::App for Dashboard {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.refresh();
+        egui::TopBottomPanel::top("header")
+            .frame(Frame::new().fill(BACKGROUND).inner_margin(14))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("PacketBoss").size(25.0).strong());
+                    ui.separator();
+                    ui.selectable_value(&mut self.view, View::Live, "Live");
+                    ui.selectable_value(&mut self.view, View::History, "History");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(capture) = &self.capture {
+                            ui.label(format_duration(
+                                (monitor::now() - capture.started).num_seconds(),
+                            ));
+                        }
+                        let state = if self.saving.is_some() {
+                            "SAVING SESSION"
+                        } else if self.capture.is_some() {
+                            "●  RECORDING"
+                        } else if self.external.is_some() {
+                            "●  RECORDING / READ ONLY"
+                        } else {
+                            "IDLE"
+                        };
+                        ui.label(
+                            RichText::new(state)
+                                .size(16.0)
+                                .strong()
+                                .color(if state == "IDLE" { MUTED } else { MINT }),
+                        );
+                    });
+                });
+            });
+        egui::TopBottomPanel::bottom("controls")
+            .frame(Frame::new().fill(PANEL).inner_margin(12))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.checkbox(&mut self.pin, "Always on top").changed() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pin {
+                            egui::WindowLevel::AlwaysOnTop
+                        } else {
+                            egui::WindowLevel::Normal
+                        }));
+                    }
+                    ui.separator();
+                    if self.capture.is_some() {
+                        ui.add(
+                            egui::DragValue::new(&mut self.reported)
+                                .range(0.0..=100.0)
+                                .speed(0.2)
+                                .suffix("%"),
+                        );
+                        if ui.button("Mark in-game loss").clicked() {
+                            self.add_event(format!("Reported in-game loss {:.1}%", self.reported));
+                        }
+                        ui.checkbox(&mut self.clear, "Session felt clear");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let button = |label| {
+                            egui::Button::new(RichText::new(label).color(BACKGROUND).strong())
+                                .fill(MINT)
+                        };
+                        if self.capture.is_some() {
+                            if ui.add(button("Finish session")).clicked() {
+                                self.finish();
+                            }
+                        } else if ui
+                            .add_enabled(
+                                self.saving.is_none()
+                                    && self.external.is_none()
+                                    && self.settings.is_some(),
+                                button("Start monitoring"),
+                            )
+                            .clicked()
+                        {
+                            self.start();
+                        }
+                    });
+                });
+                if !self.message.is_empty() {
+                    ui.label(RichText::new(&self.message).color(MUTED).small());
+                }
+            });
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(BACKGROUND).inner_margin(18))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| match self.view {
+                    View::Live => self.live(ui),
+                    View::History => self.history(ui),
+                });
+            });
+        if ctx.input(|input| input.viewport().close_requested())
+            && (self.capture.is_some() || self.saving.is_some())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.capture.is_some() {
+                self.finish();
+            }
+            self.message =
+                "Session is being saved. Close PacketBoss after the save completes.".into();
+        }
+        ctx.request_repaint_after(Duration::from_secs(2));
+    }
+}
+
+fn panel() -> Frame {
+    Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(9)
+        .inner_margin(12)
+}
+
+fn metric(ui: &mut egui::Ui, label: &str, value: &str) {
+    panel().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new(label).color(MUTED));
+        ui.label(RichText::new(value).size(29.0).strong());
+    });
+}
+
+fn format_ms(ms: Option<f64>) -> String {
+    ms.map(|value| format!("{value:.0} ms"))
+        .unwrap_or_else(|| "—".into())
+}
+
+fn format_duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let mut values: Vec<_> = values.collect();
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied()
+}
+
+fn matches_entry(entry: &Entry, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || entry.title.to_lowercase().contains(&query)
+        || entry
+            .endpoint
+            .as_deref()
+            .is_some_and(|endpoint| endpoint.contains(&query))
+        || entry
+            .details
+            .iter()
+            .any(|detail| detail.to_lowercase().contains(&query))
+}
+
+fn chart(
+    ui: &mut egui::Ui,
+    samples: &[Probe],
+    events: &[Event],
+    method: Method,
+    missed: bool,
+    height: f32,
+) {
+    let width = ui.available_width().max(100.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let plot = egui::Rect::from_min_max(
+        pos2(rect.left() + 41.0, rect.top() + 18.0),
+        pos2(rect.right() - 8.0, rect.bottom() - 20.0),
+    );
+    let chosen: Vec<_> = samples.iter().filter(|row| row.method == method).collect();
+    let caption = if missed {
+        "Missed (%)"
+    } else if method == Method::Icmp {
+        "RTT (ms)"
+    } else {
+        "Connect time (ms)"
+    };
+    painter.text(
+        rect.left_top(),
+        Align2::LEFT_TOP,
+        caption,
+        FontId::proportional(11.0),
+        MUTED,
+    );
+    let Some(first) = chosen.iter().map(|row| row.time).min() else {
+        painter.text(
+            plot.center(),
+            Align2::CENTER_CENTER,
+            "Waiting for probe samples",
+            FontId::proportional(12.0),
+            MUTED,
+        );
+        return;
+    };
+    let span = (chosen.iter().map(|row| row.time).max().unwrap_or(first) - first)
+        .num_seconds()
+        .max(15) as f32;
+    let bucket = ((span / 100.0).ceil() as i64).max(5);
+    let mut groups: BTreeMap<i64, Vec<&Probe>> = BTreeMap::new();
+    for row in chosen {
+        groups
+            .entry((row.time - first).num_seconds() / bucket * bucket)
+            .or_default()
+            .push(row);
+    }
+    let points: Vec<_> = groups
+        .into_iter()
+        .map(|(x, rows)| {
+            let public = median(
+                rows.iter()
+                    .filter(|row| monitor::public(row))
+                    .filter_map(|row| row.ms),
+            );
+            let router = median(
+                rows.iter()
+                    .filter(|row| row.target == "Router")
+                    .filter_map(|row| row.ms),
+            );
+            let missed = 100.0 * rows.iter().filter(|row| row.ms.is_none()).count() as f64
+                / rows.len() as f64;
+            (x, public, router, missed)
+        })
+        .collect();
+    let top = if missed {
+        100.0
+    } else {
+        (points
+            .iter()
+            .flat_map(|(_, public, router, _)| [*public, *router])
+            .flatten()
+            .fold(0.0_f64, f64::max)
+            / 10.0)
+            .ceil()
+            .max(2.0)
+            * 10.0
+    };
+    let scale_x = |seconds: i64| plot.left() + seconds as f32 / span * plot.width();
+    let scale_y = |value: f64| plot.bottom() - (value / top) as f32 * plot.height();
+    let grids = if missed { 2 } else { 4 };
+    for tick in 0..=grids {
+        let value = top * tick as f64 / grids as f64;
+        let y = scale_y(value);
+        painter.hline(plot.x_range(), y, Stroke::new(1.0_f32, BORDER));
+        painter.text(
+            pos2(plot.left() - 5.0, y),
+            Align2::RIGHT_CENTER,
+            format!("{value:.0}"),
+            FontId::monospace(10.0),
+            MUTED,
+        );
+    }
+    for tick in 0..=4 {
+        let offset = (span * tick as f32 / 4.0) as i64;
+        let x = scale_x(offset);
+        painter.vline(x, plot.y_range(), Stroke::new(1.0_f32, BORDER));
+        painter.text(
+            pos2(x, plot.bottom() + 6.0),
+            Align2::CENTER_TOP,
+            (first + chrono::Duration::seconds(offset))
+                .format("%H:%M:%S")
+                .to_string(),
+            FontId::monospace(9.0),
+            MUTED,
+        );
+    }
+    if missed {
+        let bar = (plot.width() / points.len().max(1) as f32 * 0.53).clamp(2.0, 9.0);
+        for (x, _, _, miss) in &points {
+            if *miss == 0.0 {
+                continue;
+            }
+            let x = scale_x(*x);
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    pos2(x - bar / 2.0, scale_y(*miss)),
+                    pos2(x + bar / 2.0, plot.bottom()),
+                ),
+                1,
+                AMBER,
+            );
+        }
+    } else {
+        for (selection, color) in [(1, MINT), (2, BLUE)] {
+            let mut previous: Option<(i64, egui::Pos2)> = None;
+            for (x, public, router, _) in &points {
+                let value = if selection == 1 { *public } else { *router };
+                if let Some(y) = value {
+                    let point = pos2(scale_x(*x), scale_y(y));
+                    if let Some((prev_time, prev)) = previous.filter(|(time, _)| x - time <= bucket)
+                    {
+                        let _ = prev_time;
+                        painter.line_segment([prev, point], Stroke::new(2.0_f32, color));
+                    }
+                    painter.circle_filled(point, 2.0, color);
+                    previous = Some((*x, point));
+                } else {
+                    previous = None;
+                }
+            }
+        }
+    }
+    for event in events {
+        let offset = (event.time - first).num_seconds();
+        if offset < 0 || offset as f32 > span {
+            continue;
+        }
+        let x = scale_x(offset);
+        let mut y = plot.top();
+        while y < plot.bottom() {
+            painter.line_segment(
+                [pos2(x, y), pos2(x, (y + 5.0).min(plot.bottom()))],
+                Stroke::new(1.5_f32, AMBER),
+            );
+            y += 9.0;
+        }
+    }
+    painter.rect_stroke(plot, 0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+}
