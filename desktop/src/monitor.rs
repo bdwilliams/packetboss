@@ -204,6 +204,7 @@ pub struct Endpoint {
     pub port: u16,
     pub transport: String,
     pub ttl: i64,
+    pub assured: bool,
 }
 
 impl Endpoint {
@@ -574,6 +575,7 @@ fn sample_router(
         "PingStatus",
         "RoundTripMs",
         "Transport",
+        "Observation",
     ])?;
     writer.flush()?;
     while !stop.load(Ordering::Acquire) {
@@ -589,11 +591,17 @@ fn sample_router(
                 csv_time(time),
                 endpoint.address.to_string(),
                 endpoint.port.to_string(),
-                "True".into(),
+                if endpoint.assured { "True" } else { "False" }.into(),
                 endpoint.ttl.to_string(),
                 "Skipped".into(),
                 String::new(),
                 endpoint.transport.clone(),
+                if endpoint.assured {
+                    "Assured"
+                } else {
+                    "Accelerated"
+                }
+                .into(),
             ])?;
         }
         writer.flush()?;
@@ -678,8 +686,17 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
     text.lines()
         .filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
-            if !fields.contains(&settings.transport.as_str())
-                || !fields.contains(&"[ASSURED]")
+            let protocol = fields.iter().position(|part| *part == settings.transport)?;
+            let assured = fields.contains(&"[ASSURED]");
+            let accelerated = fields.iter().any(|field| {
+                field
+                    .strip_prefix("hwaccel=")
+                    .or_else(|| field.strip_prefix("swaccel="))
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .is_some_and(|value| value > 0)
+            });
+            if fields.contains(&"[UNREPLIED]")
+                || !(assured || accelerated)
                 || (settings.transport == "tcp" && !fields.contains(&"ESTABLISHED"))
             {
                 return None;
@@ -700,7 +717,8 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
                 address,
                 port,
                 transport: settings.transport.clone(),
-                ttl: fields.get(2)?.parse().ok()?,
+                ttl: fields.get(protocol + 2)?.parse().ok()?,
+                assured,
             })
         })
         .collect()
@@ -796,6 +814,17 @@ pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prefixed_accelerated_rows_work_without_assured_but_unreplied_rows_do_not() {
+        let rows = "ipv4 2 udp 17 23 src=192.168.50.23 dst=203.0.113.42 sport=3074 dport=33771 swaccel=2 hwaccel=2\n\
+                    ipv4 2 udp 17 23 src=192.168.50.23 dst=203.0.113.43 sport=3074 dport=33771 [UNREPLIED] hwaccel=2\n\
+                    ipv4 2 udp 17 23 src=192.168.50.23 dst=203.0.113.44 sport=3074 dport=33771 swaccel=0 hwaccel=0";
+        let parsed = parse_router(rows, &Settings::default(), now());
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].ttl, 23);
+        assert_eq!(parsed[0].key(), "203.0.113.42:33771");
+        assert!(!parsed[0].assured);
+    }
     #[test]
     fn java_filters_remote_tcp_port_and_measures_it() {
         let settings = Settings::default().for_game(GameProfile::MinecraftJava, 25565);

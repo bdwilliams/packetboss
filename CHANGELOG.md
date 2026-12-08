@@ -8,6 +8,11 @@
 
 - Windows Firewall controls in the Rust app for a selected server's exact IP, port, and protocol. The app prompts for administrator approval.
 
+### Fixed
+
+- Game detection can read the IPv4-prefixed, hardware-accelerated connection records returned by some routers.
+- Automatic detection tolerates short gaps in router observations while still requiring evidence of continued activity.
+
 ### Removed
 
 - The retired WinForms and C# app, along with its separate build and release pipeline. New desktop builds use Rust.

@@ -178,7 +178,8 @@ pub fn capture_endpoints(root: &Path, stamp: &str, recent: bool) -> Vec<Endpoint
         .records()
         .flatten()
         .filter_map(|row| {
-            if !row.get(3)?.eq_ignore_ascii_case("true") {
+            let assured = row.get(3)?.eq_ignore_ascii_case("true");
+            if !assured && row.get(8) != Some("Accelerated") {
                 return None;
             }
             Some(Endpoint {
@@ -187,6 +188,7 @@ pub fn capture_endpoints(root: &Path, stamp: &str, recent: bool) -> Vec<Endpoint
                 port: row.get(2)?.parse().ok()?,
                 transport: row.get(7).unwrap_or("udp").into(),
                 ttl: row.get(4).and_then(|value| value.parse().ok()).unwrap_or(0),
+                assured,
             })
         })
         .collect()
@@ -313,7 +315,7 @@ pub fn save(
     details.extend(
         counts
             .iter()
-            .map(|(key, count)| format!("{key}: {count} bidirectional router observations.")),
+            .map(|(key, count)| format!("{key}: {count} router observations.")),
     );
     let entry = Entry {
         title: format!("{game} capture - {}", started.format("%Y-%m-%d %H:%M %:z")),

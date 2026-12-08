@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub struct GameWatch {
-    previous: BTreeMap<String, Timestamp>,
+    previous: BTreeMap<String, (Timestamp, Timestamp)>,
     last_poll: Option<Timestamp>,
 }
 
@@ -19,6 +19,8 @@ impl GameWatch {
             self.previous.clear();
         }
         self.last_poll = Some(time);
+        self.previous
+            .retain(|_, (seen, _)| (time - *seen).num_seconds() <= 25);
         let mut current = BTreeMap::new();
         for endpoint in rows.iter().filter(|row| {
             row.time == time && !(row.address.octets() == [185, 34, 107, 128] && row.port == 3074)
@@ -36,16 +38,17 @@ impl GameWatch {
         let active = current
             .iter()
             .filter_map(|(key, (expires, endpoint))| {
-                let last_expiry = self.previous.get(key)?;
+                let (_, last_expiry) = self.previous.get(key)?;
                 // A UDP entry that only counts down can survive well beyond the match.
                 (endpoint.transport == "tcp" || (*expires - *last_expiry).num_seconds() >= 2)
                     .then(|| endpoint.clone())
             })
             .collect();
-        self.previous = current
-            .into_iter()
-            .map(|(key, (expiry, _))| (key, expiry))
-            .collect();
+        self.previous.extend(
+            current
+                .into_iter()
+                .map(|(key, (expiry, _))| (key, (time, expiry))),
+        );
         active
     }
 }
@@ -80,12 +83,15 @@ mod tests {
             port: 3075,
             transport: "udp".into(),
             ttl: 60,
+            assured: false,
         };
         let mut watch = GameWatch::default();
         assert!(watch.observe(now, &[row.clone()]).is_empty());
         row.time += chrono::Duration::seconds(8);
         row.ttl = 52;
         assert!(watch.observe(row.time, &[row.clone()]).is_empty());
+        row.time += chrono::Duration::seconds(8);
+        assert!(watch.observe(row.time, &[]).is_empty());
         row.time += chrono::Duration::seconds(8);
         row.ttl = 60;
         assert_eq!(watch.observe(row.time, &[row.clone()]).len(), 1);

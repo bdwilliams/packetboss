@@ -689,7 +689,12 @@ impl Dashboard {
                     ui.separator();
                     ui.label(
                         RichText::new(format!(
-                            "Bidirectional {}",
+                            "{} {}",
+                            if candidate.assured {
+                                "Bidirectional"
+                            } else {
+                                "Router observed"
+                            },
                             candidate.transport.to_uppercase()
                         ))
                         .color(MUTED),
