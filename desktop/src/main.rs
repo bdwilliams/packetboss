@@ -144,6 +144,10 @@ struct Dashboard {
     watch: session::GameWatch,
     endpoint_hold: session::EndpointHold,
     auto_session: Option<session::AutomaticSession>,
+    #[cfg(windows)]
+    cod_running: Option<bool>,
+    #[cfg(windows)]
+    last_cod_check: Option<Instant>,
     auto_suppressed: Option<String>,
     events: Vec<Event>,
     notes: VecDeque<Event>,
@@ -270,6 +274,10 @@ impl Dashboard {
             watch: session::GameWatch::default(),
             endpoint_hold: session::EndpointHold::default(),
             auto_session: None,
+            #[cfg(windows)]
+            cod_running: None,
+            #[cfg(windows)]
+            last_cod_check: None,
             auto_suppressed: None,
             events: Vec::new(),
             notes: VecDeque::new(),
@@ -633,13 +641,15 @@ impl Dashboard {
                 severity,
                 format!("{detail} {correlation}{endpoint_evidence}"),
             );
-            if self.desktop_alerts && (self.capture.is_some() || self.external.is_some()) {
+            let alert_during_session =
+                (self.capture.is_some() || self.external.is_some()) && !self.cod_match_quiet(time);
+            if self.desktop_alerts && alert_during_session {
                 self.pending_attention = true;
             }
             #[cfg(windows)]
             if self.audio_gate.allow(
                 self.audio_alerts,
-                self.capture.is_some() || self.external.is_some(),
+                alert_during_session,
                 kind,
                 Instant::now(),
             ) {
@@ -809,6 +819,13 @@ impl Dashboard {
             .map(|entry| (entry, archive::update_legacy_dashboard(&root)));
             let _ = tx.send(result);
         });
+    }
+
+    fn cod_match_quiet(&self, time: Timestamp) -> bool {
+        self.session_game() == "Call of Duty"
+            && self.auto_session.as_ref().is_some_and(|session| {
+                (time - session.last_active).num_seconds() >= session::COD_ALERT_QUIET_SECONDS
+            })
     }
 
     fn session_game(&self) -> &'static str {
@@ -1204,6 +1221,42 @@ impl Dashboard {
     }
 
     fn live(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        if matches!(
+            self.game_profile,
+            GameProfile::Automatic | GameProfile::CallOfDuty
+        ) {
+            if self
+                .last_cod_check
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(4))
+            {
+                self.cod_running = session::call_of_duty_running();
+                self.last_cod_check = Some(Instant::now());
+            }
+            let cod_match = self
+                .auto_session
+                .as_ref()
+                .filter(|_| self.session_game() == "Call of Duty");
+            let state = if cod_match.is_some() {
+                if self.cod_match_quiet(monitor::now()) {
+                    Some(("Call of Duty · Match traffic quiet", AMBER))
+                } else {
+                    Some(("Call of Duty · In match (detected)", MINT))
+                }
+            } else if self.cod_running == Some(true)
+                && self.capture.is_none()
+                && self.external.is_none()
+            {
+                Some(("Call of Duty · Lobby / waiting for match", TEAL))
+            } else {
+                None
+            };
+            if let Some((label, color)) = state {
+                ui.label(RichText::new(label).color(color).strong()).on_hover_text(
+                    "Estimated from the Windows process list and router traffic. Network probes continue in the lobby; match alerts and archives use detected sessions."
+                );
+            }
+        }
         if self.capture.is_some() || self.external.is_some() {
             self.active_dashboard(ui);
         } else {

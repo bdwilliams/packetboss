@@ -2,6 +2,7 @@ use crate::monitor::{Endpoint, Timestamp};
 use std::collections::{BTreeMap, VecDeque};
 
 pub const QUIET_SECONDS: i64 = 60;
+pub const COD_ALERT_QUIET_SECONDS: i64 = 25;
 
 #[derive(Default)]
 pub struct EndpointHold {
@@ -136,7 +137,12 @@ impl GameWatch {
 
     pub fn preferred<'a>(&self, activity: &'a [Endpoint]) -> Option<&'a Endpoint> {
         if let [endpoint] = activity {
-            return Some(endpoint);
+            return (endpoint.game != Some(crate::monitor::GameProfile::CallOfDuty)
+                || self
+                    .renewals
+                    .get(&endpoint.key())
+                    .is_some_and(|times| times.len() >= 2))
+            .then_some(endpoint);
         }
         let mut ranked = activity
             .iter()
@@ -176,6 +182,31 @@ impl AutomaticSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn call_of_duty_waits_for_a_udp_refresh_after_first_observation() {
+        let start = crate::monitor::now();
+        let mut watch = GameWatch::default();
+        watch.observe(start, &[]);
+        let mut row = Endpoint {
+            time: start + chrono::Duration::seconds(4),
+            address: "203.0.113.42".parse().unwrap(),
+            port: 3074,
+            game: Some(crate::monitor::GameProfile::CallOfDuty),
+            transport: "udp".into(),
+            ttl: 30,
+            assured: true,
+        };
+        watch.observe(row.time, std::slice::from_ref(&row));
+        row.time += chrono::Duration::seconds(4);
+        row.ttl = 26;
+        let activity = watch.observe(row.time, std::slice::from_ref(&row));
+        assert!(watch.preferred(&activity).is_none());
+        row.time += chrono::Duration::seconds(4);
+        row.ttl = 30;
+        let activity = watch.observe(row.time, std::slice::from_ref(&row));
+        assert!(watch.preferred(&activity).is_some());
+    }
+
     #[test]
     fn newly_seen_udp_flow_can_be_confirmed_on_the_next_poll() {
         let start = crate::monitor::now();
@@ -286,5 +317,46 @@ mod tests {
                 .address,
             other.address
         );
+    }
+}
+
+#[cfg(windows)]
+pub fn call_of_duty_running() -> Option<bool> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+
+    // The process list is sufficient here. No game process handle is needed.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                let name = entry
+                    .szExeFile
+                    .split(|unit| *unit == 0)
+                    .next()
+                    .unwrap_or_default();
+                if String::from_utf16_lossy(name).eq_ignore_ascii_case("cod.exe") {
+                    found = Some(true);
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    found = Some(false);
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        found
     }
 }

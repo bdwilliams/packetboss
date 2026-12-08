@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.20] - 2026-12-08
+
+- Show Call of Duty lobby, detected match, and quiet traffic states on Windows. Require repeated endpoint activity before starting a Call of Duty match capture.
+
 ## [3.0.0-alpha.19] - 2026-12-08
 
 - Show the installed build version in the native window title.
