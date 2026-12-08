@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.12] - 2026-12-08
+
+### Changed
+
+- Sessions puts the game endpoint first and includes a one-click filter for other sessions on the same IP and port.
+- Live and Server details link directly to Sessions filtered for the selected endpoint.
+- Removed the duplicate Diagnostics page. Setup checks are available in Settings and live diagnostics remain on Live.
+
 ## [3.0.0-alpha.11] - 2026-12-07
 
 ### Added

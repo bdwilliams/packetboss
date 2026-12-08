@@ -10,7 +10,6 @@ enum Icon {
     Pulse,
     History,
     Bell,
-    Inspect,
     Map,
     Settings,
     Router,
@@ -69,10 +68,6 @@ fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon, color: Co
                 (-7.0, 4.0),
             ]);
             line(&[(-2.0, 7.0), (2.0, 7.0)]);
-        }
-        Icon::Inspect => {
-            ring(-2.0, -2.0, 5.3);
-            line(&[(2.0, 2.0), (7.0, 7.0)]);
         }
         Icon::Map => {
             line(&[
@@ -292,7 +287,6 @@ impl Dashboard {
                     ),
                     (View::History, "Sessions", Icon::History),
                     (View::Events, &events, Icon::Bell),
-                    (View::Diagnostics, "Diagnostics", Icon::Inspect),
                     (View::Map, "Archive Map", Icon::Map),
                     (View::Settings, "Settings", Icon::Settings),
                 ] {

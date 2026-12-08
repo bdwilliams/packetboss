@@ -113,7 +113,6 @@ enum View {
     History,
     Map,
     Events,
-    Diagnostics,
     Settings,
 }
 
@@ -1953,15 +1952,10 @@ impl eframe::App for Dashboard {
                     View::History => self.history(ui),
                     View::Map => self.map(ui),
                     View::Events => self.timeline(ui, ui.available_height().max(320.0)),
-                    View::Diagnostics => {
-                        self.readiness(ui);
-                        ui.add_space(12.0);
-                        self.live_server(ui);
-                        ui.add_space(12.0);
-                        self.telemetry(ui);
-                    }
                     View::Settings => {
                         ui.heading("Settings");
+                        self.readiness(ui);
+                        ui.add_space(12.0);
                         self.setup_controls(ui);
                         self.manual_recording(ui);
                     }
