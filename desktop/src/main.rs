@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(any(windows, test))]
+mod alerts;
 mod archive;
 #[cfg(windows)]
 mod firewall;
@@ -13,7 +15,7 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Frame, RichText, Sense, Stroke, StrokeKind,
 };
 use monitor::{
-    Capture, Endpoint, Event, GameProfile, Method, Probe, ProbeEngine, Severity, Timestamp,
+    Burst, Capture, Endpoint, Event, GameProfile, Method, Probe, ProbeEngine, Severity, Timestamp,
 };
 use server::LatencyTarget;
 use std::{
@@ -137,7 +139,11 @@ struct Dashboard {
     auto_suppressed: Option<String>,
     events: Vec<Event>,
     notes: VecDeque<Event>,
-    burst_active: bool,
+    active_burst: Option<Burst>,
+    #[cfg(windows)]
+    audio_alerts: bool,
+    #[cfg(windows)]
+    audio_gate: alerts::AudioGate,
     router_status: String,
     message: String,
     last_refresh: Instant,
@@ -205,6 +211,11 @@ impl Dashboard {
             .and_then(|root| fs::read_to_string(root.join("work/packetboss-auto-locate.txt")).ok())
             .is_some_and(|value| value.trim() == "true");
         let probe_engine = settings.clone().map(ProbeEngine::start);
+        #[cfg(windows)]
+        let audio_alerts = !workspace
+            .as_ref()
+            .and_then(|root| fs::read_to_string(root.join("work/packetboss-audio-alerts.txt")).ok())
+            .is_some_and(|value| value.trim() == "false");
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -241,7 +252,11 @@ impl Dashboard {
             auto_suppressed: None,
             events: Vec::new(),
             notes: VecDeque::new(),
-            burst_active: false,
+            active_burst: None,
+            #[cfg(windows)]
+            audio_alerts,
+            #[cfg(windows)]
+            audio_gate: alerts::AudioGate::default(),
             router_status: String::new(),
             last_refresh: Instant::now() - Duration::from_secs(5),
             view: View::Live,
@@ -530,8 +545,8 @@ impl Dashboard {
             }
         }
         let burst = monitor::detect_burst(&self.probes, time);
-        if let Some(summary) = burst.filter(|_| !self.burst_active) {
-            let severity = if summary.contains("across public targets") {
+        if let Some(kind) = burst.filter(|kind| Some(*kind) != self.active_burst) {
+            let severity = if kind == Burst::MultipleTargetsLost {
                 Severity::High
             } else {
                 Severity::Warning
@@ -565,9 +580,18 @@ impl Dashboard {
                     )
                 }
             );
-            self.add_event(summary.to_owned(), severity, detail);
+            self.add_event(kind.summary().to_owned(), severity, detail);
+            #[cfg(windows)]
+            if self.audio_gate.allow(
+                self.audio_alerts,
+                self.capture.is_some() || self.external.is_some(),
+                kind,
+                Instant::now(),
+            ) {
+                alerts::play_loss_alert();
+            }
         }
-        self.burst_active = burst.is_some();
+        self.active_burst = burst;
     }
 
     fn watch_idle(&mut self) {
@@ -685,7 +709,7 @@ impl Dashboard {
                     self.server_ping = None;
                     self.recent_server_rtt.clear();
                     self.clear = false;
-                    self.burst_active = false;
+                    self.active_burst = None;
                     self.message.clear();
                 }
                 Err(error) => self.message = error.to_string(),
@@ -1164,6 +1188,19 @@ impl Dashboard {
                         self.message = format!("Could not save location preference: {error}");
                     }
                 }
+            }
+            #[cfg(windows)]
+            {
+                if ui.checkbox(&mut self.audio_alerts, "Audible loss alerts")
+                    .on_hover_text("Plays a two-tone alert when PacketBoss detects a new loss burst during a capture.").changed()
+                {
+                    if let Some(root) = &self.workspace {
+                        if let Err(error) = fs::write(root.join("work/packetboss-audio-alerts.txt"), self.audio_alerts.to_string()) {
+                            self.message = format!("Could not save sound preference: {error}");
+                        }
+                    }
+                }
+                if ui.button("Test sound").clicked() { alerts::play_loss_alert(); }
             }
         });
         ui.add_space(10.0);

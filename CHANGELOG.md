@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.11] - 2026-12-07
+
+### Added
+
+- A two-tone Windows alert for packet-loss bursts seen by PacketBoss during a capture. Live has a sound toggle and a test button. The sound has a 30-second cooldown.
+
 ## [3.0.0-alpha.10] - 2026-12-07
 
 ### Added

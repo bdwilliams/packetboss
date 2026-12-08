@@ -810,7 +810,29 @@ pub fn public(probe: &Probe) -> bool {
     )
 }
 
-pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<&'static str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Burst {
+    MultipleTargetsLost,
+    RepeatedMisses,
+    LatencyIncrease,
+}
+
+impl Burst {
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::MultipleTargetsLost => "Probe-loss burst across public targets",
+            Self::RepeatedMisses => "Three consecutive missed probes at a public target",
+            Self::LatencyIncrease => "Sustained public-target latency increase",
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn is_loss(self) -> bool {
+        self != Self::LatencyIncrease
+    }
+}
+
+pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<Burst> {
     let recent: Vec<_> = probes
         .iter()
         .filter(|row| public(row) && (time - row.time).num_seconds() <= 10)
@@ -829,7 +851,7 @@ pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<&'static str> {
             .len()
             >= 2
     }) {
-        return Some("Probe-loss burst across public targets");
+        return Some(Burst::MultipleTargetsLost);
     }
     let mut by_target: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for probe in recent {
@@ -838,10 +860,11 @@ pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<&'static str> {
             .or_default()
             .push(probe);
     }
+    let mut latency_increase = false;
     for mut group in by_target.into_values() {
         group.sort_by_key(|row| std::cmp::Reverse(row.time));
         if group.iter().take(3).filter(|row| row.ms.is_none()).count() == 3 {
-            return Some("Three consecutive missed probes at a public target");
+            return Some(Burst::RepeatedMisses);
         }
         let latest = group.iter().take(3);
         let mut base: Vec<_> = probes
@@ -863,10 +886,10 @@ pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<&'static str> {
                 .count()
                 == 3
         {
-            return Some("Sustained public-target latency increase");
+            latency_increase = true;
         }
     }
-    None
+    latency_increase.then_some(Burst::LatencyIncrease)
 }
 
 #[cfg(test)]
