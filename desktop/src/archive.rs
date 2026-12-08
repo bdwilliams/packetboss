@@ -183,6 +183,7 @@ pub fn capture_endpoints(root: &Path, stamp: &str, recent: bool) -> Vec<Endpoint
                 return None;
             }
             Some(Endpoint {
+                game: None,
                 time: monitor::parse_time(row.get(0)?)?,
                 address: row.get(1)?.parse().ok()?,
                 port: row.get(2)?.parse().ok()?,

@@ -3,6 +3,7 @@
 #[cfg(any(windows, test))]
 mod alerts;
 mod archive;
+mod dashboard_ui;
 #[cfg(windows)]
 mod firewall;
 mod map;
@@ -35,6 +36,7 @@ const INK: Color32 = Color32::from_rgb(240, 246, 252);
 const MUTED: Color32 = Color32::from_rgb(173, 193, 216);
 const MINT: Color32 = Color32::from_rgb(101, 243, 176);
 const BLUE: Color32 = Color32::from_rgb(112, 172, 237);
+const LAVENDER: Color32 = Color32::from_rgb(192, 169, 255);
 const AMBER: Color32 = Color32::from_rgb(255, 183, 76);
 const RED: Color32 = Color32::from_rgb(255, 124, 130);
 const APP_ICON: &[u8] = include_bytes!("../assets/packetboss.png");
@@ -56,7 +58,7 @@ fn main() -> eframe::Result {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1240.0, 820.0])
-        .with_min_inner_size([840.0, 620.0]);
+        .with_min_inner_size([620.0, 540.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON) {
         viewport = viewport.with_icon(icon);
     }
@@ -128,6 +130,7 @@ struct Dashboard {
     probes: Vec<Probe>,
     endpoints: Vec<Endpoint>,
     candidate: Option<Endpoint>,
+    endpoint_override: Option<Endpoint>,
     session_candidates: BTreeSet<String>,
     auto_detect: bool,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
@@ -140,6 +143,9 @@ struct Dashboard {
     events: Vec<Event>,
     notes: VecDeque<Event>,
     active_burst: Option<Burst>,
+    event_filter: Option<Severity>,
+    desktop_alerts: bool,
+    pending_attention: bool,
     #[cfg(windows)]
     audio_alerts: bool,
     #[cfg(windows)]
@@ -216,6 +222,12 @@ impl Dashboard {
             .as_ref()
             .and_then(|root| fs::read_to_string(root.join("work/packetboss-audio-alerts.txt")).ok())
             .is_some_and(|value| value.trim() == "false");
+        let desktop_alerts = workspace
+            .as_ref()
+            .and_then(|root| {
+                fs::read_to_string(root.join("work/packetboss-desktop-alerts.txt")).ok()
+            })
+            .is_some_and(|value| value.trim() == "true");
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -241,6 +253,7 @@ impl Dashboard {
             probes: Vec::new(),
             endpoints: Vec::new(),
             candidate: None,
+            endpoint_override: None,
             session_candidates: BTreeSet::new(),
             auto_detect: true,
             auto_poll: None,
@@ -253,6 +266,9 @@ impl Dashboard {
             events: Vec::new(),
             notes: VecDeque::new(),
             active_burst: None,
+            event_filter: None,
+            desktop_alerts,
+            pending_attention: false,
             #[cfg(windows)]
             audio_alerts,
             #[cfg(windows)]
@@ -505,7 +521,9 @@ impl Dashboard {
                 age.1 = endpoint.time;
             }
         }
-        self.candidate = if let Some(session) = &self.auto_session {
+        self.candidate = if let Some(endpoint) = &self.endpoint_override {
+            Some(endpoint.clone())
+        } else if let Some(session) = &self.auto_session {
             Some(session.endpoint.clone())
         } else if self.capture.is_some() || self.external.is_some() {
             self.endpoint_hold.update(
@@ -580,7 +598,24 @@ impl Dashboard {
                     )
                 }
             );
-            self.add_event(kind.summary().to_owned(), severity, detail);
+            let correlation = monitor::correlate_burst(&self.probes, time);
+            let endpoint_evidence = self.server_ping.filter(|(target, _, measured)| {
+                (0..=10).contains(&(time - *measured).num_seconds())
+                    && self.candidate.as_ref().is_some_and(|endpoint| {
+                        LatencyTarget::from_key(&endpoint.key(), &endpoint.transport) == Some(*target)
+                    })
+            }).map_or_else(String::new, |(_, reply, _)| match reply {
+                Some(ms) => format!(" The direct server probe replied in {ms:.1} ms within the same window."),
+                None => " The direct server probe also missed. A server probe can be filtered or rate-limited.".into(),
+            });
+            self.add_event(
+                kind.summary().to_owned(),
+                severity,
+                format!("{detail} {correlation}{endpoint_evidence}"),
+            );
+            if self.desktop_alerts && (self.capture.is_some() || self.external.is_some()) {
+                self.pending_attention = true;
+            }
             #[cfg(windows)]
             if self.audio_gate.allow(
                 self.audio_alerts,
@@ -625,6 +660,7 @@ impl Dashboard {
                                                 last_active: time,
                                             });
                                             self.candidate = Some(endpoint.clone());
+                                            self.session_candidates.insert(endpoint.key());
                                             self.add_event("Game detected".into(), Severity::Info,
                                                 format!("Repeated router activity with {} triggered the capture.", endpoint.key()));
                                         }
@@ -724,7 +760,9 @@ impl Dashboard {
         if let Some(probes) = &self.probe_engine {
             probes.stop_recording();
         }
+        let game = self.session_game();
         self.candidate = None;
+        self.endpoint_override = None;
         let events = std::mem::take(&mut self.events);
         self.auto_session = None;
         let clear = self.clear;
@@ -732,11 +770,6 @@ impl Dashboard {
             self.session_candidates.first().cloned()
         } else {
             None
-        };
-        let game = if self.game_profile == GameProfile::Workspace {
-            "Online game"
-        } else {
-            self.game_profile.name()
         };
         let (tx, rx) = mpsc::channel();
         self.saving = Some(rx);
@@ -755,9 +788,23 @@ impl Dashboard {
         });
     }
 
+    fn session_game(&self) -> &'static str {
+        match self.game_profile {
+            GameProfile::Automatic => self
+                .auto_session
+                .as_ref()
+                .map(|session| &session.endpoint)
+                .or(self.candidate.as_ref())
+                .and_then(|endpoint| endpoint.game)
+                .map_or("Online game", GameProfile::name),
+            GameProfile::Workspace => "Online game",
+            profile => profile.name(),
+        }
+    }
+
     fn session_header(&mut self, ui: &mut egui::Ui) {
         panel().show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("Likely gameplay endpoint")
                         .color(MUTED)
@@ -799,9 +846,7 @@ impl Dashboard {
                         self.server_message.clear();
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(&self.router_status).color(MUTED).small());
-                });
+                ui.label(RichText::new(&self.router_status).color(MUTED).small());
             });
             if let Some(endpoint) = &self.candidate {
                 let key = endpoint.key();
@@ -844,6 +889,22 @@ impl Dashboard {
                             ui.selectable_value(&mut key, choice.clone(), choice);
                         }
                     });
+                if self.capture.is_some() {
+                    if let Some(endpoint) = self.endpoints.iter().rev()
+                        .find(|endpoint| endpoint.key() == key && active.contains(&key))
+                        .cloned()
+                    {
+                        if ui.button("Use as session endpoint").clicked() {
+                            self.endpoint_override = Some(endpoint.clone());
+                            self.candidate = Some(endpoint);
+                            self.add_event("Server override".into(), Severity::Info,
+                                "Selected manually for telemetry. Automatic recording still follows the detected connection.".into());
+                        }
+                    }
+                    if self.endpoint_override.is_some() && ui.button("Use automatic endpoint").clicked() {
+                        self.endpoint_override = None;
+                    }
+                }
                 let transport = self
                     .endpoints
                     .iter()
@@ -1114,33 +1175,16 @@ impl Dashboard {
     }
 
     fn live(&mut self, ui: &mut egui::Ui) {
-        if self.auto_session.is_some() || self.candidate.is_some() {
-            Frame::new()
-                .fill(Color32::from_rgb(14, 55, 50))
-                .stroke(Stroke::new(1.0_f32, MINT))
-                .corner_radius(9)
-                .inner_margin(14)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new("IN GAME").size(35.0).strong().color(MINT));
-                    ui.label(
-                        RichText::new("Gameplay connection detected · live server telemetry")
-                            .color(INK),
-                    );
-                });
+        if self.capture.is_some() || self.external.is_some() {
+            self.active_dashboard(ui);
         } else {
-            ui.heading(
-                RichText::new(if self.capture.is_some() {
-                    "Live capture"
-                } else {
-                    "Waiting for a game"
-                })
-                .size(34.0)
-                .strong(),
-            );
+            self.standby_dashboard(ui);
         }
+    }
+
+    fn setup_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Game profile");
+            ui.label("Detection profile");
             let can_edit =
                 self.capture.is_none() && self.saving.is_none() && self.external.is_none();
             ui.add_enabled_ui(can_edit, |ui| {
@@ -1189,6 +1233,16 @@ impl Dashboard {
                     }
                 }
             }
+            if ui.checkbox(&mut self.desktop_alerts, "Desktop attention alerts")
+                .on_hover_text("Requests attention in the Dock or taskbar for new probe issues during a session.")
+                .changed()
+            {
+                if let Some(root) = &self.workspace {
+                    if let Err(error) = fs::write(root.join("work/packetboss-desktop-alerts.txt"), self.desktop_alerts.to_string()) {
+                        self.message = format!("Could not save desktop alert preference: {error}");
+                    }
+                }
+            }
             #[cfg(windows)]
             {
                 if ui.checkbox(&mut self.audio_alerts, "Audible loss alerts")
@@ -1203,16 +1257,22 @@ impl Dashboard {
                 if ui.button("Test sound").clicked() { alerts::play_loss_alert(); }
             }
         });
+    }
+
+    fn active_dashboard(&mut self, ui: &mut egui::Ui) {
+        dashboard_ui::hero(ui, "LIVE SESSION", self.session_game(),
+            "Probe loss measures missed network checks. In-game loss is recorded from game telemetry.");
+        egui::CollapsingHeader::new("Monitoring settings").show(ui, |ui| self.setup_controls(ui));
         ui.add_space(10.0);
         self.session_header(ui);
         ui.add_space(12.0);
         let narrow = ui.available_width() < 925.0;
         if narrow {
-            self.live_server(ui);
-            ui.add_space(10.0);
             self.telemetry(ui);
             ui.add_space(10.0);
             self.timeline(ui, 190.0);
+            ui.add_space(10.0);
+            self.live_server(ui);
         } else {
             ui.horizontal_top(|ui| {
                 let total_width = ui.available_width() - ui.spacing().item_spacing.x;
@@ -1231,9 +1291,9 @@ impl Dashboard {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(right_width);
-                        self.live_server(ui);
+                        self.timeline(ui, 280.0);
                         ui.add_space(10.0);
-                        self.timeline(ui, 156.0);
+                        self.live_server(ui);
                     },
                 );
             });
@@ -1266,16 +1326,74 @@ impl Dashboard {
                     / recent.len() as f64
             )
         };
-        ui.columns(3, |columns| {
-            metric(&mut columns[0], "Public ICMP RTT", &format_ms(public_rtt));
-            metric(&mut columns[1], "Missed probes", &miss);
-            metric(&mut columns[2], "Router RTT", &format_ms(router_rtt));
-        });
+        let target = self
+            .candidate
+            .as_ref()
+            .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport));
+        let server_points: Vec<_> = self
+            .recent_server_rtt
+            .iter()
+            .filter(|(measured, _, time)| Some(*measured) == target && *time >= last)
+            .map(|(_, ms, time)| (*time, *ms))
+            .collect();
+        let server_ms = self
+            .server_ping
+            .filter(|(measured, _, time)| Some(*measured) == target && *time >= last)
+            .and_then(|(_, ms, _)| ms);
+        let jitter = if server_points.len() >= 2 {
+            Some(
+                server_points
+                    .windows(2)
+                    .map(|pair| (pair[1].1 - pair[0].1).abs())
+                    .sum::<f64>()
+                    / (server_points.len() - 1) as f64,
+            )
+        } else {
+            None
+        };
+        for cards in [
+            [
+                ("Server probe", format_ms(server_ms)),
+                ("Probe loss", miss),
+                ("Server jitter", format_ms(jitter)),
+            ],
+            [
+                ("Internet latency", format_ms(public_rtt)),
+                ("Router latency", format_ms(router_rtt)),
+                (
+                    "In-game loss",
+                    self.notes
+                        .iter()
+                        .find_map(|event| event.summary.strip_prefix("Reported in-game loss "))
+                        .unwrap_or("—")
+                        .to_owned(),
+                ),
+            ],
+        ] {
+            ui.columns(3, |columns| {
+                for (column, (label, value)) in columns.iter_mut().zip(cards) {
+                    metric(column, label, &value);
+                }
+            });
+            ui.add_space(6.0);
+        }
         ui.add_space(10.0);
-        let observations: Vec<_> = self.notes.iter().cloned().collect();
+        let observations: Vec<_> = self
+            .notes
+            .iter()
+            .filter(|event| {
+                self.event_filter
+                    .is_none_or(|value| value == event.severity)
+            })
+            .cloned()
+            .collect();
         panel().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Network telemetry").strong().size(18.0));
+                ui.label(
+                    RichText::new("Connection quality · 60 s")
+                        .strong()
+                        .size(18.0),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.selectable_value(&mut self.show_transport, Method::Tcp, "TCP");
                     ui.selectable_value(&mut self.show_transport, Method::Icmp, "ICMP");
@@ -1288,6 +1406,7 @@ impl Dashboard {
                 self.show_transport,
                 false,
                 170.0,
+                Some((last, &server_points)),
             );
             chart(
                 ui,
@@ -1296,8 +1415,9 @@ impl Dashboard {
                 self.show_transport,
                 true,
                 86.0,
+                Some((last, &[])),
             );
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     MINT,
                     if self.show_transport == Method::Icmp {
@@ -1309,30 +1429,45 @@ impl Dashboard {
                 if self.show_transport == Method::Icmp {
                     ui.colored_label(BLUE, "Router RTT");
                 }
-                ui.colored_label(AMBER, "Session event");
+                if target.is_some() {
+                    ui.colored_label(LAVENDER, "Server probe");
+                }
+                ui.colored_label(MUTED, "Dashed lines mark events");
             });
         });
     }
 
-    fn timeline(&self, ui: &mut egui::Ui, height: f32) {
+    fn timeline(&mut self, ui: &mut egui::Ui, height: f32) {
         panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.set_min_height(height);
-            ui.label(RichText::new("Session events").size(22.0).strong());
+            ui.label(RichText::new("Event alerts").size(22.0).strong());
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.event_filter, None, "All");
+                for severity in [Severity::Info, Severity::Warning, Severity::High] {
+                    ui.selectable_value(&mut self.event_filter, Some(severity), severity.label());
+                }
+            });
             ui.add_space(8.0);
-            if self.notes.is_empty() {
+            if !self.notes.iter().any(|event| {
+                self.event_filter
+                    .is_none_or(|value| value == event.severity)
+            }) {
                 let text = if self.probes.is_empty() {
                     "Probe results will appear here once monitoring starts."
                 } else {
-                    "No bursts or in-game loss marks recorded."
+                    "No matching events."
                 };
                 ui.label(RichText::new(text).color(MUTED));
             }
             egui::ScrollArea::vertical()
                 .id_salt("timeline")
-                .max_height(height - 46.0)
+                .max_height(height - 68.0)
                 .show(ui, |ui| {
-                    for event in &self.notes {
+                    for (index, event) in self.notes.iter().enumerate().filter(|(_, event)| {
+                        self.event_filter
+                            .is_none_or(|value| value == event.severity)
+                    }) {
                         let (color, fill) = match event.severity {
                             Severity::Info => (BLUE, Color32::from_rgb(26, 43, 62)),
                             Severity::Warning => (AMBER, Color32::from_rgb(48, 34, 24)),
@@ -1345,12 +1480,16 @@ impl Dashboard {
                             .inner_margin(9)
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                let header =
-                                    format!("{} · {}", event.severity.label(), event.summary);
+                                let header = format!(
+                                    "{} · {} · {}",
+                                    event.time.format("%H:%M:%S"),
+                                    event.severity.label(),
+                                    event.summary
+                                );
                                 egui::CollapsingHeader::new(
                                     RichText::new(header).strong().color(color),
                                 )
-                                .id_salt(event.time.timestamp_millis())
+                                .id_salt((event.time.timestamp_millis(), index))
                                 .show(ui, |ui| {
                                     ui.label(
                                         RichText::new(
@@ -1451,7 +1590,18 @@ impl Dashboard {
                     }
                 } else if let Some(stamp) = &self.selected_capture {
                     ui.heading(stamp);
-                    chart(ui, &self.history_probe, &[], Method::Icmp, false, 125.0);
+                    chart(
+                        ui,
+                        &self.history_probe,
+                        self.entries
+                            .iter()
+                            .find(|entry| entry.stamp.as_ref() == Some(stamp))
+                            .map_or(&[][..], |entry| entry.events.as_slice()),
+                        Method::Icmp,
+                        false,
+                        125.0,
+                        None,
+                    );
                     for detail in archive::summarize(&self.history_probe) {
                         ui.label(detail);
                     }
@@ -1582,6 +1732,11 @@ impl Dashboard {
 impl eframe::App for Dashboard {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.refresh();
+        if std::mem::take(&mut self.pending_attention) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
         egui::TopBottomPanel::top("header")
             .frame(Frame::new().fill(BACKGROUND).inner_margin(14))
             .show(ctx, |ui| {
@@ -1602,15 +1757,13 @@ impl eframe::App for Dashboard {
                         }
                         let state = if self.saving.is_some() {
                             "SAVING SESSION"
-                        } else if self.auto_session.is_some() || self.candidate.is_some() {
-                            "IN GAME"
                         } else if self.capture.is_some() {
                             "RECORDING"
                         } else if self.external.is_some() {
-                            "RECORDING / READ ONLY"
+                            "EXTERNAL CAPTURE"
                         } else {
                             if self.auto_detect {
-                                "MONITORING · WATCHING FOR A GAME"
+                                "STANDBY"
                             } else {
                                 "MONITORING NETWORK"
                             }
@@ -1755,6 +1908,7 @@ fn chart(
     method: Method,
     missed: bool,
     height: f32,
+    live_window: Option<(Timestamp, &[(Timestamp, f64)])>,
 ) {
     let width = ui.available_width().max(100.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -1763,9 +1917,15 @@ fn chart(
         pos2(rect.left() + 41.0, rect.top() + 18.0),
         pos2(rect.right() - 8.0, rect.bottom() - 20.0),
     );
-    let chosen: Vec<_> = samples.iter().filter(|row| row.method == method).collect();
+    let chosen: Vec<_> = samples
+        .iter()
+        .filter(|row| {
+            row.method == method && live_window.is_none_or(|(start, _)| row.time >= start)
+        })
+        .collect();
+    let server_points = live_window.map_or(&[][..], |(_, samples)| samples);
     let caption = if missed {
-        "Missed (%)"
+        "Probe loss (%)"
     } else if method == Method::Icmp {
         "RTT (ms)"
     } else {
@@ -1778,7 +1938,10 @@ fn chart(
         FontId::proportional(11.0),
         MUTED,
     );
-    let Some(first) = chosen.iter().map(|row| row.time).min() else {
+    let Some(first) = live_window
+        .map(|(start, _)| start)
+        .or_else(|| chosen.iter().map(|row| row.time).min())
+    else {
         painter.text(
             plot.center(),
             Align2::CENTER_CENTER,
@@ -1788,9 +1951,13 @@ fn chart(
         );
         return;
     };
-    let span = (chosen.iter().map(|row| row.time).max().unwrap_or(first) - first)
-        .num_seconds()
-        .max(15) as f32;
+    let span = if live_window.is_some() {
+        60.0
+    } else {
+        (chosen.iter().map(|row| row.time).max().unwrap_or(first) - first)
+            .num_seconds()
+            .max(15) as f32
+    };
     let bucket = ((span / 100.0).ceil() as i64).max(5);
     let mut groups: BTreeMap<i64, Vec<&Probe>> = BTreeMap::new();
     for row in chosen {
@@ -1824,6 +1991,7 @@ fn chart(
             .iter()
             .flat_map(|(_, public, router, _)| [*public, *router])
             .flatten()
+            .chain(server_points.iter().map(|(_, ms)| *ms))
             .fold(0.0_f64, f64::max)
             / 10.0)
             .ceil()
@@ -1899,6 +2067,17 @@ fn chart(
             }
         }
     }
+    let mut previous: Option<(Timestamp, egui::Pos2)> = None;
+    for (time, ms) in server_points {
+        let point = pos2(scale_x((*time - first).num_seconds()), scale_y(*ms));
+        if let Some((previous_time, previous_point)) = previous {
+            if (*time - previous_time).num_seconds() <= 25 {
+                painter.line_segment([previous_point, point], Stroke::new(2.0, LAVENDER));
+            }
+        }
+        painter.circle_filled(point, 2.5, LAVENDER);
+        previous = Some((*time, point));
+    }
     for event in events {
         let offset = (event.time - first).num_seconds();
         if offset < 0 || offset as f32 > span {
@@ -1909,7 +2088,14 @@ fn chart(
         while y < plot.bottom() {
             painter.line_segment(
                 [pos2(x, y), pos2(x, (y + 5.0).min(plot.bottom()))],
-                Stroke::new(1.5_f32, AMBER),
+                Stroke::new(
+                    1.5_f32,
+                    match event.severity {
+                        Severity::Info => BLUE,
+                        Severity::Warning => AMBER,
+                        Severity::High => RED,
+                    },
+                ),
             );
             y += 9.0;
         }
