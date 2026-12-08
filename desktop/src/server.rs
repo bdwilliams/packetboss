@@ -61,19 +61,38 @@ impl LatencyTarget {
         })
     }
 
-    pub fn label(self) -> &'static str {
-        if self.tcp {
-            "TCP connect time"
-        } else {
-            "Direct ICMP"
-        }
+    pub fn measure(self) -> (Option<f64>, ProbeMethod) {
+        self.measure_with(monitor::ping, monitor::tcp_time)
     }
 
-    pub fn measure(self) -> Option<f64> {
-        if self.tcp {
-            monitor::tcp_time(self.address, self.port)
-        } else {
-            monitor::ping(self.address)
+    fn measure_with(
+        self,
+        ping: impl FnOnce(Ipv4Addr) -> Option<f64>,
+        connect: impl FnOnce(Ipv4Addr, u16) -> Option<f64>,
+    ) -> (Option<f64>, ProbeMethod) {
+        if let Some(ms) = ping(self.address) {
+            return (Some(ms), ProbeMethod::Icmp);
+        }
+        match connect(self.address, self.port) {
+            Some(ms) => (Some(ms), ProbeMethod::Tcp),
+            None => (None, ProbeMethod::NoReply),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeMethod {
+    Icmp,
+    Tcp,
+    NoReply,
+}
+
+impl ProbeMethod {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Icmp => "Direct ICMP",
+            Self::Tcp => "TCP connect time",
+            Self::NoReply => "ICMP + TCP",
         }
     }
 }
@@ -130,6 +149,7 @@ pub fn record_latency(
     capture: &monitor::Capture,
     target: LatencyTarget,
     ms: Option<f64>,
+    method: ProbeMethod,
     time: monitor::Timestamp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let path = capture
@@ -147,7 +167,7 @@ pub fn record_latency(
     writer.write_record([
         monitor::csv_time(time),
         format!("{}:{}", target.address, target.port),
-        target.label().into(),
+        method.label().into(),
         ms.map(|value| format!("{value:.2}")).unwrap_or_default(),
     ])?;
     writer.flush()?;
@@ -262,6 +282,29 @@ pub fn lookup(ip: Ipv4Addr) -> Result<Location, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uses_tcp_on_the_detected_port_only_when_icmp_misses() {
+        let target = LatencyTarget::from_key("203.0.113.42:3074", "udp").unwrap();
+        assert_eq!(
+            target.measure_with(|_| Some(12.0), |_, _| panic!("ICMP already replied")),
+            (Some(12.0), ProbeMethod::Icmp)
+        );
+        assert_eq!(
+            target.measure_with(
+                |_| None,
+                |address, port| {
+                    assert_eq!((address, port), (target.address, target.port));
+                    Some(14.0)
+                }
+            ),
+            (Some(14.0), ProbeMethod::Tcp)
+        );
+        assert_eq!(
+            target.measure_with(|_| None, |_, _| None),
+            (None, ProbeMethod::NoReply)
+        );
+    }
+
     use super::*;
     #[test]
     fn ptr_result_requires_a_real_hostname() {

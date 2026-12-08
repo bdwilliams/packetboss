@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.18] - 2026-12-08
+
+- Try ICMP first, then time a TCP connection to the detected server IP and port. Label the measurement method in Live and the session log, and calculate server jitter from samples of the same method.
+
 ## [3.0.0-alpha.17] - 2026-12-08
 
 ### Changed

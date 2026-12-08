@@ -18,7 +18,7 @@ use eframe::egui::{
 use monitor::{
     Burst, Capture, Endpoint, Event, GameProfile, Method, Probe, ProbeEngine, Severity, Timestamp,
 };
-use server::LatencyTarget;
+use server::{LatencyTarget, ProbeMethod};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File, OpenOptions, TryLockError},
@@ -172,9 +172,9 @@ struct Dashboard {
     selected_server: Option<String>,
     #[cfg(windows)]
     firewall_result: Option<mpsc::Receiver<Result<(), String>>>,
-    server_ping: Option<(LatencyTarget, Option<f64>, Timestamp)>,
-    recent_server_rtt: VecDeque<(LatencyTarget, f64, Timestamp)>,
-    ping_request: Option<mpsc::Receiver<(LatencyTarget, Option<f64>, Timestamp)>>,
+    server_ping: Option<(LatencyTarget, Option<f64>, Timestamp, ProbeMethod)>,
+    recent_server_rtt: VecDeque<(LatencyTarget, f64, Timestamp, ProbeMethod)>,
+    ping_request: Option<mpsc::Receiver<(LatencyTarget, Option<f64>, Timestamp, ProbeMethod)>>,
     location_request: Option<mpsc::Receiver<(Ipv4Addr, Result<server::Location, String>)>>,
     locations: BTreeMap<Ipv4Addr, server::Location>,
     hostnames: BTreeMap<Ipv4Addr, String>,
@@ -402,7 +402,8 @@ impl Dashboard {
             match result {
                 Ok(ping) => {
                     if let Some(ms) = ping.1 {
-                        self.recent_server_rtt.push_back((ping.0, ms, ping.2));
+                        self.recent_server_rtt
+                            .push_back((ping.0, ms, ping.2, ping.3));
                         if self.recent_server_rtt.len() > 36 {
                             self.recent_server_rtt.pop_front();
                         }
@@ -413,7 +414,7 @@ impl Dashboard {
                         }) == Some(ping.0)
                         {
                             if let Err(error) =
-                                server::record_latency(capture, ping.0, ping.1, ping.2)
+                                server::record_latency(capture, ping.0, ping.1, ping.3, ping.2)
                             {
                                 self.message = format!("Server latency log: {error}");
                             }
@@ -572,7 +573,7 @@ impl Dashboard {
                 .as_ref()
                 .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport))
             {
-                let fresh = self.server_ping.is_some_and(|(previous, _, measured)| {
+                let fresh = self.server_ping.is_some_and(|(previous, _, measured, _)| {
                     previous == target && (time - measured).num_seconds() < 15
                 });
                 if !fresh {
@@ -617,12 +618,12 @@ impl Dashboard {
                 }
             );
             let correlation = monitor::correlate_burst(&self.probes, time);
-            let endpoint_evidence = self.server_ping.filter(|(target, _, measured)| {
+            let endpoint_evidence = self.server_ping.filter(|(target, _, measured, _)| {
                 (0..=10).contains(&(time - *measured).num_seconds())
                     && self.candidate.as_ref().is_some_and(|endpoint| {
                         LatencyTarget::from_key(&endpoint.key(), &endpoint.transport) == Some(*target)
                     })
-            }).map_or_else(String::new, |(_, reply, _)| match reply {
+            }).map_or_else(String::new, |(_, reply, _, _)| match reply {
                 Some(ms) => format!(" The direct server probe replied in {ms:.1} ms within the same window."),
                 None => " The direct server probe also missed. A server probe can be filtered or rate-limited.".into(),
             });
@@ -981,32 +982,32 @@ impl Dashboard {
                     .color(MUTED)
                     .small(),
                 );
-                if let Some((_, reply, time)) = self
+                if let Some((_, reply, time, method)) = self
                     .server_ping
-                    .filter(|(previous, _, _)| *previous == target)
+                    .filter(|(previous, _, _, _)| *previous == target)
                 {
                     let result = reply
                         .map(|ms| format!("{ms:.1} ms"))
                         .unwrap_or_else(|| "No reply".into());
                     ui.label(format!(
                         "{}: {result} · {}",
-                        target.label(),
+                        method.label(),
                         time.format("%H:%M:%S")
                     ));
                 } else {
-                    ui.label(format!("{}: no measurement", target.label()));
+                    ui.label("No latency measurement");
                 }
                 if ui
                     .add_enabled(
                         self.ping_request.is_none(),
-                        egui::Button::new("Ping endpoint"),
+                        egui::Button::new("Test endpoint latency"),
                     )
                     .clicked()
                 {
                     self.request_ping(target);
                 }
                 ui.label(
-                    RichText::new("TCP measures connection time. ICMP measures echo RTT.")
+                    RichText::new("Tries ICMP echo first, then TCP on the same IP and port. UDP-only servers may ignore both.")
                         .color(MUTED)
                         .small(),
                 );
@@ -1082,7 +1083,8 @@ impl Dashboard {
         let (tx, rx) = mpsc::channel();
         self.ping_request = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send((target, target.measure(), monitor::now()));
+            let (ms, method) = target.measure();
+            let _ = tx.send((target, ms, monitor::now(), method));
         });
     }
 
@@ -1164,10 +1166,10 @@ impl Dashboard {
             };
             let ping = match self
                 .server_ping
-                .filter(|(previous, _, _)| *previous == target)
+                .filter(|(previous, _, _, _)| *previous == target)
             {
-                Some((_, Some(ms), _)) => format!("{ms:.1} ms"),
-                Some((_, None, _)) => "No reply".into(),
+                Some((_, Some(ms), _, _)) => format!("{ms:.1} ms"),
+                Some((_, None, _, _)) => "No reply".into(),
                 None => "Measuring…".into(),
             };
             let observed = self
@@ -1176,7 +1178,7 @@ impl Dashboard {
                 .map(|(first, last)| format_duration((*last - *first).num_seconds()))
                 .unwrap_or_else(|| "—".into());
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{}: {ping}", target.label()))
+                ui.label(format!("Server latency: {ping}"))
                     .on_hover_text(
                         "A direct network measurement. The game may report a different latency.",
                     );
@@ -1185,8 +1187,8 @@ impl Dashboard {
                     .on_hover_text("Time between the first and latest recent router observations.");
             });
             let cutoff = monitor::now() - chrono::Duration::seconds(180);
-            let replies = self.recent_server_rtt.iter().filter(|(previous, _, time)| *previous == target && *time >= cutoff)
-                .map(|(_, ms, _)| *ms).collect::<Vec<_>>();
+            let replies = self.recent_server_rtt.iter().filter(|(previous, _, time, method)| *previous == target && *time >= cutoff && self.server_ping.is_some_and(|sample| sample.3 == *method))
+                .map(|(_, ms, _, _)| *ms).collect::<Vec<_>>();
             if let Some((grade, median, count)) = server::latency_grade(replies) {
                 let color = match grade { "A" | "B" => MINT, "C" => AMBER, _ => RED };
                 ui.label(RichText::new(format!("Latency grade {grade} · median {median:.0} ms")).color(color).strong())
@@ -1365,12 +1367,12 @@ impl Dashboard {
                             }
                         }
                         let target = LatencyTarget::from_key(&endpoint.key(), &endpoint.transport);
-                        let latency = match self.server_ping.filter(|(measured, _, time)| {
+                        let latency = match self.server_ping.filter(|(measured, _, time, _)| {
                             Some(*measured) == target
                                 && (monitor::now() - *time).num_seconds() <= 60
                         }) {
-                            Some((_, Some(ms), _)) => format_ms(Some(ms)),
-                            Some((_, None, _)) => "No reply".into(),
+                            Some((_, Some(ms), _, _)) => format_ms(Some(ms)),
+                            Some((_, None, _, _)) => "No reply".into(),
                             None => "Waiting".into(),
                         };
                         ui.label(format!("Server latency · {latency}"));
@@ -1482,17 +1484,21 @@ impl Dashboard {
         let server_points: Vec<_> = self
             .recent_server_rtt
             .iter()
-            .filter(|(measured, _, time)| Some(*measured) == target && *time >= last)
-            .map(|(_, ms, time)| (*time, *ms))
+            .filter(|(measured, _, time, method)| {
+                Some(*measured) == target
+                    && *time >= last
+                    && self.server_ping.is_some_and(|sample| sample.3 == *method)
+            })
+            .map(|(_, ms, time, _)| (*time, *ms))
             .collect();
         let server_sample = self
             .server_ping
-            .filter(|(measured, _, time)| Some(*measured) == target && *time >= last);
+            .filter(|(measured, _, time, _)| Some(*measured) == target && *time >= last);
         let server_value = match (target, server_sample) {
             (None, _) => "No endpoint".to_owned(),
             (_, None) => "Waiting".to_owned(),
-            (_, Some((_, None, _))) => "No reply".to_owned(),
-            (_, Some((_, Some(ms), _))) => format_ms(Some(ms)),
+            (_, Some((_, None, _, _))) => "No reply".to_owned(),
+            (_, Some((_, Some(ms), _, _))) => format_ms(Some(ms)),
         };
         let jitter = if server_points.len() >= 2 {
             Some(
@@ -1509,7 +1515,7 @@ impl Dashboard {
             .strip_suffix('%')
             .and_then(|value| value.parse::<f64>().ok())
             .is_some_and(|value| value >= 2.0);
-        let method = target.map_or("Endpoint not identified", LatencyTarget::label);
+        let method = server_sample.map_or("ICMP first, TCP fallback", |sample| sample.3.label());
         let mut previous_public = BTreeMap::new();
         let (mut public_variation, mut public_pairs) = (0.0_f64, 0usize);
         for row in recent
