@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.16] - 2026-12-08
+
+### Added
+
+- A **Minimize to taskbar** control. Minimized windows skip dashboard rendering while the app continues monitoring and processing session updates.
+
 ## [3.0.0-alpha.15] - 2026-12-08
 
 ### Changed

@@ -58,6 +58,7 @@ fn main() -> eframe::Result {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1240.0, 820.0])
+        .with_minimize_button(true)
         .with_min_inner_size([620.0, 540.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON) {
         viewport = viewport.with_icon(icon);
@@ -1955,6 +1956,20 @@ impl eframe::App for Dashboard {
                 egui::UserAttentionType::Informational,
             ));
         }
+        if ctx.input(|input| input.viewport().close_requested())
+            && (self.capture.is_some() || self.saving.is_some())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.capture.is_some() {
+                self.finish();
+            }
+            self.message =
+                "Session is being saved. Close PacketBoss after the save completes.".into();
+        }
+        ctx.request_repaint_after(Duration::from_secs(2));
+        if ctx.input(|input| input.viewport().minimized == Some(true)) {
+            return;
+        }
         self.sidebar(ctx);
         egui::TopBottomPanel::bottom("controls")
             .frame(Frame::new().fill(PANEL).inner_margin(12))
@@ -1966,6 +1981,9 @@ impl eframe::App for Dashboard {
                         } else {
                             egui::WindowLevel::Normal
                         }));
+                    }
+                    if ui.button("Minimize to taskbar").on_hover_text("Keep monitoring in the background.").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
                     ui.separator();
                     if self.capture.is_some() {
@@ -2023,17 +2041,6 @@ impl eframe::App for Dashboard {
                 });
             });
         self.show_server(ctx);
-        if ctx.input(|input| input.viewport().close_requested())
-            && (self.capture.is_some() || self.saving.is_some())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.capture.is_some() {
-                self.finish();
-            }
-            self.message =
-                "Session is being saved. Close PacketBoss after the save completes.".into();
-        }
-        ctx.request_repaint_after(Duration::from_secs(2));
     }
 }
 
