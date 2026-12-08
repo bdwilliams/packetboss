@@ -165,6 +165,7 @@ struct Dashboard {
     stamps: Vec<String>,
     query: String,
     selected_entry: Option<usize>,
+    history_endpoint: Option<String>,
     selected_capture: Option<String>,
     history_probe: Vec<Probe>,
     selected_server: Option<String>,
@@ -287,6 +288,7 @@ impl Dashboard {
             stamps: Vec::new(),
             query: String::new(),
             selected_entry: None,
+            history_endpoint: None,
             selected_capture: None,
             history_probe: Vec::new(),
             selected_server: None,
@@ -875,6 +877,7 @@ impl Dashboard {
             return;
         };
         let mut open = true;
+        let mut open_server_history = false;
         let active: std::collections::BTreeSet<_> = self
             .endpoints
             .iter()
@@ -1007,6 +1010,9 @@ impl Dashboard {
                     .filter(|entry| entry.outcome.as_deref() == Some("clear"))
                     .count();
                 ui.heading("Previous sessions");
+                if ui.button("Open same-server sessions").clicked() {
+                    open_server_history = true;
+                }
                 ui.label(format!(
                     "{} reviewed · {spikes} with reported loss · {clear} reported clear",
                     entries.len()
@@ -1024,7 +1030,11 @@ impl Dashboard {
                         }
                     });
             });
-        self.selected_server = open.then_some(key);
+        if open_server_history {
+            self.open_server_history(key);
+        } else {
+            self.selected_server = open.then_some(key);
+        }
     }
 
     #[cfg(windows)]
@@ -1171,8 +1181,7 @@ impl Dashboard {
                 ui.label(RichText::new("Latency grade pending · needs 3 replies").color(MUTED).small());
             }
             if ui.button("Previous sessions on this endpoint").clicked() {
-                self.selected_server = Some(key);
-                self.server_message.clear();
+                self.open_server_history(key);
             }
         });
     }
@@ -1523,9 +1532,36 @@ impl Dashboard {
         });
     }
 
+    fn open_server_history(&mut self, endpoint: String) {
+        self.selected_entry = self
+            .selected_entry
+            .filter(|&index| {
+                self.entries
+                    .get(index)
+                    .and_then(|entry| entry.endpoint.as_deref())
+                    == Some(endpoint.as_str())
+            })
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .position(|entry| entry.endpoint.as_deref() == Some(endpoint.as_str()))
+            });
+        self.query.clear();
+        self.selected_capture = None;
+        self.selected_server = None;
+        self.history_endpoint = Some(endpoint);
+        self.view = View::History;
+    }
+
     fn history(&mut self, ui: &mut egui::Ui) {
-        ui.heading("History and reports");
-        ui.horizontal(|ui| {
+        dashboard_ui::hero(
+            ui,
+            "ARCHIVE",
+            "Sessions",
+            "Review a match or compare sessions on the same server.",
+        );
+        let mut focus = None;
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.query)
                     .hint_text("Search dates, endpoints, or findings"),
@@ -1535,7 +1571,9 @@ impl Dashboard {
                     let selected: Vec<_> = self
                         .entries
                         .iter()
-                        .filter(|entry| matches_entry(entry, &self.query))
+                        .filter(|entry| {
+                            matches_session(entry, &self.query, self.history_endpoint.as_deref())
+                        })
                         .cloned()
                         .collect();
                     if selected.is_empty() {
@@ -1548,41 +1586,138 @@ impl Dashboard {
                 }
             }
         });
+        if let Some(endpoint) = self.history_endpoint.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("Server filter: {endpoint}"))
+                        .color(MINT)
+                        .strong(),
+                );
+                if ui.button("Show all servers").clicked() {
+                    self.history_endpoint = None;
+                }
+            });
+        }
+        let mut counts = BTreeMap::new();
+        for endpoint in self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.endpoint.as_deref())
+        {
+            *counts.entry(endpoint).or_insert(0usize) += 1;
+        }
+        let indices: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                matches_session(entry, &self.query, self.history_endpoint.as_deref())
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if self.selected_capture.is_none()
+            && !self
+                .selected_entry
+                .is_some_and(|index| indices.contains(&index))
+        {
+            self.selected_entry = indices.first().copied();
+        }
         ui.add_space(8.0);
         ui.columns(2, |columns| {
             panel().show(&mut columns[0], |ui| {
-                ui.label(RichText::new("Reviewed sessions").strong());
-                for (index, entry) in self
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| matches_entry(entry, &self.query))
-                {
-                    if ui
-                        .selectable_label(self.selected_entry == Some(index), &entry.title)
-                        .clicked()
-                    {
-                        self.selected_entry = Some(index);
-                        self.selected_capture = None;
-                    }
+                ui.heading(format!("{} matching sessions", indices.len()));
+                if indices.is_empty() {
+                    ui.label("No saved sessions match this filter.");
                 }
-                ui.separator();
-                ui.label(RichText::new("Raw probe captures").strong());
-                for stamp in self
-                    .stamps
-                    .iter()
-                    .filter(|stamp| stamp.contains(self.query.trim()))
-                {
-                    if ui
-                        .selectable_label(self.selected_capture.as_ref() == Some(stamp), stamp)
-                        .clicked()
-                    {
-                        self.selected_entry = None;
-                        self.selected_capture = Some(stamp.clone());
-                        if let Some(root) = &self.workspace {
-                            self.history_probe = archive::capture_probes(root, stamp, false);
+                egui::ScrollArea::vertical()
+                    .id_salt("session_rows")
+                    .max_height(560.0)
+                    .show(ui, |ui| {
+                        for index in indices {
+                            let entry = &self.entries[index];
+                            let endpoint = entry.endpoint.as_deref();
+                            let color = if self.selected_entry == Some(index) {
+                                Color32::from_rgb(27, 57, 62)
+                            } else {
+                                BACKGROUND
+                            };
+                            Frame::new()
+                                .fill(color)
+                                .stroke(Stroke::new(1.0_f32, BORDER))
+                                .corner_radius(7)
+                                .inner_margin(9)
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    let headline = endpoint.unwrap_or("Server not identified");
+                                    if ui
+                                        .selectable_label(
+                                            self.selected_entry == Some(index),
+                                            RichText::new(headline).size(17.0).strong(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_entry = Some(index);
+                                        self.selected_capture = None;
+                                    }
+                                    if let Some(ip) = endpoint.and_then(server::endpoint_address) {
+                                        let location =
+                                            self.locations.get(&ip).map(server::Location::label);
+                                        let hostname = self.hostnames.get(&ip).map(String::as_str);
+                                        let context = location
+                                            .iter()
+                                            .map(String::as_str)
+                                            .chain(hostname)
+                                            .collect::<Vec<_>>()
+                                            .join(" · ");
+                                        if !context.is_empty() {
+                                            ui.label(RichText::new(context).color(MUTED).small());
+                                        }
+                                    }
+                                    ui.label(RichText::new(&entry.title).color(MUTED).small());
+                                    ui.horizontal_wrapped(|ui| {
+                                        let (label, color) = session_outcome(entry);
+                                        ui.label(RichText::new(label).color(color).small());
+                                        if let Some(key) = endpoint {
+                                            let others = counts
+                                                .get(key)
+                                                .copied()
+                                                .unwrap_or(1)
+                                                .saturating_sub(1);
+                                            if ui
+                                                .button(format!("Same server · {others} other"))
+                                                .clicked()
+                                            {
+                                                focus = Some(key.to_owned());
+                                            }
+                                        }
+                                    });
+                                });
+                            ui.add_space(5.0);
                         }
-                    }
+                    });
+                if self.history_endpoint.is_none() {
+                    ui.collapsing("Raw probe captures", |ui| {
+                        for stamp in self
+                            .stamps
+                            .iter()
+                            .filter(|stamp| stamp.contains(self.query.trim()))
+                        {
+                            if ui
+                                .selectable_label(
+                                    self.selected_capture.as_ref() == Some(stamp),
+                                    stamp,
+                                )
+                                .clicked()
+                            {
+                                self.selected_entry = None;
+                                self.selected_capture = Some(stamp.clone());
+                                if let Some(root) = &self.workspace {
+                                    self.history_probe =
+                                        archive::capture_probes(root, stamp, false);
+                                }
+                            }
+                        }
+                    });
                 }
             });
             panel().show(&mut columns[1], |ui| {
@@ -1592,10 +1727,18 @@ impl Dashboard {
                 {
                     ui.heading(&entry.title);
                     if let Some(endpoint) = &entry.endpoint {
-                        if ui.button(format!("Server details · {endpoint}")).clicked() {
-                            self.selected_server = Some(endpoint.clone());
-                            self.server_message.clear();
-                        }
+                        ui.label(RichText::new(endpoint).size(22.0).strong().color(MINT));
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Same-server sessions").clicked() {
+                                focus = Some(endpoint.clone());
+                            }
+                            if ui.button("Server details").clicked() {
+                                self.selected_server = Some(endpoint.clone());
+                                self.server_message.clear();
+                            }
+                        });
+                    } else {
+                        ui.label(RichText::new("Server not identified").color(MUTED));
                     }
                     for detail in &entry.details {
                         ui.label(detail);
@@ -1622,6 +1765,9 @@ impl Dashboard {
                 }
             });
         });
+        if let Some(endpoint) = focus {
+            self.open_server_history(endpoint);
+        }
     }
 
     fn map(&mut self, ui: &mut egui::Ui) {
@@ -1877,6 +2023,40 @@ fn matches_entry(entry: &Entry, query: &str) -> bool {
             .details
             .iter()
             .any(|detail| detail.to_lowercase().contains(&query))
+}
+
+fn matches_session(entry: &Entry, query: &str, endpoint: Option<&str>) -> bool {
+    endpoint.is_none_or(|key| entry.endpoint.as_deref() == Some(key)) && matches_entry(entry, query)
+}
+
+#[cfg(test)]
+#[test]
+fn same_server_filter_matches_the_exact_ip_and_port() {
+    let entry = Entry {
+        title: "Minecraft session".into(),
+        endpoint: Some("192.0.2.1:25565".into()),
+        ..Entry::default()
+    };
+    assert!(matches_session(
+        &entry,
+        "minecraft",
+        Some("192.0.2.1:25565")
+    ));
+    assert!(!matches_session(&entry, "", Some("192.0.2.1:25566")));
+    assert!(!matches_session(&entry, "warzone", Some("192.0.2.1:25565")));
+    assert!(!matches_session(
+        &Entry::default(),
+        "",
+        Some("192.0.2.1:25565")
+    ));
+}
+
+fn session_outcome(entry: &Entry) -> (&'static str, Color32) {
+    match entry.outcome.as_deref() {
+        Some("spike") => ("Reported loss", AMBER),
+        Some("clear") => ("Reported clear", MINT),
+        _ => ("Outcome unreported", MUTED),
+    }
 }
 
 fn chart(
