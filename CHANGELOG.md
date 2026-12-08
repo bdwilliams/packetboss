@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.27] - 2026-12-08
+
+- Replace the Windows packet-loss beeps with a short three-note PacketBoss chime, also available through Test sound.
+
 ## [3.0.0-alpha.26] - 2026-12-08
 
 - Label the game metrics Ping and Packet Loss. Recognize Ping and Server Latency in the Call of Duty overlay while ignoring Input Latency.

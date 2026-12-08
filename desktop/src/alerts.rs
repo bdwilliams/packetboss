@@ -24,21 +24,18 @@ impl AudioGate {
 
 #[cfg(windows)]
 pub fn play_loss_alert() {
-    std::thread::spawn(|| {
-        use windows_sys::Win32::System::Diagnostics::Debug::{Beep, MessageBeep};
-        use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
-        // Windows sends Beep to the session audio device. Run off the UI thread.
-        unsafe {
-            if Beep(1040, 140) == 0 {
-                MessageBeep(MB_ICONEXCLAMATION);
-                return;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(65));
-        unsafe {
-            Beep(720, 200);
-        }
-    });
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+
+    static CHIME: &[u8] = include_bytes!("../assets/loss-chime.wav");
+
+    // WinMM retains this static WAV buffer until asynchronous playback ends.
+    unsafe {
+        PlaySoundW(
+            CHIME.as_ptr().cast(),
+            std::ptr::null_mut(),
+            SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
+        );
+    }
 }
 
 #[cfg(test)]

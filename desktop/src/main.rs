@@ -1582,7 +1582,7 @@ impl Dashboard {
             #[cfg(windows)]
             {
                 if ui.checkbox(&mut self.audio_alerts, "Audible loss alerts")
-                    .on_hover_text("Plays a two-tone alert when PacketBoss detects a new loss burst during a capture.").changed()
+                    .on_hover_text("Plays the PacketBoss chime when a new probe or game-reported loss event occurs during a capture.").changed()
                 {
                     if let Some(root) = &self.workspace {
                         if let Err(error) = fs::write(root.join("work/packetboss-audio-alerts.txt"), self.audio_alerts.to_string()) {
