@@ -64,4 +64,6 @@ From desktop/, run the following with a current stable Rust toolchain.
     cargo test --locked
     cargo build --release --locked
 
+For local Windows testing, run `desktop/build-windows.ps1` from the repository. It updates `dist/PacketBoss.exe` and its SHA-256 checksum in place. Close that copy of PacketBoss before replacing it. Launch the fixed-path copy before enabling **Settings → Start with Windows** to run it automatically when you sign in. The title bar identifies the installed build.
+
 The [build workflow](.github/workflows/desktop-preview.yml) tests and packages Windows x64, macOS Apple Silicon and Intel, and Linux x64. For a release draft, commit the desktop/Cargo.toml version and matching [changelog](CHANGELOG.md) section, then push a tag such as desktop-v3.0.0-alpha.16. The draft contains the four unsigned packages, a SHA-256 checksum for each, and the changelog. Review the draft and its assets before publishing.

@@ -12,6 +12,8 @@ mod map;
 mod monitor;
 mod server;
 mod session;
+#[cfg(windows)]
+mod startup;
 
 use archive::Entry;
 use eframe::egui::{
@@ -152,6 +154,8 @@ struct Dashboard {
     last_cod_check: Option<Instant>,
     #[cfg(windows)]
     cod_ocr_enabled: bool,
+    #[cfg(windows)]
+    start_with_windows: io::Result<bool>,
     #[cfg(windows)]
     cod_ocr_worker: Option<cod_overlay::Worker>,
     #[cfg(windows)]
@@ -307,6 +311,8 @@ impl Dashboard {
             last_cod_check: None,
             #[cfg(windows)]
             cod_ocr_enabled,
+            #[cfg(windows)]
+            start_with_windows: startup::enabled(),
             #[cfg(windows)]
             cod_ocr_worker: None,
             #[cfg(windows)]
@@ -1484,6 +1490,27 @@ impl Dashboard {
     }
 
     fn setup_controls(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        {
+            let mut enabled = self.start_with_windows.as_ref().copied().unwrap_or(false);
+            if ui
+                .checkbox(&mut enabled, "Start with Windows")
+                .on_hover_text("Opens this PacketBoss executable when you sign in to Windows.")
+                .changed()
+            {
+                match startup::set_enabled(enabled) {
+                    Ok(()) => self.start_with_windows = Ok(enabled),
+                    Err(error) => {
+                        self.message = format!("Could not update Windows startup: {error}")
+                    }
+                }
+            }
+            if let Err(error) = &self.start_with_windows {
+                ui.label(
+                    RichText::new(format!("Could not read Windows startup: {error}")).color(AMBER),
+                );
+            }
+        }
         #[cfg(windows)]
         if ui.checkbox(&mut self.cod_ocr_enabled, "Read Call of Duty telemetry (OCR)")
             .on_hover_text("Reads the top of the foreground Call of Duty window locally about once per second during a detected match. Enable Server Latency and Packet Loss in the game.")

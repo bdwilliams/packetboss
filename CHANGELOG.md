@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.23] - 2026-12-08
+
+- Add an opt-in Start with Windows setting for the current user and a fixed executable path for local Windows builds.
+
 ## [3.0.0-alpha.22] - 2026-12-08
 
 - Add optional Windows OCR for Call of Duty telemetry during detected matches. Use reported latency when direct probes do not have a fresh result, log reported packet loss as its own event, and save the sampled values in a session CSV.
