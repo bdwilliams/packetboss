@@ -4,12 +4,13 @@ mod archive;
 mod map;
 mod monitor;
 mod server;
+mod session;
 
 use archive::Entry;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Frame, RichText, Sense, Stroke, StrokeKind,
 };
-use monitor::{Capture, Endpoint, Event, GameProfile, Method, Probe, Timestamp};
+use monitor::{Capture, Endpoint, Event, GameProfile, Method, Probe, Severity, Timestamp};
 use server::LatencyTarget;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -29,6 +30,7 @@ const MUTED: Color32 = Color32::from_rgb(173, 193, 216);
 const MINT: Color32 = Color32::from_rgb(101, 243, 176);
 const BLUE: Color32 = Color32::from_rgb(112, 172, 237);
 const AMBER: Color32 = Color32::from_rgb(255, 183, 76);
+const RED: Color32 = Color32::from_rgb(255, 124, 130);
 const APP_ICON: &[u8] = include_bytes!("../assets/packetboss.png");
 
 fn main() -> eframe::Result {
@@ -101,6 +103,7 @@ enum View {
 }
 
 type SaveResult = Result<(Entry, Option<String>), String>;
+type RouterPoll = (GameProfile, u16, Timestamp, Result<Vec<Endpoint>, String>);
 
 struct Dashboard {
     icon: Option<egui::TextureHandle>,
@@ -115,6 +118,13 @@ struct Dashboard {
     endpoints: Vec<Endpoint>,
     candidate: Option<Endpoint>,
     session_candidates: BTreeSet<String>,
+    auto_detect: bool,
+    auto_poll: Option<mpsc::Receiver<RouterPoll>>,
+    last_auto_poll: Instant,
+    last_router_observation: Option<Timestamp>,
+    watch: session::GameWatch,
+    auto_session: Option<session::AutomaticSession>,
+    auto_suppressed: Option<String>,
     events: Vec<Event>,
     notes: VecDeque<Event>,
     burst_active: bool,
@@ -134,9 +144,12 @@ struct Dashboard {
     history_probe: Vec<Probe>,
     selected_server: Option<String>,
     server_ping: Option<(LatencyTarget, Option<f64>, Timestamp)>,
+    recent_server_rtt: VecDeque<(LatencyTarget, f64, Timestamp)>,
     ping_request: Option<mpsc::Receiver<(LatencyTarget, Option<f64>, Timestamp)>>,
     location_request: Option<mpsc::Receiver<(Ipv4Addr, Result<server::Location, String>)>>,
     locations: BTreeMap<Ipv4Addr, server::Location>,
+    auto_locate: bool,
+    location_attempts: BTreeSet<Ipv4Addr>,
     server_message: String,
     observed_since: BTreeMap<String, (Timestamp, Timestamp)>,
     map_period: map::Period,
@@ -167,6 +180,10 @@ impl Dashboard {
             .as_deref()
             .map(server::load_locations)
             .unwrap_or_default();
+        let auto_locate = workspace
+            .as_ref()
+            .and_then(|root| fs::read_to_string(root.join("work/packetboss-auto-locate.txt")).ok())
+            .is_some_and(|value| value.trim() == "true");
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -192,6 +209,13 @@ impl Dashboard {
             endpoints: Vec::new(),
             candidate: None,
             session_candidates: BTreeSet::new(),
+            auto_detect: true,
+            auto_poll: None,
+            last_auto_poll: Instant::now() - Duration::from_secs(8),
+            last_router_observation: None,
+            watch: session::GameWatch::default(),
+            auto_session: None,
+            auto_suppressed: None,
             events: Vec::new(),
             notes: VecDeque::new(),
             burst_active: false,
@@ -210,9 +234,12 @@ impl Dashboard {
             history_probe: Vec::new(),
             selected_server: None,
             server_ping: None,
+            recent_server_rtt: VecDeque::new(),
             ping_request: None,
             location_request: None,
             locations,
+            auto_locate,
+            location_attempts: BTreeSet::new(),
             server_message: String::new(),
             observed_since: BTreeMap::new(),
             map_period: map::Period::All,
@@ -260,6 +287,12 @@ impl Dashboard {
         if let Some(result) = self.ping_request.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
                 Ok(ping) => {
+                    if let Some(ms) = ping.1 {
+                        self.recent_server_rtt.push_back((ping.0, ms, ping.2));
+                        if self.recent_server_rtt.len() > 36 {
+                            self.recent_server_rtt.pop_front();
+                        }
+                    }
                     if let Some(capture) = &self.capture {
                         if self.candidate.as_ref().and_then(|endpoint| {
                             LatencyTarget::from_key(&endpoint.key(), &endpoint.transport)
@@ -325,11 +358,13 @@ impl Dashboard {
             return;
         }
         self.last_refresh = Instant::now();
+        let mut router_polled = None;
         if let Some(capture) = &self.capture {
             if let Ok(snapshot) = capture.snapshot.lock() {
                 self.probes = snapshot.probes.iter().cloned().collect();
                 self.endpoints = snapshot.endpoints.iter().cloned().collect();
                 self.router_status = snapshot.router_status.clone();
+                router_polled = snapshot.router_polled;
                 if let Some(error) = &snapshot.error {
                     self.message = error.clone();
                 }
@@ -348,10 +383,27 @@ impl Dashboard {
             } else {
                 self.probes.clear();
                 self.endpoints.clear();
-                self.router_status.clear();
             }
         }
         let time = monitor::now();
+        if self.capture.is_none() {
+            self.watch_idle();
+        } else if let Some(polled) =
+            router_polled.filter(|poll| Some(*poll) != self.last_router_observation)
+        {
+            self.last_router_observation = Some(polled);
+            let activity = self.watch.observe(polled, &self.endpoints);
+            if self
+                .auto_session
+                .as_mut()
+                .is_some_and(|session| session.quiet(polled, &activity))
+            {
+                self.add_event("Game activity ended".into(), Severity::Info,
+                    "The router no longer showed traffic refreshes for the detected game endpoint for at least 45 seconds.".into());
+                self.finish();
+                return;
+            }
+        }
         self.observed_since
             .retain(|_, (_, last)| (time - *last).num_seconds() <= 60);
         for endpoint in self
@@ -370,7 +422,20 @@ impl Dashboard {
                 age.1 = endpoint.time;
             }
         }
-        self.candidate = monitor::candidate(&self.endpoints, time).cloned();
+        self.candidate = if let Some(session) = &self.auto_session {
+            ((time - session.last_active).num_seconds() <= 45).then(|| session.endpoint.clone())
+        } else {
+            monitor::candidate(&self.endpoints, time).cloned()
+        };
+        if let Some(address) = self.candidate.as_ref().map(|endpoint| endpoint.address) {
+            if self.auto_locate
+                && self.location_request.is_none()
+                && !self.locations.contains_key(&address)
+                && self.location_attempts.insert(address)
+            {
+                self.request_location(address);
+            }
+        }
         if let Some(endpoint) = self.candidate.as_ref().filter(|_| self.capture.is_some()) {
             self.session_candidates.insert(endpoint.key());
         }
@@ -390,16 +455,125 @@ impl Dashboard {
         }
         let burst = monitor::detect_burst(&self.probes, time);
         if let Some(summary) = burst.filter(|_| !self.burst_active) {
-            self.add_event(summary.to_owned());
+            let severity = if summary.contains("across public targets") {
+                Severity::High
+            } else {
+                Severity::Warning
+            };
+            let recent: Vec<_> = self
+                .probes
+                .iter()
+                .filter(|row| monitor::public(row) && (time - row.time).num_seconds() <= 10)
+                .collect();
+            let missed: Vec<_> = recent.iter().filter(|row| row.ms.is_none()).collect();
+            let affected: BTreeSet<_> = missed
+                .iter()
+                .map(|row| format!("{} {}", row.method.label(), row.target))
+                .collect();
+            let peak = recent
+                .iter()
+                .filter_map(|row| row.ms)
+                .max_by(f64::total_cmp)
+                .map(|ms| format!("{ms:.1} ms"))
+                .unwrap_or_else(|| "unavailable".into());
+            let detail = format!(
+                "10-second window: {}/{} public probes missed. Slowest reply: {peak}.{}",
+                missed.len(),
+                recent.len(),
+                if affected.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " Missed targets: {}.",
+                        affected.into_iter().collect::<Vec<_>>().join(", ")
+                    )
+                }
+            );
+            self.add_event(summary.to_owned(), severity, detail);
         }
         self.burst_active = burst.is_some();
     }
 
-    fn add_event(&mut self, summary: String) {
+    fn watch_idle(&mut self) {
+        if let Some(result) = self.auto_poll.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok((profile, port, time, result)) => {
+                    self.auto_poll = None;
+                    if self.auto_detect
+                        && self.external.is_none()
+                        && self.saving.is_none()
+                        && profile == self.game_profile
+                        && port == self.game_port
+                    {
+                        match result {
+                            Ok(rows) => {
+                                self.router_status = "Watching router for game activity".into();
+                                if self
+                                    .auto_suppressed
+                                    .as_ref()
+                                    .is_some_and(|key| !rows.iter().any(|row| row.key() == *key))
+                                {
+                                    self.auto_suppressed = None;
+                                }
+                                let activity = self.watch.observe(time, &rows);
+                                if let [endpoint] = activity.as_slice() {
+                                    if self.auto_suppressed.as_ref() != Some(&endpoint.key()) {
+                                        self.start();
+                                        if self.capture.is_some() {
+                                            self.auto_session = Some(session::AutomaticSession {
+                                                endpoint: endpoint.clone(),
+                                                last_active: time,
+                                            });
+                                            self.candidate = Some(endpoint.clone());
+                                            self.add_event("Game detected".into(), Severity::Info,
+                                                format!("Repeated router activity with {} triggered the capture.", endpoint.key()));
+                                        }
+                                    }
+                                }
+                            }
+                            Err(error) => self.router_status = error,
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.auto_poll = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.capture.is_some()
+            || self.external.is_some()
+            || self.saving.is_some()
+            || !self.auto_detect
+            || self.auto_poll.is_some()
+            || self.last_auto_poll.elapsed() < Duration::from_secs(8)
+        {
+            return;
+        }
+        let (Some(root), Some(settings)) = (&self.workspace, &self.settings) else {
+            return;
+        };
+        let profile = self.game_profile;
+        let port = self.game_port;
+        let settings = settings.clone().for_game(profile, port);
+        let work = root.join("work");
+        let (tx, rx) = mpsc::channel();
+        self.auto_poll = Some(rx);
+        self.last_auto_poll = Instant::now();
+        std::thread::spawn(move || {
+            let time = monitor::now();
+            let result = monitor::poll_router(&work, &settings, time);
+            let _ = tx.send((profile, port, time, result));
+        });
+    }
+
+    fn add_event(&mut self, summary: String, severity: Severity, detail: String) {
         let event = Event {
             time: monitor::now(),
             summary,
             endpoint: self.candidate.as_ref().map(Endpoint::key),
+            severity,
+            detail,
         };
         if let Some(capture) = &self.capture {
             if let Err(error) = capture.record_event(&event) {
@@ -420,11 +594,13 @@ impl Dashboard {
                 settings.clone().for_game(self.game_profile, self.game_port),
             ) {
                 Ok(capture) => {
+                    self.auto_poll = None;
                     self.capture = Some(capture);
                     self.events.clear();
                     self.notes.clear();
                     self.session_candidates.clear();
                     self.server_ping = None;
+                    self.recent_server_rtt.clear();
                     self.clear = false;
                     self.burst_active = false;
                     self.message.clear();
@@ -439,6 +615,7 @@ impl Dashboard {
             return;
         };
         let events = std::mem::take(&mut self.events);
+        self.auto_session = None;
         let clear = self.clear;
         let candidate = if self.session_candidates.len() == 1 {
             self.session_candidates.first().cloned()
@@ -749,6 +926,16 @@ impl Dashboard {
                 ui.label(format!("Observed: {observed}"))
                     .on_hover_text("Time between the first and latest recent router observations.");
             });
+            let cutoff = monitor::now() - chrono::Duration::seconds(180);
+            let replies = self.recent_server_rtt.iter().filter(|(previous, _, time)| *previous == target && *time >= cutoff)
+                .map(|(_, ms, _)| *ms).collect::<Vec<_>>();
+            if let Some((grade, median, count)) = server::latency_grade(replies) {
+                let color = match grade { "A" | "B" => MINT, "C" => AMBER, _ => RED };
+                ui.label(RichText::new(format!("Latency grade {grade} · median {median:.0} ms")).color(color).strong())
+                    .on_hover_text(format!("{count} replies in the last 3 minutes. A ≤30 ms, B ≤60 ms, C ≤100 ms, D >100 ms. Grades latency only."));
+            } else {
+                ui.label(RichText::new("Latency grade pending · needs 3 replies").color(MUTED).small());
+            }
             if ui.button("Previous sessions on this endpoint").clicked() {
                 self.selected_server = Some(key);
                 self.server_message.clear();
@@ -757,13 +944,38 @@ impl Dashboard {
     }
 
     fn live(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Live session").size(34.0).strong());
+        if self.auto_session.is_some() || self.candidate.is_some() {
+            Frame::new()
+                .fill(Color32::from_rgb(14, 55, 50))
+                .stroke(Stroke::new(1.0_f32, MINT))
+                .corner_radius(9)
+                .inner_margin(14)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new("IN GAME").size(35.0).strong().color(MINT));
+                    ui.label(
+                        RichText::new("Gameplay connection detected · live server telemetry")
+                            .color(INK),
+                    );
+                });
+        } else {
+            ui.heading(
+                RichText::new(if self.capture.is_some() {
+                    "Live capture"
+                } else {
+                    "Waiting for a game"
+                })
+                .size(34.0)
+                .strong(),
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Game profile");
             let can_edit =
                 self.capture.is_none() && self.saving.is_none() && self.external.is_none();
             ui.add_enabled_ui(can_edit, |ui| {
                 let previous = self.game_profile;
+                let old_port = self.game_port;
                 egui::ComboBox::from_id_salt("game_profile")
                     .selected_text(previous.name())
                     .show_ui(ui, |ui| {
@@ -780,7 +992,33 @@ impl Dashboard {
                     ui.label("Server port");
                     ui.add(egui::DragValue::new(&mut self.game_port).range(1..=65535));
                 }
+                if self.game_profile != previous || self.game_port != old_port {
+                    self.watch = session::GameWatch::default();
+                    self.auto_suppressed = None;
+                }
+                if ui
+                    .checkbox(&mut self.auto_detect, "Auto-detect games")
+                    .changed()
+                {
+                    self.watch = session::GameWatch::default();
+                }
             });
+            if ui
+                .checkbox(&mut self.auto_locate, "Auto-locate servers")
+                .on_hover_text(
+                    "Sends detected public server IPs to IPinfo to show estimated locations.",
+                )
+                .changed()
+            {
+                if let Some(root) = &self.workspace {
+                    if let Err(error) = fs::write(
+                        root.join("work/packetboss-auto-locate.txt"),
+                        self.auto_locate.to_string(),
+                    ) {
+                        self.message = format!("Could not save location preference: {error}");
+                    }
+                }
+            }
         });
         ui.add_space(10.0);
         self.session_header(ui);
@@ -912,18 +1150,38 @@ impl Dashboard {
                 .max_height(height - 46.0)
                 .show(ui, |ui| {
                     for event in &self.notes {
+                        let (color, fill) = match event.severity {
+                            Severity::Info => (BLUE, Color32::from_rgb(26, 43, 62)),
+                            Severity::Warning => (AMBER, Color32::from_rgb(48, 34, 24)),
+                            Severity::High => (RED, Color32::from_rgb(56, 30, 38)),
+                        };
                         Frame::new()
-                            .fill(Color32::from_rgb(48, 34, 24))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(115, 78, 38)))
+                            .fill(fill)
+                            .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.65)))
                             .corner_radius(6)
                             .inner_margin(9)
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new(&event.summary).strong().color(AMBER));
-                                ui.label(
-                                    RichText::new(event.time.format("%H:%M:%S").to_string())
+                                let header =
+                                    format!("{} · {}", event.severity.label(), event.summary);
+                                egui::CollapsingHeader::new(
+                                    RichText::new(header).strong().color(color),
+                                )
+                                .id_salt(event.time.timestamp_millis())
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(
+                                            event.time.format("%H:%M:%S %:z").to_string(),
+                                        )
                                         .color(MUTED),
-                                );
+                                    );
+                                    if let Some(endpoint) = &event.endpoint {
+                                        ui.label(endpoint);
+                                    }
+                                    if !event.detail.is_empty() {
+                                        ui.label(&event.detail);
+                                    }
+                                });
                             });
                         ui.add_space(6.0);
                     }
@@ -1129,12 +1387,18 @@ impl eframe::App for Dashboard {
                         }
                         let state = if self.saving.is_some() {
                             "SAVING SESSION"
+                        } else if self.auto_session.is_some() || self.candidate.is_some() {
+                            "IN GAME"
                         } else if self.capture.is_some() {
                             "RECORDING"
                         } else if self.external.is_some() {
                             "RECORDING / READ ONLY"
                         } else {
-                            "IDLE"
+                            if self.auto_detect {
+                                "WATCHING"
+                            } else {
+                                "IDLE"
+                            }
                         };
                         ui.label(
                             RichText::new(state)
@@ -1170,7 +1434,9 @@ impl eframe::App for Dashboard {
                                 .suffix("%"),
                         );
                         if ui.button("Mark in-game loss").clicked() {
-                            self.add_event(format!("Reported in-game loss {:.1}%", self.reported));
+                            let severity = if self.reported >= 10.0 { Severity::High } else { Severity::Warning };
+                            self.add_event(format!("Reported in-game loss {:.1}%", self.reported), severity,
+                                "Manually recorded from the game's telemetry. This percentage is separate from PacketBoss probes.".into());
                         }
                         ui.checkbox(&mut self.clear, "Session felt clear");
                     }
@@ -1181,6 +1447,8 @@ impl eframe::App for Dashboard {
                         };
                         if self.capture.is_some() {
                             if ui.add(button("Finish session")).clicked() {
+                                self.auto_suppressed = self.auto_session.as_ref().map(|session| session.endpoint.key())
+                                    .or_else(|| self.candidate.as_ref().map(Endpoint::key));
                                 self.finish();
                             }
                         } else if ui

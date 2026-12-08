@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.6] - 2026-12-07
+
+### Added
+
+- Automatic recording and archiving based on repeated activity for a unique game endpoint seen by the router.
+- A prominent in-game view and opt-in automatic IP geolocation for live map pins.
+- Expandable session events with severity, observed time, affected targets, and probe counts.
+- A server latency grade based on the median of recent direct replies.
+
 ## [3.0.0-alpha.5] - 2026-12-07
 
 ### Added

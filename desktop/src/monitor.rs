@@ -203,6 +203,7 @@ pub struct Endpoint {
     pub address: Ipv4Addr,
     pub port: u16,
     pub transport: String,
+    pub ttl: i64,
 }
 
 impl Endpoint {
@@ -216,6 +217,7 @@ pub struct Snapshot {
     pub probes: VecDeque<Probe>,
     pub endpoints: VecDeque<Endpoint>,
     pub router_status: String,
+    pub router_polled: Option<Timestamp>,
     pub error: Option<String>,
 }
 
@@ -224,6 +226,28 @@ pub struct Event {
     pub time: Timestamp,
     pub summary: String,
     pub endpoint: Option<String>,
+    #[serde(default)]
+    pub severity: Severity,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub enum Severity {
+    #[default]
+    Info,
+    Warning,
+    High,
+}
+
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Info => "Info",
+            Self::Warning => "Warning",
+            Self::High => "High",
+        }
+    }
 }
 
 pub struct Capture {
@@ -292,12 +316,14 @@ impl Capture {
             .open(path)?;
         let mut writer = csv::Writer::from_writer(file);
         if new_file {
-            writer.write_record(["Timestamp", "Event", "Endpoint"])?;
+            writer.write_record(["Timestamp", "Event", "Endpoint", "Severity", "Detail"])?;
         }
         writer.write_record([
             csv_time(event.time).as_str(),
             &event.summary,
             event.endpoint.as_deref().unwrap_or(""),
+            event.severity.label(),
+            &event.detail,
         ])?;
         writer.flush()?;
         Ok(())
@@ -538,8 +564,6 @@ fn sample_router(
     snapshot: &Mutex<Snapshot>,
     stop: &AtomicBool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let key = work.join("routeradmin_ed25519");
-    let hosts = work.join("router_known_hosts");
     let mut writer = csv::Writer::from_writer(file);
     writer.write_record([
         "Timestamp",
@@ -552,55 +576,13 @@ fn sample_router(
         "Transport",
     ])?;
     writer.flush()?;
-    if !key.is_file() || !hosts.is_file() {
-        snapshot.lock().unwrap().router_status = "Router SSH is not configured".into();
-        return Ok(());
-    }
-    if !matches!(settings.transport.as_str(), "udp" | "tcp")
-        || !settings
-            .ssh_user
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        || settings.ssh_user.is_empty()
-    {
-        return Err("Invalid router transport or SSH username".into());
-    }
-    let command = format!(
-        "for f in /proc/net/nf_conntrack /proc/net/ip_conntrack; do if test -r \"$f\"; then grep 'src={} ' \"$f\"; exit 0; fi; done; exit 2",
-        settings.client
-    );
     while !stop.load(Ordering::Acquire) {
         let started = Instant::now();
         let time = now();
-        let result = quiet("ssh")
-            .arg("-i")
-            .arg(&key)
-            .args([
-                "-o",
-                "IdentitiesOnly=yes",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=3",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                "ServerAliveInterval=3",
-                "-o",
-                "ServerAliveCountMax=1",
-            ])
-            .arg("-o")
-            .arg(format!("UserKnownHostsFile={}", hosts.display()))
-            .arg(format!("{}@{}", settings.ssh_user, settings.router))
-            .arg(&command)
-            .output();
-        let (status, endpoints) = match result {
-            Ok(output) if output.status.success() => (
-                "Router connected".into(),
-                parse_router(&String::from_utf8_lossy(&output.stdout), &settings, time),
-            ),
-            Ok(_) => ("Router SSH check failed".into(), Vec::new()),
-            Err(error) => (format!("Router SSH unavailable: {error}"), Vec::new()),
+        let result = poll_router(&work, &settings, time);
+        let (status, endpoints, polled) = match result {
+            Ok(endpoints) => ("Router connected".into(), endpoints, Some(time)),
+            Err(error) => (error, Vec::new(), None),
         };
         for endpoint in &endpoints {
             writer.write_record([
@@ -608,7 +590,7 @@ fn sample_router(
                 endpoint.address.to_string(),
                 endpoint.port.to_string(),
                 "True".into(),
-                "0".into(),
+                endpoint.ttl.to_string(),
                 "Skipped".into(),
                 String::new(),
                 endpoint.transport.clone(),
@@ -618,6 +600,9 @@ fn sample_router(
         {
             let mut view = snapshot.lock().unwrap();
             view.router_status = status;
+            if polled.is_some() {
+                view.router_polled = polled;
+            }
             view.endpoints.extend(endpoints);
             while view.endpoints.len() > 512
                 || view
@@ -631,6 +616,62 @@ fn sample_router(
         sleep_until(stop, started + Duration::from_secs(8));
     }
     Ok(())
+}
+
+pub fn poll_router(
+    work: &Path,
+    settings: &Settings,
+    time: Timestamp,
+) -> Result<Vec<Endpoint>, String> {
+    let key = work.join("routeradmin_ed25519");
+    let hosts = work.join("router_known_hosts");
+    if !key.is_file() || !hosts.is_file() {
+        return Err("Router SSH is not configured".into());
+    }
+    if !matches!(settings.transport.as_str(), "udp" | "tcp")
+        || settings.ssh_user.is_empty()
+        || !settings
+            .ssh_user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("Invalid router transport or SSH username".into());
+    }
+    let command = format!(
+        "for f in /proc/net/nf_conntrack /proc/net/ip_conntrack; do if test -r \"$f\"; then grep 'src={} ' \"$f\"; exit 0; fi; done; exit 2",
+        settings.client
+    );
+    let output = quiet("ssh")
+        .arg("-i")
+        .arg(&key)
+        .args([
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=3",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ServerAliveInterval=3",
+            "-o",
+            "ServerAliveCountMax=1",
+        ])
+        .arg("-o")
+        .arg(format!("UserKnownHostsFile={}", hosts.display()))
+        .arg(format!("{}@{}", settings.ssh_user, settings.router))
+        .arg(&command)
+        .output()
+        .map_err(|error| format!("Router SSH unavailable: {error}"))?;
+    if !output.status.success() {
+        return Err("Router SSH check failed".into());
+    }
+    Ok(parse_router(
+        &String::from_utf8_lossy(&output.stdout),
+        settings,
+        time,
+    ))
 }
 
 fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoint> {
@@ -659,6 +700,7 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
                 address,
                 port,
                 transport: settings.transport.clone(),
+                ttl: fields.get(2)?.parse().ok()?,
             })
         })
         .collect()

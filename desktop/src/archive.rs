@@ -186,6 +186,7 @@ pub fn capture_endpoints(root: &Path, stamp: &str, recent: bool) -> Vec<Endpoint
                 address: row.get(1)?.parse().ok()?,
                 port: row.get(2)?.parse().ok()?,
                 transport: row.get(7).unwrap_or("udp").into(),
+                ttl: row.get(4).and_then(|value| value.parse().ok()).unwrap_or(0),
             })
         })
         .collect()
@@ -282,6 +283,9 @@ pub fn save(
             near.iter().filter(|row| row.ms.is_none()).count(),
             near.len()
         ));
+        if !event.detail.is_empty() {
+            details.push(format!("{}: {}", event.severity.label(), event.detail));
+        }
     }
     details.extend(summarize(&probes));
     let replies_path = root

@@ -36,6 +36,29 @@ impl LatencyTarget {
     }
 }
 
+pub fn latency_grade(mut replies: Vec<f64>) -> Option<(&'static str, f64, usize)> {
+    if replies.len() < 3 {
+        return None;
+    }
+    replies.sort_by(f64::total_cmp);
+    let middle = replies.len() / 2;
+    let median = if replies.len() % 2 == 0 {
+        (replies[middle - 1] + replies[middle]) / 2.0
+    } else {
+        replies[middle]
+    };
+    let grade = if median <= 30.0 {
+        "A"
+    } else if median <= 60.0 {
+        "B"
+    } else if median <= 100.0 {
+        "C"
+    } else {
+        "D"
+    };
+    Some((grade, median, replies.len()))
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Location {
     pub city: String,
@@ -198,6 +221,15 @@ pub fn lookup(ip: Ipv4Addr) -> Result<Location, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn latency_grade_uses_the_median_and_requires_three_replies() {
+        assert!(latency_grade(vec![12.0, 16.0]).is_none());
+        assert_eq!(latency_grade(vec![150.0, 18.0, 22.0]), Some(("A", 22.0, 3)));
+        assert_eq!(
+            latency_grade(vec![45.0, 51.0, 49.0, 47.0]),
+            Some(("B", 48.0, 4))
+        );
+    }
     #[test]
     fn matches_exact_endpoint() {
         let entries = [
