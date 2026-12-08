@@ -1,10 +1,70 @@
 use crate::monitor::{Endpoint, Timestamp};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+
+pub const QUIET_SECONDS: i64 = 60;
+
+#[derive(Default)]
+pub struct EndpointHold {
+    selected: Option<Endpoint>,
+    challenger: Option<(String, Timestamp)>,
+}
+
+impl EndpointHold {
+    pub fn update(
+        &mut self,
+        time: Timestamp,
+        rows: &[Endpoint],
+        proposed: Option<Endpoint>,
+    ) -> Option<Endpoint> {
+        if let Some(current) = &mut self.selected {
+            if let Some(latest) = rows
+                .iter()
+                .filter(|row| row.key() == current.key())
+                .max_by_key(|row| row.time)
+            {
+                if latest.time > current.time {
+                    *current = latest.clone();
+                }
+            }
+            if (time - current.time).num_seconds() < 35 {
+                self.challenger = None;
+                return Some(current.clone());
+            }
+        }
+        if let Some(next) = proposed {
+            let key = next.key();
+            if self.selected.is_none()
+                || self
+                    .challenger
+                    .as_ref()
+                    .is_some_and(|(candidate, first_seen)| {
+                        *candidate == key && (next.time - *first_seen).num_seconds() >= 4
+                    })
+            {
+                self.selected = Some(next);
+                self.challenger = None;
+            } else if self
+                .challenger
+                .as_ref()
+                .is_none_or(|(candidate, _)| *candidate != key)
+            {
+                self.challenger = Some((key, next.time));
+            }
+        } else {
+            self.challenger = None;
+        }
+        self.selected
+            .as_ref()
+            .filter(|endpoint| (time - endpoint.time).num_seconds() <= QUIET_SECONDS)
+            .cloned()
+    }
+}
 
 #[derive(Default)]
 pub struct GameWatch {
     previous: BTreeMap<String, (Timestamp, Timestamp)>,
     last_poll: Option<Timestamp>,
+    renewals: BTreeMap<String, VecDeque<Timestamp>>,
 }
 
 impl GameWatch {
@@ -35,7 +95,11 @@ impl GameWatch {
                 })
                 .or_insert_with(|| (expires, endpoint.clone()));
         }
-        let active = current
+        self.renewals.retain(|_, times| {
+            times.retain(|seen| (time - *seen).num_seconds() <= 45);
+            !times.is_empty()
+        });
+        let active: Vec<_> = current
             .iter()
             .filter_map(|(key, (expires, endpoint))| {
                 let (_, last_expiry) = self.previous.get(key)?;
@@ -44,12 +108,38 @@ impl GameWatch {
                     .then(|| endpoint.clone())
             })
             .collect();
+        for endpoint in &active {
+            self.renewals
+                .entry(endpoint.key())
+                .or_default()
+                .push_back(time);
+        }
         self.previous.extend(
             current
                 .into_iter()
                 .map(|(key, (expiry, _))| (key, (time, expiry))),
         );
         active
+    }
+
+    pub fn preferred<'a>(&self, activity: &'a [Endpoint]) -> Option<&'a Endpoint> {
+        if let [endpoint] = activity {
+            return Some(endpoint);
+        }
+        let mut ranked = activity
+            .iter()
+            .map(|endpoint| {
+                (
+                    self.renewals.get(&endpoint.key()).map_or(0, VecDeque::len),
+                    endpoint,
+                )
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+        match ranked.as_slice() {
+            [(first, endpoint), (next, _), ..] if *first >= 2 && first > next => Some(endpoint),
+            _ => None,
+        }
     }
 }
 
@@ -67,7 +157,7 @@ impl AutomaticSession {
             self.endpoint = endpoint.clone();
             self.last_active = time;
         }
-        (time - self.last_active).num_seconds() >= 45
+        (time - self.last_active).num_seconds() >= QUIET_SECONDS
     }
 }
 
@@ -99,7 +189,59 @@ mod tests {
             endpoint: row.clone(),
             last_active: row.time,
         };
-        assert!(!capture.quiet(row.time + chrono::Duration::seconds(44), &[]));
-        assert!(capture.quiet(row.time + chrono::Duration::seconds(45), &[]));
+        assert!(!capture.quiet(row.time + chrono::Duration::seconds(59), &[]));
+        assert!(capture.quiet(row.time + chrono::Duration::seconds(60), &[]));
+    }
+
+    #[test]
+    fn endpoint_hold_ignores_a_short_gap_and_requires_a_challenger_on_a_later_poll() {
+        let start = crate::monitor::now();
+        let after = |seconds| start + chrono::Duration::seconds(seconds);
+        let original = Endpoint {
+            time: start,
+            address: "203.0.113.10".parse().unwrap(),
+            port: 32000,
+            transport: "udp".into(),
+            ttl: 30,
+            assured: false,
+        };
+        let mut other = Endpoint {
+            time: after(16),
+            address: "203.0.113.20".parse().unwrap(),
+            ..original.clone()
+        };
+        let mut hold = EndpointHold::default();
+        assert_eq!(
+            hold.update(start, &[], Some(original.clone()))
+                .unwrap()
+                .address,
+            original.address
+        );
+        assert_eq!(
+            hold.update(after(16), &[], Some(other.clone()))
+                .unwrap()
+                .address,
+            original.address
+        );
+        other.time = after(36);
+        assert_eq!(
+            hold.update(after(36), &[], Some(other.clone()))
+                .unwrap()
+                .address,
+            original.address
+        );
+        assert_eq!(
+            hold.update(after(40), &[], Some(other.clone()))
+                .unwrap()
+                .address,
+            original.address
+        );
+        other.time = after(44);
+        assert_eq!(
+            hold.update(after(44), &[], Some(other.clone()))
+                .unwrap()
+                .address,
+            other.address
+        );
     }
 }

@@ -12,7 +12,9 @@ use archive::Entry;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Frame, RichText, Sense, Stroke, StrokeKind,
 };
-use monitor::{Capture, Endpoint, Event, GameProfile, Method, Probe, Severity, Timestamp};
+use monitor::{
+    Capture, Endpoint, Event, GameProfile, Method, Probe, ProbeEngine, Severity, Timestamp,
+};
 use server::LatencyTarget;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -115,6 +117,7 @@ struct Dashboard {
     icon: Option<egui::TextureHandle>,
     workspace: Option<PathBuf>,
     settings: Option<monitor::Settings>,
+    probe_engine: Option<ProbeEngine>,
     game_profile: GameProfile,
     game_port: u16,
     capture: Option<Capture>,
@@ -129,6 +132,7 @@ struct Dashboard {
     last_auto_poll: Instant,
     last_router_observation: Option<Timestamp>,
     watch: session::GameWatch,
+    endpoint_hold: session::EndpointHold,
     auto_session: Option<session::AutomaticSession>,
     auto_suppressed: Option<String>,
     events: Vec<Event>,
@@ -192,6 +196,7 @@ impl Dashboard {
             .as_ref()
             .and_then(|root| fs::read_to_string(root.join("work/packetboss-auto-locate.txt")).ok())
             .is_some_and(|value| value.trim() == "true");
+        let probe_engine = settings.clone().map(ProbeEngine::start);
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -207,6 +212,7 @@ impl Dashboard {
                 }),
             workspace,
             settings,
+            probe_engine,
             game_profile: GameProfile::default(),
             game_port: 25565,
             message,
@@ -219,9 +225,10 @@ impl Dashboard {
             session_candidates: BTreeSet::new(),
             auto_detect: true,
             auto_poll: None,
-            last_auto_poll: Instant::now() - Duration::from_secs(8),
+            last_auto_poll: Instant::now() - monitor::ROUTER_POLL_INTERVAL,
             last_router_observation: None,
             watch: session::GameWatch::default(),
+            endpoint_hold: session::EndpointHold::default(),
             auto_session: None,
             auto_suppressed: None,
             events: Vec::new(),
@@ -385,15 +392,18 @@ impl Dashboard {
         }
         self.last_refresh = Instant::now();
         let mut router_polled = None;
+        if let Some(engine) = &self.probe_engine {
+            let (probes, error) = engine.latest();
+            self.probes = probes;
+            if let Some(error) = error {
+                self.message = error;
+            }
+        }
         if let Some(capture) = &self.capture {
             if let Ok(snapshot) = capture.snapshot.lock() {
-                self.probes = snapshot.probes.iter().cloned().collect();
                 self.endpoints = snapshot.endpoints.iter().cloned().collect();
                 self.router_status = snapshot.router_status.clone();
                 router_polled = snapshot.router_polled;
-                if let Some(error) = &snapshot.error {
-                    self.message = error.clone();
-                }
             }
             self.external = None;
         } else if let Some(root) = &self.workspace {
@@ -407,7 +417,6 @@ impl Dashboard {
                 self.endpoints = archive::capture_endpoints(root, stamp, true);
                 self.router_status = "Existing capture".into();
             } else {
-                self.probes.clear();
                 self.endpoints.clear();
             }
         }
@@ -425,7 +434,7 @@ impl Dashboard {
                 .is_some_and(|session| session.quiet(polled, &activity))
             {
                 self.add_event("Game activity ended".into(), Severity::Info,
-                    "The router no longer showed traffic refreshes for the detected game endpoint for at least 45 seconds.".into());
+                    format!("The router no longer showed traffic refreshes for the detected game endpoint for at least {} seconds.", session::QUIET_SECONDS));
                 self.finish();
                 return;
             }
@@ -449,9 +458,16 @@ impl Dashboard {
             }
         }
         self.candidate = if let Some(session) = &self.auto_session {
-            ((time - session.last_active).num_seconds() <= 45).then(|| session.endpoint.clone())
+            Some(session.endpoint.clone())
+        } else if self.capture.is_some() || self.external.is_some() {
+            self.endpoint_hold.update(
+                time,
+                &self.endpoints,
+                monitor::candidate(&self.endpoints, time).cloned(),
+            )
         } else {
-            monitor::candidate(&self.endpoints, time).cloned()
+            self.endpoint_hold = session::EndpointHold::default();
+            None
         };
         if let Some(address) = self.candidate.as_ref().map(|endpoint| endpoint.address) {
             if self.auto_locate
@@ -542,7 +558,7 @@ impl Dashboard {
                                     self.auto_suppressed = None;
                                 }
                                 let activity = self.watch.observe(time, &rows);
-                                if let [endpoint] = activity.as_slice() {
+                                if let Some(endpoint) = self.watch.preferred(&activity) {
                                     if self.auto_suppressed.as_ref() != Some(&endpoint.key()) {
                                         self.start();
                                         if self.capture.is_some() {
@@ -555,6 +571,10 @@ impl Dashboard {
                                                 format!("Repeated router activity with {} triggered the capture.", endpoint.key()));
                                         }
                                     }
+                                } else if activity.len() > 1 {
+                                    self.router_status =
+                                        "Multiple active endpoints · waiting for a clearer match"
+                                            .into();
                                 }
                             }
                             Err(error) => self.router_status = error,
@@ -572,7 +592,7 @@ impl Dashboard {
             || self.saving.is_some()
             || !self.auto_detect
             || self.auto_poll.is_some()
-            || self.last_auto_poll.elapsed() < Duration::from_secs(8)
+            || self.last_auto_poll.elapsed() < monitor::ROUTER_POLL_INTERVAL
         {
             return;
         }
@@ -614,10 +634,13 @@ impl Dashboard {
     }
 
     fn start(&mut self) {
-        if let (Some(root), Some(settings)) = (&self.workspace, &self.settings) {
+        if let (Some(root), Some(settings), Some(probes)) =
+            (&self.workspace, &self.settings, &self.probe_engine)
+        {
             match Capture::start(
                 root,
                 settings.clone().for_game(self.game_profile, self.game_port),
+                probes,
             ) {
                 Ok(capture) => {
                     self.auto_poll = None;
@@ -640,6 +663,10 @@ impl Dashboard {
         let (Some(capture), Some(root)) = (self.capture.take(), self.workspace.clone()) else {
             return;
         };
+        if let Some(probes) = &self.probe_engine {
+            probes.stop_recording();
+        }
+        self.candidate = None;
         let events = std::mem::take(&mut self.events);
         self.auto_session = None;
         let clear = self.clear;
@@ -927,7 +954,7 @@ impl Dashboard {
                 let note = if self.capture.is_some() || self.external.is_some() {
                     "Waiting for a likely gameplay endpoint."
                 } else {
-                    "Start monitoring to show the current server."
+                    "Monitoring network. Waiting for game activity."
                 };
                 ui.label(RichText::new(note).color(MUTED));
                 return;
@@ -1450,9 +1477,9 @@ impl eframe::App for Dashboard {
                             "RECORDING / READ ONLY"
                         } else {
                             if self.auto_detect {
-                                "WATCHING"
+                                "MONITORING · WATCHING FOR A GAME"
                             } else {
-                                "IDLE"
+                                "MONITORING NETWORK"
                             }
                         };
                         ui.label(
@@ -1506,16 +1533,6 @@ impl eframe::App for Dashboard {
                                     .or_else(|| self.candidate.as_ref().map(Endpoint::key));
                                 self.finish();
                             }
-                        } else if ui
-                            .add_enabled(
-                                self.saving.is_none()
-                                    && self.external.is_none()
-                                    && self.settings.is_some(),
-                                button("Start monitoring"),
-                            )
-                            .clicked()
-                        {
-                            self.start();
                         }
                     });
                 });

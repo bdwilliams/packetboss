@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.8] - 2026-12-07
+
+### Changed
+
+- Network probes run as soon as PacketBoss opens. Automatic game detection switches the same probe stream into session capture, then resumes the live network view after archival.
+- Router checks run every four seconds. The app holds the selected server through brief gaps, and automatic recording ends after a longer quiet period.
+
+### Added
+
+- Configurable SSH port, local private key path, and verified router host-key file for additional router installations.
+
 ## [3.0.0-alpha.7] - 2026-12-07
 
 ### Added

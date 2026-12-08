@@ -16,6 +16,7 @@ use std::{
 };
 
 pub type Timestamp = DateTime<FixedOffset>;
+pub const ROUTER_POLL_INTERVAL: Duration = Duration::from_secs(4);
 
 pub fn now() -> Timestamp {
     Local::now().fixed_offset()
@@ -87,6 +88,9 @@ pub struct Settings {
     pub isp_upstream: Option<Ipv4Addr>,
     pub client: Ipv4Addr,
     pub ssh_user: String,
+    pub ssh_port: u16,
+    pub ssh_private_key: Option<PathBuf>,
+    pub ssh_known_hosts: Option<PathBuf>,
     pub transport: String,
     pub local_port: Option<u16>,
     pub remote_port: Option<u16>,
@@ -100,6 +104,9 @@ impl Default for Settings {
             isp_upstream: None,
             client: Ipv4Addr::new(192, 168, 50, 23),
             ssh_user: "routeradmin".into(),
+            ssh_port: 22,
+            ssh_private_key: None,
+            ssh_known_hosts: None,
             transport: "udp".into(),
             local_port: Some(3074),
             remote_port: None,
@@ -215,11 +222,9 @@ impl Endpoint {
 
 #[derive(Default)]
 pub struct Snapshot {
-    pub probes: VecDeque<Probe>,
     pub endpoints: VecDeque<Endpoint>,
     pub router_status: String,
     pub router_polled: Option<Timestamp>,
-    pub error: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -262,39 +267,26 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(workspace: &Path, settings: Settings) -> io::Result<Self> {
+    pub fn start(workspace: &Path, settings: Settings, probes: &ProbeEngine) -> io::Result<Self> {
         let started = now();
         let stamp = started.format("%Y-%m-%d_%H%M%S-%3f").to_string();
         let output = workspace.join("outputs");
         fs::create_dir_all(&output)?;
-        let ping = File::create(output.join(format!("Expanded ICMP - {stamp}.csv")))?;
-        let tcp = File::create(output.join(format!("Expanded TCP - {stamp}.csv")))?;
         let endpoint = File::create(output.join(format!("Warzone Endpoints - {stamp}.csv")))?;
+        probes.record(&output, &stamp)?;
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let probe_snapshot = Arc::clone(&snapshot);
-        let probe_stop = Arc::clone(&stop);
         let transport = settings.transport.clone();
-        let probe_settings = settings.clone();
         let reader_snapshot = Arc::clone(&snapshot);
         let reader_stop = Arc::clone(&stop);
         let work = workspace.join("work");
-        let workers = vec![
-            thread::spawn(move || {
-                if let Err(error) =
-                    sample_probes(probe_settings, ping, tcp, &probe_snapshot, &probe_stop)
-                {
-                    probe_snapshot.lock().unwrap().error = Some(error.to_string());
-                }
-            }),
-            thread::spawn(move || {
-                if let Err(error) =
-                    sample_router(settings, work, endpoint, &reader_snapshot, &reader_stop)
-                {
-                    reader_snapshot.lock().unwrap().router_status = error.to_string();
-                }
-            }),
-        ];
+        let workers = vec![thread::spawn(move || {
+            if let Err(error) =
+                sample_router(settings, work, endpoint, &reader_snapshot, &reader_stop)
+            {
+                reader_snapshot.lock().unwrap().router_status = error.to_string();
+            }
+        })];
         Ok(Self {
             started,
             stamp,
@@ -347,24 +339,67 @@ impl Drop for Capture {
 #[derive(Clone)]
 struct Target(&'static str, Ipv4Addr, Method);
 
-fn sample_probes(
-    settings: Settings,
-    ping: File,
-    tcp: File,
-    snapshot: &Mutex<Snapshot>,
-    stop: &AtomicBool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut ping = csv::Writer::from_writer(ping);
-    let mut tcp = csv::Writer::from_writer(tcp);
-    ping.write_record(["Timestamp", "Target", "Address", "Status", "RoundTripMs"])?;
-    tcp.write_record([
-        "Timestamp",
-        "Target",
-        "Address",
-        "Port",
-        "Status",
-        "ConnectMs",
-    ])?;
+type ProbeFiles = (csv::Writer<File>, csv::Writer<File>);
+
+#[derive(Default)]
+struct ProbeBuffer {
+    rows: VecDeque<Probe>,
+    files: Option<ProbeFiles>,
+    error: Option<String>,
+}
+
+pub struct ProbeEngine {
+    buffer: Arc<Mutex<ProbeBuffer>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl ProbeEngine {
+    pub fn start(settings: Settings) -> Self {
+        let buffer = Arc::new(Mutex::new(ProbeBuffer::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_buffer = Arc::clone(&buffer);
+        let worker_stop = Arc::clone(&stop);
+        thread::spawn(move || sample_probes(settings, &worker_buffer, &worker_stop));
+        Self { buffer, stop }
+    }
+
+    pub fn latest(&self) -> (Vec<Probe>, Option<String>) {
+        let state = self.buffer.lock().unwrap();
+        (state.rows.iter().cloned().collect(), state.error.clone())
+    }
+
+    fn record(&self, output: &Path, stamp: &str) -> io::Result<()> {
+        let mut ping = csv::Writer::from_path(output.join(format!("Expanded ICMP - {stamp}.csv")))?;
+        let mut tcp = csv::Writer::from_path(output.join(format!("Expanded TCP - {stamp}.csv")))?;
+        ping.write_record(["Timestamp", "Target", "Address", "Status", "RoundTripMs"])?;
+        tcp.write_record([
+            "Timestamp",
+            "Target",
+            "Address",
+            "Port",
+            "Status",
+            "ConnectMs",
+        ])?;
+        ping.flush()?;
+        tcp.flush()?;
+        let mut state = self.buffer.lock().unwrap();
+        state.files = Some((ping, tcp));
+        state.error = None;
+        Ok(())
+    }
+
+    pub fn stop_recording(&self) {
+        self.buffer.lock().unwrap().files = None;
+    }
+}
+
+impl Drop for ProbeEngine {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+fn sample_probes(settings: Settings, buffer: &Mutex<ProbeBuffer>, stop: &AtomicBool) {
     let mut targets = vec![
         Target("Router", settings.router, Method::Icmp),
         Target("Cloudflare", Ipv4Addr::new(1, 1, 1, 1), Method::Icmp),
@@ -400,47 +435,56 @@ fn sample_probes(
                 .filter_map(|task| task.join().ok())
                 .collect::<Vec<_>>()
         });
-        for row in &samples {
-            let timestamp = csv_time(row.time);
-            let addr = row.address.to_string();
-            let ms = row.ms.map(|ms| format!("{ms:.2}")).unwrap_or_default();
-            match row.method {
-                Method::Icmp => ping.write_record([
-                    timestamp.as_str(),
-                    &row.target,
-                    &addr,
-                    if row.ms.is_some() {
-                        "Success"
-                    } else {
-                        "TimedOut"
-                    },
-                    &ms,
-                ])?,
-                Method::Tcp => tcp.write_record([
-                    timestamp.as_str(),
-                    &row.target,
-                    &addr,
-                    "443",
-                    if row.ms.is_some() {
-                        "Connected"
-                    } else {
-                        "Timeout"
-                    },
-                    &ms,
-                ])?,
-            }
-        }
-        ping.flush()?;
-        tcp.flush()?;
         {
-            let mut view = snapshot.lock().unwrap();
-            view.probes.extend(samples);
-            while view.probes.len() > 640 {
-                view.probes.pop_front();
+            let mut view = buffer.lock().unwrap();
+            if let Some(files) = &mut view.files {
+                if let Err(error) = write_probes(files, &samples) {
+                    view.error = Some(format!("Probe archive: {error}"));
+                    view.files = None;
+                }
+            }
+            view.rows.extend(samples);
+            while view.rows.len() > 640 {
+                view.rows.pop_front();
             }
         }
         sleep_until(stop, cycle + Duration::from_secs(3));
     }
+}
+
+fn write_probes((ping, tcp): &mut ProbeFiles, samples: &[Probe]) -> csv::Result<()> {
+    for row in samples {
+        let timestamp = csv_time(row.time);
+        let addr = row.address.to_string();
+        let ms = row.ms.map(|ms| format!("{ms:.2}")).unwrap_or_default();
+        match row.method {
+            Method::Icmp => ping.write_record([
+                timestamp.as_str(),
+                &row.target,
+                &addr,
+                if row.ms.is_some() {
+                    "Success"
+                } else {
+                    "TimedOut"
+                },
+                &ms,
+            ])?,
+            Method::Tcp => tcp.write_record([
+                timestamp.as_str(),
+                &row.target,
+                &addr,
+                "443",
+                if row.ms.is_some() {
+                    "Connected"
+                } else {
+                    "Timeout"
+                },
+                &ms,
+            ])?,
+        }
+    }
+    ping.flush()?;
+    tcp.flush()?;
     Ok(())
 }
 
@@ -621,7 +665,7 @@ fn sample_router(
                 view.endpoints.pop_front();
             }
         }
-        sleep_until(stop, started + Duration::from_secs(8));
+        sleep_until(stop, started + ROUTER_POLL_INTERVAL);
     }
     Ok(())
 }
@@ -631,13 +675,22 @@ pub fn poll_router(
     settings: &Settings,
     time: Timestamp,
 ) -> Result<Vec<Endpoint>, String> {
-    let key = work.join("routeradmin_ed25519");
-    let hosts = work.join("router_known_hosts");
+    let key = settings
+        .ssh_private_key
+        .as_ref()
+        .map(|path| work.join(path))
+        .unwrap_or_else(|| work.join("routeradmin_ed25519"));
+    let hosts = settings
+        .ssh_known_hosts
+        .as_ref()
+        .map(|path| work.join(path))
+        .unwrap_or_else(|| work.join("router_known_hosts"));
     if !key.is_file() || !hosts.is_file() {
         return Err("Router SSH is not configured".into());
     }
     if !matches!(settings.transport.as_str(), "udp" | "tcp")
         || settings.ssh_user.is_empty()
+        || settings.ssh_port == 0
         || !settings
             .ssh_user
             .chars()
@@ -652,6 +705,8 @@ pub fn poll_router(
     let output = quiet("ssh")
         .arg("-i")
         .arg(&key)
+        .arg("-p")
+        .arg(settings.ssh_port.to_string())
         .args([
             "-o",
             "IdentitiesOnly=yes",
@@ -667,7 +722,10 @@ pub fn poll_router(
             "ServerAliveCountMax=1",
         ])
         .arg("-o")
-        .arg(format!("UserKnownHostsFile={}", hosts.display()))
+        .arg(format!(
+            "UserKnownHostsFile=\"{}\"",
+            hosts.display().to_string().replace('\\', "/")
+        ))
         .arg(format!("{}@{}", settings.ssh_user, settings.router))
         .arg(&command)
         .output()
@@ -814,6 +872,42 @@ pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rolling_probes_only_write_after_a_session_attaches() -> io::Result<()> {
+        let directory = std::env::temp_dir().join(format!(
+            "packetboss-probes-{}-{}",
+            std::process::id(),
+            now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        fs::create_dir(&directory)?;
+        let engine = ProbeEngine {
+            buffer: Arc::new(Mutex::new(ProbeBuffer::default())),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let sample = Probe {
+            time: now(),
+            method: Method::Icmp,
+            target: "Router".into(),
+            address: Ipv4Addr::LOCALHOST,
+            ms: Some(1.0),
+        };
+        engine.buffer.lock().unwrap().rows.push_back(sample.clone());
+        assert_eq!(engine.latest().0.len(), 1);
+        assert!(fs::read_dir(&directory)?.next().is_none());
+        engine.record(&directory, "test")?;
+        write_probes(
+            engine.buffer.lock().unwrap().files.as_mut().unwrap(),
+            &[sample],
+        )?;
+        engine.stop_recording();
+        assert!(engine.buffer.lock().unwrap().files.is_none());
+        assert_eq!(engine.latest().0.len(), 1);
+        let ping = directory.join("Expanded ICMP - test.csv");
+        assert!(fs::read_to_string(&ping)?.contains("Router,127.0.0.1,Success,1.00"));
+        fs::remove_file(ping)?;
+        fs::remove_file(directory.join("Expanded TCP - test.csv"))?;
+        fs::remove_dir(directory)
+    }
     #[test]
     fn prefixed_accelerated_rows_work_without_assured_but_unreplied_rows_do_not() {
         let rows = "ipv4 2 udp 17 23 src=192.168.50.23 dst=203.0.113.42 sport=3074 dport=33771 swaccel=2 hwaccel=2\n\
