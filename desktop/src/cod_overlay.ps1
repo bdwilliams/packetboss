@@ -42,7 +42,7 @@ public static class OverlayWindow {
                 try {
                     $result = Await-Operation ($engine.RecognizeAsync($bitmap)) $resultType
                     $text = ($result.Lines | ForEach-Object { $_.Text }) -join ' '
-                    $latency = [regex]::Match($text, '(?i)\bSERVER\s+LATENCY\s*[:|]?\s*(\d{1,4}(?:[.,]\d+)?)\s*MS\b')
+                    $latency = [regex]::Match($text, '(?i)\b(?:PING|SERVER\s+LATENCY)\s*[:|]?\s*(\d{1,4}(?:[.,]\d+)?)\s*MS\b')
                     $loss = [regex]::Match($text, '(?i)\bPACKET\s*LOSS\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:%|0\s*/\s*0)')
                     [Console]::WriteLine("SAMPLE|" + $latency.Groups[1].Value + "|" + $loss.Groups[1].Value)
                 } finally { $bitmap.Dispose() }
@@ -57,6 +57,9 @@ public static class OverlayWindow {
         try {
             $graphics.Clear([Drawing.Color]::Black)
             $graphics.DrawString('SERVER LATENCY: 42 MS    PACKET LOSS: 24 %', $font, [Drawing.Brushes]::White, 5, 5)
+            Read-Overlay $image
+            $graphics.Clear([Drawing.Color]::Black)
+            $graphics.DrawString('PING: 57 MS    PACKET LOSS: 24 %', $font, [Drawing.Brushes]::White, 5, 5)
             Read-Overlay $image
             $graphics.Clear([Drawing.Color]::Black)
             $graphics.DrawString('INPUT LATENCY: 15 MS    PACKET LOSS: 24 %', $font, [Drawing.Brushes]::White, 5, 5)

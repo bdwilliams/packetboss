@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.26] - 2026-12-08
+
+- Label the game metrics Ping and Packet Loss. Recognize Ping and Server Latency in the Call of Duty overlay while ignoring Input Latency.
+
 ## [3.0.0-alpha.25] - 2026-12-08
 
 - Keep the live event panel within the dashboard, narrow the navigation sidebar, and replace its monitoring text with a status dot.

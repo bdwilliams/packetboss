@@ -1272,7 +1272,7 @@ impl Dashboard {
                 .map(|(first, last)| format_duration((*last - *first).num_seconds()))
                 .unwrap_or_else(|| "—".into());
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Server latency: {ping}"))
+                ui.label(format!("Ping: {ping}"))
                     .on_hover_text(
                         "A direct network measurement. The game may report a different latency.",
                     );
@@ -1507,7 +1507,7 @@ impl Dashboard {
         }
         #[cfg(windows)]
         if ui.checkbox(&mut self.cod_ocr_enabled, "Read Call of Duty telemetry (OCR)")
-            .on_hover_text("Reads the top of the foreground Call of Duty window locally about once per second during a detected match. Enable Server Latency and Packet Loss in the game.")
+            .on_hover_text("Reads the top of the foreground Call of Duty window locally about once per second during a detected match. Enable Ping and Packet Loss in the game.")
             .changed()
         {
             if let Some(root) = &self.workspace {
@@ -1687,7 +1687,7 @@ impl Dashboard {
                             (Some((_, None, _, _)), None) => "No reply".into(),
                             (None, None) => "Waiting".into(),
                         };
-                        ui.label(format!("Server latency · {latency}"));
+                        ui.label(format!("Ping · {latency}"));
                     } else {
                         ui.label(RichText::new("Locating gameplay endpoint…").strong());
                     }
@@ -1695,9 +1695,10 @@ impl Dashboard {
                     if self.cod_ocr_enabled && self.session_game() == "Call of Duty" {
                         if let Some(loss) = self.cod_ocr_latest.loss(monitor::now()) {
                             ui.label(
-                                RichText::new(format!("Game-reported loss · {loss:.1}%"))
+                                RichText::new(format!("Packet Loss · {loss:.1}%"))
                                     .color(if loss > 0.0 { AMBER } else { MUTED }),
-                            );
+                            )
+                            .on_hover_text("Packet loss reported by the Call of Duty overlay.");
                         } else if !self.cod_ocr_status.is_empty() {
                             ui.label(RichText::new(&self.cod_ocr_status).small().color(MUTED));
                         }
@@ -1878,7 +1879,7 @@ impl Dashboard {
         };
         let loss_detail = format!("{missed_count}/{} missed · 60 s", recent.len());
         let cards = [
-            ("Server latency", server_value, method, MINT, "Direct ICMP or TCP to the server, with the Call of Duty overlay as an optional fallback."),
+            ("Ping", server_value, method, MINT, "Direct ICMP or TCP to the server, with the Call of Duty overlay as an optional fallback."),
             ("Probe loss", miss, loss_detail.as_str(), if elevated { RED } else { MINT }, "Share of PacketBoss ICMP and TCP checks that missed in the last 60 seconds. These probes use their own destinations and paths."),
             ("Internet latency", format_ms(public_rtt), "Public ICMP median · 60 s", MINT, "Median of successful public ICMP round trips in the last 60 seconds."),
             (jitter_label, jitter_value, jitter_detail.as_str(), MINT, jitter_help),

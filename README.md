@@ -26,7 +26,7 @@ Only one PacketBoss window per OS user can run, even across capture workspaces.
 
 ### Call of Duty overlay on Windows
 
-In Call of Duty, enable **Server Latency** and **Packet Loss** so both are visible at the top of the game window. In PacketBoss, turn on **Settings → Read Call of Duty telemetry (OCR)**. The toggle defaults to off. During a detected match, the Windows OCR engine reads the top strip of the foreground game window roughly once per second, in memory. PacketBoss saves numeric readings in the session's Call of Duty Telemetry CSV.
+In Call of Duty, enable **Ping** (shown as **Server Latency** in some versions) and **Packet Loss** so both are visible at the top of the game window. In PacketBoss, turn on **Settings → Read Call of Duty telemetry (OCR)**. The toggle defaults to off. During a detected match, the Windows OCR engine reads the top strip of the foreground game window roughly once per second, in memory. PacketBoss saves numeric readings in the session's Call of Duty Telemetry CSV.
 
 ICMP and TCP remain the primary server latency measurements. The overlay latency is labeled when used as a fallback. Game-reported packet loss can trigger a session event independently of the probes. Use the event timestamp and server endpoint to compare both sources. If capture produces no readable values in exclusive fullscreen, try borderless fullscreen. The OCR reader expects the English metric labels.
 
