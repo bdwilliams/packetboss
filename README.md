@@ -10,7 +10,7 @@ The project started with intermittent Warzone packet-loss spikes above 20% on a 
 
 1. Download the package for your platform from [GitHub Releases](https://github.com/bdwilliams/packetboss/releases) when a release is published. Open PacketBoss and optionally enable **Always on top**.
 2. Choose the game profile in **Live**. PacketBoss includes Warzone, Minecraft Java (TCP 25565), Minecraft Bedrock (UDP 19132), and custom TCP or UDP profiles. Use the actual server port when it differs from the default.
-3. With **Auto-detect games** enabled, PacketBoss switches to **IN GAME** when the router observes repeated activity for one likely endpoint. It archives the capture after 45 seconds without evidence of continued activity, checked on successful router polls. Manual start and finish are also available.
+3. With **Auto-detect games** enabled, PacketBoss switches to **IN GAME** when the router observes repeated activity for one likely endpoint. Network probes begin as soon as PacketBoss opens. The router is checked every four seconds. PacketBoss archives the game capture after 60 seconds without activity, assessed on successful router polls. You can also finish an active capture early.
 4. Record the percentage shown in your game with **Mark in-game loss**. Expand a session event to see its severity, time, and measurement details.
 5. Use **History** to search reviewed sessions and export Markdown reports. **Archive Map** shows pins or session density for past locations. Capture times include the local UTC offset.
 
@@ -28,7 +28,28 @@ Only one PacketBoss window per OS user can run, even across capture workspaces.
 
 Set PACKETBOSS_WORKSPACE or place a workspace.local.txt beside the executable or at the repository root to keep using an existing capture workspace. Otherwise, PacketBoss uses its local app data folder. The workspace keeps raw CSV captures under outputs/ and reviewed sessions and preferences under work/. An existing installation can still refresh its local HTML dashboard when the dashboard builder and Node.js are present.
 
-Automatic server identification requires OpenSSH and a router that exposes Linux connection tracking. Core ICMP and TCP monitoring works independently. On macOS and Linux, ICMP uses the system ping utility. To configure a different network, put router and client IPv4 addresses and the router SSH username in work/packetboss-settings.json. Keep that workspace and its SSH keys out of Git.
+Automatic server identification requires OpenSSH and a router that exposes Linux connection tracking. Core ICMP and TCP monitoring works independently. On macOS and Linux, ICMP uses the system ping utility. See [Router SSH setup](#router-ssh-setup) for configuration on another network.
+
+## Router SSH setup
+
+PacketBoss uses the router and gaming PC addresses in the local workspace settings. It can only read game endpoint metadata when the configured router account has permission to read its connection table. PacketBoss makes a read-only SSH query for the configured game client's connection entries. Keep SSH on your local network.
+
+1. Generate a separate SSH keypair for this installation. Add its public key to the router account's authorized keys. Keep the private key on the computer running PacketBoss.
+2. Verify the router's SSH host-key fingerprint through a trusted source such as the router console or its administrator. Store the verified host-key entry in your workspace's known-hosts file.
+3. Create work/packetboss-settings.json with the router LAN IP, the game PC's LAN IP, the router SSH username, and the filenames below. For consistent detection, reserve the game PC's LAN address on the router. Use the actual SSH port if it differs from 22.
+
+```json
+{
+  "router": "192.168.1.1",
+  "client": "192.168.1.30",
+  "ssh_user": "routeradmin",
+  "ssh_port": 22,
+  "ssh_private_key": "router-packetboss",
+  "ssh_known_hosts": "router_known_hosts"
+}
+```
+
+Relative file paths resolve under the workspace's work directory. With no file overrides, PacketBoss uses the existing routeradmin_ed25519 private key and router_known_hosts file there. Network probes still run without router SSH. Game detection and automatic session archival need a supported router connection. The workspace and SSH files stay local.
 
 ## Build and release
 
@@ -37,4 +58,4 @@ From desktop/, run the following with a current stable Rust toolchain.
     cargo test --locked
     cargo build --release --locked
 
-The [build workflow](.github/workflows/desktop-preview.yml) tests and packages Windows x64, macOS Apple Silicon and Intel, and Linux x64. For a release draft, commit the desktop/Cargo.toml version and matching [changelog](CHANGELOG.md) section, then push a tag such as desktop-v3.0.0-alpha.7. The draft contains the four unsigned packages, a SHA-256 checksum for each, and the changelog. Review the draft and its assets before publishing.
+The [build workflow](.github/workflows/desktop-preview.yml) tests and packages Windows x64, macOS Apple Silicon and Intel, and Linux x64. For a release draft, commit the desktop/Cargo.toml version and matching [changelog](CHANGELOG.md) section, then push a tag such as desktop-v3.0.0-alpha.8. The draft contains the four unsigned packages, a SHA-256 checksum for each, and the changelog. Review the draft and its assets before publishing.
