@@ -168,6 +168,7 @@ mod tests {
     fn udp_countdown_does_not_start_a_capture_and_quiet_ends_it() {
         let now = crate::monitor::now();
         let mut row = Endpoint {
+            game: None,
             time: now,
             address: "203.0.113.42".parse().unwrap(),
             port: 3075,
@@ -198,6 +199,7 @@ mod tests {
         let start = crate::monitor::now();
         let after = |seconds| start + chrono::Duration::seconds(seconds);
         let original = Endpoint {
+            game: None,
             time: start,
             address: "203.0.113.10".parse().unwrap(),
             port: 32000,

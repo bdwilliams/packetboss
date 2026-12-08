@@ -35,6 +35,7 @@ pub fn parse_time(value: &str) -> Option<Timestamp> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GameProfile {
     #[default]
+    Automatic,
     Workspace,
     Warzone,
     MinecraftJava,
@@ -44,7 +45,8 @@ pub enum GameProfile {
 }
 
 impl GameProfile {
-    pub const OPTIONS: [Self; 6] = [
+    pub const OPTIONS: [Self; 7] = [
+        Self::Automatic,
         Self::Workspace,
         Self::Warzone,
         Self::MinecraftJava,
@@ -55,6 +57,7 @@ impl GameProfile {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Automatic => "Automatic",
             Self::Workspace => "Workspace default",
             Self::Warzone => "Warzone",
             Self::MinecraftJava => "Minecraft Java",
@@ -83,6 +86,8 @@ impl GameProfile {
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(skip)]
+    automatic: bool,
     pub router: Ipv4Addr,
     pub isp_first_hop: Option<Ipv4Addr>,
     pub isp_upstream: Option<Ipv4Addr>,
@@ -99,6 +104,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            automatic: false,
             router: Ipv4Addr::new(192, 168, 50, 1),
             isp_first_hop: None,
             isp_upstream: None,
@@ -117,7 +123,8 @@ impl Default for Settings {
 impl Settings {
     pub fn for_game(mut self, profile: GameProfile, port: u16) -> Self {
         match profile {
-            GameProfile::Workspace => {}
+            GameProfile::Automatic => self.automatic = true,
+            GameProfile::Workspace => self.automatic = false,
             GameProfile::Warzone => {
                 self.transport = "udp".into();
                 self.local_port = Some(3074);
@@ -206,6 +213,7 @@ pub struct Probe {
 
 #[derive(Clone, Debug)]
 pub struct Endpoint {
+    pub game: Option<GameProfile>,
     pub time: Timestamp,
     pub address: Ipv4Addr,
     pub port: u16,
@@ -238,7 +246,7 @@ pub struct Event {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Severity {
     #[default]
     Info,
@@ -399,11 +407,14 @@ impl Drop for ProbeEngine {
     }
 }
 
+pub const INTERNET_PROBE_TARGETS: [(&str, Ipv4Addr); 2] = [
+    ("Cloudflare", Ipv4Addr::new(1, 1, 1, 1)),
+    ("Google", Ipv4Addr::new(8, 8, 8, 8)),
+];
+
 fn sample_probes(settings: Settings, buffer: &Mutex<ProbeBuffer>, stop: &AtomicBool) {
     let mut targets = vec![
         Target("Router", settings.router, Method::Icmp),
-        Target("Cloudflare", Ipv4Addr::new(1, 1, 1, 1), Method::Icmp),
-        Target("Google", Ipv4Addr::new(8, 8, 8, 8), Method::Icmp),
         Target("Google", Ipv4Addr::new(8, 8, 8, 8), Method::Tcp),
         Target(
             "Dallas-Psychz",
@@ -416,6 +427,10 @@ fn sample_probes(settings: Settings, buffer: &Mutex<ProbeBuffer>, stop: &AtomicB
             Method::Tcp,
         ),
     ];
+    targets.splice(
+        1..1,
+        INTERNET_PROBE_TARGETS.map(|(name, address)| Target(name, address, Method::Icmp)),
+    );
     if let Some(address) = settings.isp_first_hop {
         targets.push(Target("ISPFirstHop", address, Method::Icmp));
     }
@@ -744,7 +759,10 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
     text.lines()
         .filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
-            let protocol = fields.iter().position(|part| *part == settings.transport)?;
+            let protocol = fields
+                .iter()
+                .position(|part| matches!(*part, "tcp" | "udp"))?;
+            let transport = fields[protocol];
             let assured = fields.contains(&"[ASSURED]");
             let accelerated = fields.iter().any(|field| {
                 field
@@ -755,7 +773,7 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
             });
             if fields.contains(&"[UNREPLIED]")
                 || !(assured || accelerated)
-                || (settings.transport == "tcp" && !fields.contains(&"ESTABLISHED"))
+                || (transport == "tcp" && !fields.contains(&"ESTABLISHED"))
             {
                 return None;
             }
@@ -763,18 +781,29 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
             let client: Ipv4Addr = field("src=")?.parse().ok()?;
             let local: u16 = field("sport=")?.parse().ok()?;
             let port: u16 = field("dport=")?.parse().ok()?;
-            if client != settings.client
-                || settings.local_port.is_some_and(|value| value != local)
-                || settings.remote_port.is_some_and(|value| value != port)
-            {
+            let address = field("dst=")?.parse().ok()?;
+            let workspace_match = transport == settings.transport
+                && settings.local_port.is_none_or(|value| value == local)
+                && settings.remote_port.is_none_or(|value| value == port);
+            let game = if settings.automatic {
+                match (transport, local, port) {
+                    ("tcp", _, 25565) => Some(GameProfile::MinecraftJava),
+                    ("udp", _, 19132) => Some(GameProfile::MinecraftBedrock),
+                    ("udp", 3074, _) => Some(GameProfile::Warzone),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if client != settings.client || !(workspace_match || game.is_some()) {
                 return None;
             }
-            let address = field("dst=")?.parse().ok()?;
             Some(Endpoint {
+                game,
                 time,
                 address,
                 port,
-                transport: settings.transport.clone(),
+                transport: transport.into(),
                 ttl: fields.get(protocol + 2)?.parse().ok()?,
                 assured,
             })
@@ -960,6 +989,33 @@ mod tests {
         assert_eq!(bedrock.local_port, None);
     }
     #[test]
+    fn automatic_matches_known_games_and_the_workspace_rule_in_one_poll() {
+        let mut settings = Settings::default();
+        settings.local_port = Some(30000);
+        let settings = settings.for_game(GameProfile::Automatic, 25565);
+        let rows = [
+            "tcp 6 120 ESTABLISHED src=192.168.50.23 dst=203.0.113.41 sport=49200 dport=25565 [ASSURED]",
+            "udp 17 50 src=192.168.50.23 dst=203.0.113.42 sport=49201 dport=19132 [ASSURED]",
+            "udp 17 50 src=192.168.50.23 dst=203.0.113.43 sport=3074 dport=33791 [ASSURED]",
+            "udp 17 50 src=192.168.50.23 dst=203.0.113.44 sport=30000 dport=33791 [ASSURED]",
+            "tcp 6 120 ESTABLISHED src=192.168.50.23 dst=203.0.113.45 sport=49200 dport=443 [ASSURED]",
+        ].join("\n");
+        let matches: Vec<_> = parse_router(&rows, &settings, now())
+            .into_iter()
+            .map(|endpoint| endpoint.game)
+            .collect();
+        assert_eq!(
+            matches,
+            [
+                Some(GameProfile::MinecraftJava),
+                Some(GameProfile::MinecraftBedrock),
+                Some(GameProfile::Warzone),
+                None
+            ]
+        );
+    }
+
+    #[test]
     fn router_filters_client_and_port() {
         let data =
             "udp 17 100 src=192.168.50.23 dst=203.0.113.42 sport=3074 dport=33791 [ASSURED]\n\
@@ -993,5 +1049,29 @@ mod tests {
             ms: None,
         };
         assert!(detect_burst(&[first, distinct], time).is_some());
+    }
+}
+
+/// Correlate repeated failures within the public burst window. A hop can rate-limit
+/// probes, so these observations are evidence about scope, never fault attribution.
+pub fn correlate_burst(probes: &[Probe], time: Timestamp) -> &'static str {
+    let health = |target| {
+        let mut recent = probes.iter().filter(|row| {
+            row.target == target
+                && row.method == Method::Icmp
+                && (0..=10).contains(&(time - row.time).num_seconds())
+        });
+        let failed = recent.clone().filter(|row| row.ms.is_none()).count() >= 2;
+        (failed, recent.any(|row| row.ms.is_some()))
+    };
+    let (router_misses, router_replied) = health("Router");
+    if router_misses {
+        "Router probes also missed during the burst. Check the local link or router."
+    } else if router_replied && (health("ISPFirstHop").0 || health("ISPUpstream").0) {
+        "Router replies continued while ISP-hop probes also missed. An upstream issue is possible."
+    } else if router_replied {
+        "The router replied during the burst. The public probe evidence does not isolate the ISP or game server."
+    } else {
+        "There were too few router observations to localize the issue."
     }
 }
