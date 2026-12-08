@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod archive;
+#[cfg(windows)]
+mod firewall;
 mod map;
 mod monitor;
 mod server;
@@ -34,6 +36,10 @@ const RED: Color32 = Color32::from_rgb(255, 124, 130);
 const APP_ICON: &[u8] = include_bytes!("../assets/packetboss.png");
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    if let Some(code) = firewall::helper(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let lock_dir = dirs::data_local_dir()
         .ok_or_else(|| {
             eframe::Error::AppCreation(Box::new(io::Error::other("No local app data directory")))
@@ -143,6 +149,8 @@ struct Dashboard {
     selected_capture: Option<String>,
     history_probe: Vec<Probe>,
     selected_server: Option<String>,
+    #[cfg(windows)]
+    firewall_result: Option<mpsc::Receiver<Result<(), String>>>,
     server_ping: Option<(LatencyTarget, Option<f64>, Timestamp)>,
     recent_server_rtt: VecDeque<(LatencyTarget, f64, Timestamp)>,
     ping_request: Option<mpsc::Receiver<(LatencyTarget, Option<f64>, Timestamp)>>,
@@ -233,6 +241,8 @@ impl Dashboard {
             selected_capture: None,
             history_probe: Vec::new(),
             selected_server: None,
+            #[cfg(windows)]
+            firewall_result: None,
             server_ping: None,
             recent_server_rtt: VecDeque::new(),
             ping_request: None,
@@ -263,6 +273,22 @@ impl Dashboard {
     }
 
     fn refresh(&mut self) {
+        #[cfg(windows)]
+        if let Some(result) = self.firewall_result.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok(result) => {
+                    self.server_message = result
+                        .map(|()| "Windows Firewall updated.".into())
+                        .unwrap_or_else(|error| format!("Firewall change failed: {error}"));
+                    self.firewall_result = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.firewall_result = None;
+                    self.server_message = "Firewall request ended without confirmation.".into();
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if let Some(result) = self.map_lookup.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
                 Ok(locations) => {
@@ -809,6 +835,8 @@ impl Dashboard {
                         .color(MUTED)
                         .small(),
                 );
+                #[cfg(windows)]
+                self.firewall_controls(ui, target);
                 if !self.server_message.is_empty() {
                     ui.label(RichText::new(&self.server_message).color(AMBER));
                 }
@@ -841,6 +869,28 @@ impl Dashboard {
                     });
             });
         self.selected_server = open.then_some(key);
+    }
+
+    #[cfg(windows)]
+    fn firewall_controls(&mut self, ui: &mut egui::Ui, target: LatencyTarget) {
+        use firewall::Action;
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(self.firewall_result.is_none(), |ui| {
+                let block = ui.button("Block endpoint").on_hover_text(
+                    "Blocks outbound traffic to this IP, port, and protocol. The game may fail to connect if it assigns this server again."
+                ).clicked();
+                let unblock = ui.button("Unblock endpoint").on_hover_text(
+                    "Removes the matching PacketBoss Windows Firewall rule."
+                ).clicked();
+                if block || unblock {
+                    let action = if block { Action::Block } else { Action::Unblock };
+                    let (tx, rx) = mpsc::channel();
+                    self.firewall_result = Some(rx);
+                    self.server_message = "Waiting for Windows Firewall confirmation…".into();
+                    std::thread::spawn(move || { let _ = tx.send(firewall::change(action, target).map_err(|error| error.to_string())); });
+                }
+            });
+        });
     }
 
     fn request_ping(&mut self, target: LatencyTarget) {

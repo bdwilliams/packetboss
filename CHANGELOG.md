@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.7] - 2026-12-07
+
+### Added
+
+- Windows Firewall controls in the Rust app for a selected server's exact IP, port, and protocol. The app prompts for administrator approval.
+
+### Removed
+
+- The retired WinForms and C# app, along with its separate build and release pipeline. New desktop builds use Rust.
+
 ## [3.0.0-alpha.6] - 2026-12-07
 
 ### Added

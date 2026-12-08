@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "packetboss"
-version = "3.0.0-alpha.6"
+version = "3.0.0-alpha.7"
 dependencies = [
  "chrono",
  "csv",
@@ -1802,6 +1802,7 @@ dependencies = [
  "eframe",
  "serde",
  "serde_json",
+ "windows-sys 0.59.0",
  "winresource",
 ]
 
