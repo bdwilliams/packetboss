@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.13] - 2026-12-08
+
+### Changed
+
+- The game profile and automatically detected sessions are labeled Call of Duty across Multiplayer, DMZ, and Warzone.
+
 ## [3.0.0-alpha.12] - 2026-12-08
 
 ### Changed

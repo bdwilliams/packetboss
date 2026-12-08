@@ -37,7 +37,7 @@ pub enum GameProfile {
     #[default]
     Automatic,
     Workspace,
-    Warzone,
+    CallOfDuty,
     MinecraftJava,
     MinecraftBedrock,
     CustomTcp,
@@ -48,7 +48,7 @@ impl GameProfile {
     pub const OPTIONS: [Self; 7] = [
         Self::Automatic,
         Self::Workspace,
-        Self::Warzone,
+        Self::CallOfDuty,
         Self::MinecraftJava,
         Self::MinecraftBedrock,
         Self::CustomTcp,
@@ -59,7 +59,7 @@ impl GameProfile {
         match self {
             Self::Automatic => "Automatic",
             Self::Workspace => "Workspace default",
-            Self::Warzone => "Warzone",
+            Self::CallOfDuty => "Call of Duty",
             Self::MinecraftJava => "Minecraft Java",
             Self::MinecraftBedrock => "Minecraft Bedrock",
             Self::CustomTcp => "Custom TCP",
@@ -125,7 +125,7 @@ impl Settings {
         match profile {
             GameProfile::Automatic => self.automatic = true,
             GameProfile::Workspace => self.automatic = false,
-            GameProfile::Warzone => {
+            GameProfile::CallOfDuty => {
                 self.transport = "udp".into();
                 self.local_port = Some(3074);
                 self.remote_port = None;
@@ -789,7 +789,7 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
                 match (transport, local, port) {
                     ("tcp", _, 25565) => Some(GameProfile::MinecraftJava),
                     ("udp", _, 19132) => Some(GameProfile::MinecraftBedrock),
-                    ("udp", 3074, _) => Some(GameProfile::Warzone),
+                    ("udp", 3074, _) => Some(GameProfile::CallOfDuty),
                     _ => None,
                 }
             } else {
@@ -1009,7 +1009,7 @@ mod tests {
             [
                 Some(GameProfile::MinecraftJava),
                 Some(GameProfile::MinecraftBedrock),
-                Some(GameProfile::Warzone),
+                Some(GameProfile::CallOfDuty),
                 None
             ]
         );
