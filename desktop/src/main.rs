@@ -160,6 +160,9 @@ struct Dashboard {
     ping_request: Option<mpsc::Receiver<(LatencyTarget, Option<f64>, Timestamp)>>,
     location_request: Option<mpsc::Receiver<(Ipv4Addr, Result<server::Location, String>)>>,
     locations: BTreeMap<Ipv4Addr, server::Location>,
+    hostnames: BTreeMap<Ipv4Addr, String>,
+    no_hostname: BTreeSet<Ipv4Addr>,
+    hostname_request: Option<mpsc::Receiver<(Ipv4Addr, Option<String>)>>,
     auto_locate: bool,
     location_attempts: BTreeSet<Ipv4Addr>,
     server_message: String,
@@ -192,6 +195,10 @@ impl Dashboard {
         let locations = workspace
             .as_deref()
             .map(server::load_locations)
+            .unwrap_or_default();
+        let hostnames = workspace
+            .as_deref()
+            .map(server::load_hostnames)
             .unwrap_or_default();
         let auto_locate = workspace
             .as_ref()
@@ -256,6 +263,9 @@ impl Dashboard {
             ping_request: None,
             location_request: None,
             locations,
+            hostnames,
+            no_hostname: BTreeSet::new(),
+            hostname_request: None,
             auto_locate,
             location_attempts: BTreeSet::new(),
             server_message: String::new(),
@@ -282,6 +292,27 @@ impl Dashboard {
     }
 
     fn refresh(&mut self) {
+        if let Some(result) = self.hostname_request.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok((address, hostname)) => {
+                    self.hostname_request = None;
+                    if let Some(hostname) = hostname {
+                        self.hostnames.insert(address, hostname);
+                        if let Some(root) = &self.workspace {
+                            if let Err(error) = server::save_hostnames(root, &self.hostnames) {
+                                self.message = format!("Could not save server hostnames: {error}");
+                            }
+                        }
+                    } else {
+                        self.no_hostname.insert(address);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.hostname_request = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         #[cfg(windows)]
         if let Some(result) = self.firewall_result.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
@@ -472,6 +503,7 @@ impl Dashboard {
             None
         };
         if let Some(address) = self.candidate.as_ref().map(|endpoint| endpoint.address) {
+            self.request_hostname(address);
             if self.auto_locate
                 && self.location_request.is_none()
                 && !self.locations.contains_key(&address)
@@ -803,6 +835,8 @@ impl Dashboard {
                     return;
                 };
                 let ip = target.address;
+                self.request_hostname(ip);
+                self.show_hostname(ui, ip);
                 if let Some((start, last)) = self.observed_since.get(&key) {
                     if (monitor::now() - *last).num_seconds() <= 25 {
                         ui.label(format!(
@@ -947,6 +981,33 @@ impl Dashboard {
         });
     }
 
+    fn request_hostname(&mut self, ip: Ipv4Addr) {
+        if self.hostname_request.is_some()
+            || self.hostnames.contains_key(&ip)
+            || self.no_hostname.contains(&ip)
+        {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.hostname_request = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send((ip, server::reverse_dns(ip)));
+        });
+    }
+
+    fn show_hostname(&self, ui: &mut egui::Ui, ip: Ipv4Addr) {
+        let text = if let Some(host) = self.hostnames.get(&ip) {
+            format!("Hostname: {host}")
+        } else if self.no_hostname.contains(&ip) {
+            "Hostname: no reverse DNS result".into()
+        } else {
+            "Hostname: resolving…".into()
+        };
+        ui.label(RichText::new(text).color(MUTED)).on_hover_text(
+            "The network operator can publish a reverse DNS name for this IP. It does not verify who runs the game server."
+        );
+    }
+
     fn live_server(&mut self, ui: &mut egui::Ui) {
         panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -962,6 +1023,7 @@ impl Dashboard {
                 return;
             };
             let key = endpoint.key();
+            self.show_hostname(ui, endpoint.address);
             let location = self.locations.get(&endpoint.address);
             map::draw_live(ui, location);
             if let Some(location) = location {
@@ -1464,7 +1526,11 @@ impl Dashboard {
                         self.map_camera.focus(point);
                     }
                     for key in &point.endpoints {
-                        if ui.button(key).clicked() {
+                        let label = server::endpoint_address(key)
+                            .and_then(|ip| self.hostnames.get(&ip))
+                            .map(|hostname| format!("{key} · {hostname}"))
+                            .unwrap_or_else(|| key.clone());
+                        if ui.button(label).clicked() {
                             self.selected_server = Some(key.clone());
                             self.server_message.clear();
                         }

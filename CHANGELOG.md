@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.10] - 2026-12-07
+
+### Added
+
+- PacketBoss resolves server hostnames through reverse DNS. Live, Server details, and known archive endpoints show the name alongside the IP. Finished sessions include the hostname when available.
+
 ## [3.0.0-alpha.9] - 2026-12-07
 
 ### Changed

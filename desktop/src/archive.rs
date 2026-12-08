@@ -273,6 +273,14 @@ pub fn save(
         ),
         format!("Player outcome: {outcome}."),
     ];
+    if let Some(ip) = endpoint
+        .as_deref()
+        .and_then(crate::server::endpoint_address)
+    {
+        if let Some(hostname) = crate::server::load_hostnames(root).get(&ip) {
+            details.push(format!("Server hostname (reverse DNS): {hostname}."));
+        }
+    }
     for event in &events {
         let near = probes
             .iter()

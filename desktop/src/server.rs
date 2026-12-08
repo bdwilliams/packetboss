@@ -2,6 +2,48 @@ use crate::{archive::Entry, monitor};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, net::Ipv4Addr, path::Path};
 
+fn ptr_name(value: &str) -> Option<String> {
+    let name = value.trim().trim_end_matches('.');
+    if name.is_empty()
+        || name.len() > 253
+        || name.parse::<std::net::IpAddr>().is_ok()
+        || !name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+    {
+        return None;
+    }
+    Some(name.to_ascii_lowercase())
+}
+
+pub fn reverse_dns(address: Ipv4Addr) -> Option<String> {
+    dns_lookup::lookup_addr(&address.into())
+        .ok()
+        .and_then(|name| ptr_name(&name))
+}
+
+pub fn load_hostnames(workspace: &Path) -> BTreeMap<Ipv4Addr, String> {
+    fs::read(workspace.join("work/packetboss-hostnames.json"))
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_hostnames(
+    workspace: &Path,
+    hostnames: &BTreeMap<Ipv4Addr, String>,
+) -> Result<(), String> {
+    let file = workspace.join("work/packetboss-hostnames.json");
+    let pending = file.with_extension("tmp");
+    let data = serde_json::to_vec_pretty(hostnames).map_err(|error| error.to_string())?;
+    fs::write(&pending, data).map_err(|error| error.to_string())?;
+    fs::rename(pending, file).map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LatencyTarget {
     pub address: Ipv4Addr,
@@ -221,6 +263,15 @@ pub fn lookup(ip: Ipv4Addr) -> Result<Location, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ptr_result_requires_a_real_hostname() {
+        assert_eq!(
+            ptr_name("Dallas.Example.Net."),
+            Some("dallas.example.net".into())
+        );
+        assert_eq!(ptr_name("192.0.2.1"), None);
+        assert_eq!(ptr_name("broken..hostname"), None);
+    }
     #[test]
     fn latency_grade_uses_the_median_and_requires_three_replies() {
         assert!(latency_grade(vec![12.0, 16.0]).is_none());
