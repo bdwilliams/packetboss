@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.24] - 2026-12-08
+
+- Require the Server Latency label for Call of Duty OCR and preserve recent readings across partial or blank frames until they expire.
+
 ## [3.0.0-alpha.23] - 2026-12-08
 
 - Add an opt-in Start with Windows setting for the current user and a fixed executable path for local Windows builds.

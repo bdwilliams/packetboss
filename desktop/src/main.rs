@@ -159,7 +159,7 @@ struct Dashboard {
     #[cfg(windows)]
     cod_ocr_worker: Option<cod_overlay::Worker>,
     #[cfg(windows)]
-    cod_ocr_sample: Option<cod_overlay::Sample>,
+    cod_ocr_latest: cod_overlay::Latest,
     #[cfg(windows)]
     cod_ocr_loss: Option<Timestamp>,
     #[cfg(windows)]
@@ -316,7 +316,7 @@ impl Dashboard {
             #[cfg(windows)]
             cod_ocr_worker: None,
             #[cfg(windows)]
-            cod_ocr_sample: None,
+            cod_ocr_latest: cod_overlay::Latest::default(),
             #[cfg(windows)]
             cod_ocr_loss: None,
             #[cfg(windows)]
@@ -1349,7 +1349,7 @@ impl Dashboard {
             && !self.cod_match_quiet(now);
         if !self.cod_ocr_enabled || !in_match {
             self.cod_ocr_worker = None;
-            self.cod_ocr_sample = None;
+            self.cod_ocr_latest = cod_overlay::Latest::default();
             self.cod_ocr_loss = None;
             self.cod_ocr_status.clear();
             self.cod_ocr_failed = false;
@@ -1410,7 +1410,7 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn record_cod_overlay(&mut self, sample: cod_overlay::Sample) {
-        self.cod_ocr_sample = Some(sample);
+        self.cod_ocr_latest.update(sample);
         if sample.latency.is_none() && sample.loss.is_none() {
             return;
         }
@@ -1476,15 +1476,9 @@ impl Dashboard {
         }
     }
 
-    #[cfg(windows)]
-    fn recent_cod_overlay(&self) -> Option<cod_overlay::Sample> {
-        self.cod_ocr_sample
-            .filter(|sample| (0..=4).contains(&(monitor::now() - sample.time).num_seconds()))
-    }
-
     fn overlay_latency(&self) -> Option<f64> {
         #[cfg(windows)]
-        return self.recent_cod_overlay().and_then(|sample| sample.latency);
+        return self.cod_ocr_latest.latency(monitor::now());
         #[cfg(not(windows))]
         None
     }
@@ -1699,8 +1693,7 @@ impl Dashboard {
                     }
                     #[cfg(windows)]
                     if self.cod_ocr_enabled && self.session_game() == "Call of Duty" {
-                        if let Some(loss) = self.recent_cod_overlay().and_then(|sample| sample.loss)
-                        {
+                        if let Some(loss) = self.cod_ocr_latest.loss(monitor::now()) {
                             ui.label(
                                 RichText::new(format!("Game-reported loss · {loss:.1}%"))
                                     .color(if loss > 0.0 { AMBER } else { MUTED }),

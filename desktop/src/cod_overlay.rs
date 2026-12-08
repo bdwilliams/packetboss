@@ -16,6 +16,37 @@ pub struct Sample {
     pub loss: Option<f64>,
 }
 
+#[derive(Default)]
+pub struct Latest {
+    latency: Option<(Timestamp, f64)>,
+    loss: Option<(Timestamp, f64)>,
+}
+
+impl Latest {
+    pub fn update(&mut self, sample: Sample) {
+        if let Some(latency) = sample.latency {
+            self.latency = Some((sample.time, latency));
+        }
+        if let Some(loss) = sample.loss {
+            self.loss = Some((sample.time, loss));
+        }
+    }
+
+    fn recent(value: Option<(Timestamp, f64)>, now: Timestamp) -> Option<f64> {
+        value
+            .filter(|(time, _)| (0..=6).contains(&(now - *time).num_seconds()))
+            .map(|(_, value)| value)
+    }
+
+    pub fn latency(&self, now: Timestamp) -> Option<f64> {
+        Self::recent(self.latency, now)
+    }
+
+    pub fn loss(&self, now: Timestamp) -> Option<f64> {
+        Self::recent(self.loss, now)
+    }
+}
+
 pub enum Reading {
     Ready,
     Sample(Sample),
@@ -161,4 +192,27 @@ fn parses_both_metrics_and_rejects_invalid_or_missing_values() {
     };
     assert_eq!((sample.latency, sample.loss), (None, None));
     assert_eq!(encoded_command("AB"), "QQBCAA==");
+}
+
+#[cfg(test)]
+#[test]
+fn a_partial_read_does_not_wipe_the_other_metric_or_refresh_its_age() {
+    let now = monitor::now();
+    let mut latest = Latest::default();
+    latest.update(Sample {
+        time: now,
+        latency: Some(42.0),
+        loss: Some(24.0),
+    });
+    let later = now + chrono::Duration::seconds(3);
+    latest.update(Sample {
+        time: later,
+        latency: None,
+        loss: Some(0.0),
+    });
+    assert_eq!(latest.latency(later), Some(42.0));
+    assert_eq!(latest.loss(later), Some(0.0));
+    let expired = now + chrono::Duration::seconds(7);
+    assert_eq!(latest.latency(expired), None);
+    assert_eq!(latest.loss(expired), Some(0.0));
 }
