@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.9] - 2026-12-07
+
+### Changed
+
+- The Live map centers and zooms in around the detected server.
+- Archive Map fits all geolocated servers in the selected date range. The active server is green and saved locations are gray.
+
+### Added
+
+- Archive Map zoom controls, **Fit all pins**, and a **Zoom here** action for individual locations.
+
 ## [3.0.0-alpha.8] - 2026-12-07
 
 ### Changed

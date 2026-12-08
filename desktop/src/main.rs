@@ -166,6 +166,7 @@ struct Dashboard {
     observed_since: BTreeMap<String, (Timestamp, Timestamp)>,
     map_period: map::Period,
     map_heat: bool,
+    map_camera: map::Camera,
     map_selected: Option<String>,
     map_lookup: Option<mpsc::Receiver<Vec<(Ipv4Addr, server::Location)>>>,
     map_message: String,
@@ -261,6 +262,7 @@ impl Dashboard {
             observed_since: BTreeMap::new(),
             map_period: map::Period::All,
             map_heat: false,
+            map_camera: map::Camera::default(),
             map_selected: None,
             map_lookup: None,
             map_message: String::new(),
@@ -1363,8 +1365,12 @@ impl Dashboard {
 
     fn map(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("Server locations").size(33.0).strong());
-        ui.label(RichText::new("Estimated IP locations for reviewed sessions with an identified gameplay endpoint.").color(MUTED));
+        ui.label(
+            RichText::new("Estimated IP locations for the current game and reviewed sessions.")
+                .color(MUTED),
+        );
         ui.add_space(8.0);
+        let previous_period = self.map_period;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.map_period, map::Period::All, "All time");
             ui.selectable_value(&mut self.map_period, map::Period::Month, "30 days");
@@ -1372,15 +1378,33 @@ impl Dashboard {
             ui.separator();
             ui.selectable_value(&mut self.map_heat, false, "Pins");
             ui.selectable_value(&mut self.map_heat, true, "Density");
+            ui.separator();
+            if ui.button("−").on_hover_text("Zoom out").clicked() {
+                self.map_camera.zoom_by(1.0 / 1.5);
+            }
+            if ui.button("+").on_hover_text("Zoom in").clicked() {
+                self.map_camera.zoom_by(1.5);
+            }
+            if ui.button("Fit all pins").clicked() {
+                self.map_camera = map::Camera::default();
+            }
         });
-        let data = map::aggregate(&self.entries, &self.locations, self.map_period);
+        if self.map_period != previous_period {
+            self.map_camera = map::Camera::default();
+        }
+        let mut data = map::aggregate(&self.entries, &self.locations, self.map_period);
+        if let Some(endpoint) = &self.candidate {
+            if let Some(location) = self.locations.get(&endpoint.address) {
+                map::include_current(&mut data.points, location, endpoint.key());
+            }
+        }
         panel().show(ui, |ui| {
-            if let Some(index) = map::draw(ui, &data.points, self.map_heat) {
+            if let Some(index) = map::draw(ui, &data.points, self.map_heat, &self.map_camera) {
                 self.map_selected = Some(data.points[index].label.clone());
             }
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(MINT, "No reported loss");
-                ui.colored_label(AMBER, "Includes reported loss");
+                ui.colored_label(MINT, "Current server");
+                ui.colored_label(Color32::from_rgb(154, 166, 181), "Saved locations");
                 ui.label(format!(
                     "{} mapped · {} missing a location",
                     data.mapped_sessions, data.unmapped_sessions
@@ -1422,8 +1446,11 @@ impl Dashboard {
             let expanded = self.map_selected.as_deref() == Some(&point.label);
             ui.horizontal_wrapped(|ui| {
                 let text = format!(
-                    "{} · {} sessions · {} with reported loss",
-                    point.label, point.sessions, point.spikes
+                    "{}{} · {} saved sessions · {} with reported loss",
+                    point.label,
+                    if point.current { " · Current" } else { "" },
+                    point.sessions,
+                    point.spikes
                 );
                 if ui.selectable_label(expanded, text).clicked() {
                     self.map_selected = if expanded {
@@ -1433,6 +1460,9 @@ impl Dashboard {
                     };
                 }
                 if expanded {
+                    if ui.button("Zoom here").clicked() {
+                        self.map_camera.focus(point);
+                    }
                     for key in &point.endpoints {
                         if ui.button(key).clicked() {
                             self.selected_server = Some(key.clone());

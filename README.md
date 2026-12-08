@@ -12,14 +12,14 @@ The project started with intermittent Warzone packet-loss spikes above 20% on a 
 2. Choose the game profile in **Live**. PacketBoss includes Warzone, Minecraft Java (TCP 25565), Minecraft Bedrock (UDP 19132), and custom TCP or UDP profiles. Use the actual server port when it differs from the default.
 3. With **Auto-detect games** enabled, PacketBoss switches to **IN GAME** when the router observes repeated activity for one likely endpoint. Network probes begin as soon as PacketBoss opens. The router is checked every four seconds. PacketBoss archives the game capture after 60 seconds without activity, assessed on successful router polls. You can also finish an active capture early.
 4. Record the percentage shown in your game with **Mark in-game loss**. Expand a session event to see its severity, time, and measurement details.
-5. Use **History** to search reviewed sessions and export Markdown reports. **Archive Map** shows pins or session density for past locations. Capture times include the local UTC offset.
+5. Use **History** to search reviewed sessions and export Markdown reports. **Archive Map** fits all known pins in the selected date range. The current server is green and previous locations are gray. Select a location and choose **Zoom here**, or use **Fit all pins** to return to the overview. Capture times include the local UTC offset.
 
 Only one PacketBoss window per OS user can run, even across capture workspaces.
 
 ## Understand the measurements
 
 - **Router, ISP, and public probes** help show where symptoms coincided. An intermediate router can ignore or delay its own ICMP replies while forwarding traffic normally.
-- **Current server** combines the likely endpoint, estimated location, and time observed by the router. Enable **Auto-locate servers** to send detected public endpoint IPs to IPinfo, or use the one-time lookup. The offline basemap comes from [Natural Earth](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/).
+- **Current server** combines the likely endpoint, estimated location, and time observed by the router. Enable **Auto-locate servers** to send detected public endpoint IPs to IPinfo, or use the one-time lookup. The Live map zooms to the current server region. Coastlines and available regional boundaries come from [Natural Earth](https://www.naturalearthdata.com/).
 - **Direct latency** is TCP connection time for TCP games and ICMP echo RTT for UDP games. The grade uses the median after at least three replies in the last three minutes. A is up to 30 ms, B up to 60 ms, C up to 100 ms, and D above 100 ms. This is a latency grade. Match IDs, game latency, and in-game loss come from the game.
 - **Previous sessions** are associated by endpoint IP and port. The map and history show what the router and probes observed, including gaps where an endpoint could not be confidently identified or located.
 - **Block endpoint** and **Unblock endpoint** in Windows Server details manage a Windows Firewall rule scoped to the selected IP, port, and protocol. Windows asks for administrator approval. An assignment to a blocked endpoint can fail to connect.
@@ -58,4 +58,4 @@ From desktop/, run the following with a current stable Rust toolchain.
     cargo test --locked
     cargo build --release --locked
 
-The [build workflow](.github/workflows/desktop-preview.yml) tests and packages Windows x64, macOS Apple Silicon and Intel, and Linux x64. For a release draft, commit the desktop/Cargo.toml version and matching [changelog](CHANGELOG.md) section, then push a tag such as desktop-v3.0.0-alpha.8. The draft contains the four unsigned packages, a SHA-256 checksum for each, and the changelog. Review the draft and its assets before publishing.
+The [build workflow](.github/workflows/desktop-preview.yml) tests and packages Windows x64, macOS Apple Silicon and Intel, and Linux x64. For a release draft, commit the desktop/Cargo.toml version and matching [changelog](CHANGELOG.md) section, then push a tag such as desktop-v3.0.0-alpha.9. The draft contains the four unsigned packages, a SHA-256 checksum for each, and the changelog. Review the draft and its assets before publishing.

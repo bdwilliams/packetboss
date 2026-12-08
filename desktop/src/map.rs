@@ -8,6 +8,7 @@ use std::{
 };
 
 static LAND: OnceLock<Vec<Vec<(f32, f32)>>> = OnceLock::new();
+static REGIONS: OnceLock<Vec<Vec<(f32, f32)>>> = OnceLock::new();
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 pub enum Period {
@@ -24,6 +25,7 @@ pub struct Point {
     pub sessions: usize,
     pub spikes: usize,
     pub endpoints: BTreeSet<String>,
+    pub current: bool,
 }
 
 pub struct Data {
@@ -90,6 +92,7 @@ pub fn aggregate(
             sessions: 0,
             spikes: 0,
             endpoints: BTreeSet::new(),
+            current: false,
         });
         point.sessions += 1;
         if entry.outcome.as_deref() == Some("spike") {
@@ -108,26 +111,149 @@ pub fn aggregate(
     }
 }
 
-pub fn draw(ui: &mut egui::Ui, points: &[Point], heat: bool) -> Option<usize> {
-    draw_map(ui, points, heat, false)
+fn point(location: &server::Location) -> Point {
+    Point {
+        label: location.label(),
+        latitude: location.lat as f32,
+        longitude: location.lon as f32,
+        sessions: 0,
+        spikes: 0,
+        endpoints: BTreeSet::new(),
+        current: true,
+    }
+}
+
+pub fn include_current(points: &mut Vec<Point>, location: &server::Location, endpoint: String) {
+    let current = point(location);
+    if let Some(existing) = points.iter_mut().find(|point| {
+        point.label == current.label
+            && (point.latitude - current.latitude).abs() <= 0.05
+            && (point.longitude - current.longitude).abs() <= 0.05
+    }) {
+        existing.current = true;
+        existing.endpoints.insert(endpoint);
+    } else {
+        points.push(Point {
+            endpoints: BTreeSet::from([endpoint]),
+            ..current
+        });
+    }
+}
+
+pub struct Camera {
+    zoom: f32,
+    focus: Option<(f32, f32)>,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            focus: None,
+        }
+    }
+}
+
+impl Camera {
+    pub fn zoom_by(&mut self, factor: f32) {
+        self.zoom = (self.zoom * factor).clamp(0.5, 12.0);
+    }
+    pub fn focus(&mut self, point: &Point) {
+        self.focus = Some((point.longitude, point.latitude));
+        self.zoom = 3.0;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    longitude: f32,
+    latitude: f32,
+    width: f32,
+    height: f32,
+}
+
+fn delta(longitude: f32, center: f32) -> f32 {
+    (longitude - center + 180.0).rem_euclid(360.0) - 180.0
+}
+
+fn fit(points: &[Point], aspect: f32) -> Bounds {
+    if points.is_empty() {
+        return Bounds {
+            longitude: 0.0,
+            latitude: 12.0,
+            width: 360.0,
+            height: 156.0,
+        };
+    }
+    let mut longitudes: Vec<_> = points
+        .iter()
+        .map(|p| p.longitude.rem_euclid(360.0))
+        .collect();
+    longitudes.sort_by(f32::total_cmp);
+    let mut largest_gap = 0.0;
+    let mut arc_start = 0.0;
+    for (index, &left) in longitudes.iter().enumerate() {
+        let right = longitudes
+            .get(index + 1)
+            .copied()
+            .unwrap_or(longitudes[0] + 360.0);
+        if right - left > largest_gap {
+            largest_gap = right - left;
+            arc_start = right;
+        }
+    }
+    let arc = 360.0 - largest_gap;
+    let min_lat = points
+        .iter()
+        .map(|p| p.latitude)
+        .fold(f32::INFINITY, f32::min);
+    let max_lat = points
+        .iter()
+        .map(|p| p.latitude)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let width = (arc * 1.2 + 7.0).max(20.0);
+    let height = ((max_lat - min_lat) * 1.2 + 5.0).max(9.0);
+    Bounds {
+        longitude: delta(arc_start + arc / 2.0, 0.0),
+        latitude: (min_lat + max_lat) / 2.0,
+        width: width.max(height * aspect).min(360.0),
+        height: height.max(width / aspect).min(180.0),
+    }
+}
+
+pub fn draw(ui: &mut egui::Ui, points: &[Point], heat: bool, camera: &Camera) -> Option<usize> {
+    draw_map(ui, points, heat, false, camera)
 }
 
 pub fn draw_live(ui: &mut egui::Ui, location: Option<&server::Location>) {
-    let points: Vec<_> = location
-        .into_iter()
-        .map(|location| Point {
-            label: location.label(),
-            latitude: location.lat as f32,
-            longitude: location.lon as f32,
-            sessions: 0,
-            spikes: 0,
-            endpoints: BTreeSet::new(),
-        })
-        .collect();
-    draw_map(ui, &points, false, true);
+    let points: Vec<_> = location.into_iter().map(point).collect();
+    let camera = Camera {
+        zoom: if points.is_empty() { 1.0 } else { 1.8 },
+        focus: None,
+    };
+    draw_map(ui, &points, false, true, &camera);
 }
 
-fn draw_map(ui: &mut egui::Ui, points: &[Point], heat: bool, live: bool) -> Option<usize> {
+fn read_lines(data: &str) -> Vec<Vec<(f32, f32)>> {
+    data.lines()
+        .map(|line| {
+            line.split_whitespace()
+                .filter_map(|part| {
+                    let (lon, lat) = part.split_once(',')?;
+                    Some((lon.parse().ok()?, lat.parse().ok()?))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn draw_map(
+    ui: &mut egui::Ui,
+    points: &[Point],
+    heat: bool,
+    live: bool,
+    camera: &Camera,
+) -> Option<usize> {
     let width = ui.available_width().clamp(200.0, 1220.0);
     let (rect, response) = ui.allocate_exact_size(
         vec2(
@@ -142,66 +268,106 @@ fn draw_map(ui: &mut egui::Ui, points: &[Point], heat: bool, live: bool) -> Opti
     );
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 7, Color32::from_rgb(9, 22, 36));
+    let mut bounds = fit(points, rect.width() / rect.height());
+    if let Some((longitude, latitude)) = camera.focus {
+        bounds.longitude = longitude;
+        bounds.latitude = latitude;
+        bounds.width = bounds.width.min(60.0);
+        bounds.height = bounds.height.min(35.0);
+    }
+    bounds.width = (bounds.width / camera.zoom).clamp(2.0, 360.0);
+    bounds.height = (bounds.height / camera.zoom).clamp(1.0, 180.0);
+    bounds.latitude = bounds
+        .latitude
+        .clamp(-90.0 + bounds.height / 2.0, 90.0 - bounds.height / 2.0);
     let transform = |lon: f32, lat: f32| {
         pos2(
-            rect.left() + (lon + 180.0) / 360.0 * rect.width(),
-            rect.top() + (84.0 - lat) / 149.0 * rect.height(),
+            rect.center().x + delta(lon, bounds.longitude) / bounds.width * rect.width(),
+            rect.center().y - (lat - bounds.latitude) / bounds.height * rect.height(),
         )
     };
+    let step = if bounds.width <= 16.0 {
+        2
+    } else if bounds.width <= 60.0 {
+        5
+    } else {
+        30
+    };
     let grid = Stroke::new(1.0_f32, Color32::from_rgb(23, 42, 62));
-    for lon in (-150..=150).step_by(30) {
-        painter.vline(transform(lon as f32, 0.0).x, rect.y_range(), grid);
+    for lon in (-180..180).step_by(step) {
+        let x = transform(lon as f32, 0.0).x;
+        if rect.x_range().contains(x) {
+            painter.vline(x, rect.y_range(), grid);
+        }
     }
-    for lat in (-60..=60).step_by(30) {
-        painter.hline(rect.x_range(), transform(0.0, lat as f32).y, grid);
+    for lat in (-90..=90).step_by(step) {
+        let y = transform(0.0, lat as f32).y;
+        if rect.y_range().contains(y) {
+            painter.hline(rect.x_range(), y, grid);
+        }
     }
-    let land = LAND.get_or_init(|| {
-        include_str!("world-land.txt")
-            .lines()
-            .map(|line| {
-                line.split_whitespace()
-                    .filter_map(|part| {
-                        let (lon, lat) = part.split_once(',')?;
-                        Some((lon.parse().ok()?, lat.parse().ok()?))
-                    })
-                    .collect()
-            })
-            .collect()
-    });
-    let coastline = Stroke::new(1.05_f32, Color32::from_rgb(59, 86, 112));
-    for group in land {
-        let mut segment = Vec::new();
-        for (index, &(lon, lat)) in group.iter().enumerate() {
-            if index > 0 && (lon - group[index - 1].0).abs() > 180.0 && segment.len() > 1 {
-                painter.add(egui::Shape::line(std::mem::take(&mut segment), coastline));
+    let lines = |groups: &[Vec<(f32, f32)>], stroke: Stroke| {
+        for group in groups {
+            let mut segment = Vec::new();
+            for (index, &(lon, lat)) in group.iter().enumerate() {
+                if index > 0
+                    && (delta(lon, bounds.longitude) - delta(group[index - 1].0, bounds.longitude))
+                        .abs()
+                        > 180.0
+                {
+                    if segment.len() > 1 {
+                        painter.add(egui::Shape::line(std::mem::take(&mut segment), stroke));
+                    } else {
+                        segment.clear();
+                    }
+                }
+                segment.push(transform(lon, lat));
             }
-            segment.push(transform(lon, lat));
+            if segment.len() > 1 {
+                painter.add(egui::Shape::line(segment, stroke));
+            }
         }
-        if segment.len() > 1 {
-            painter.add(egui::Shape::line(segment, coastline));
-        }
+    };
+    lines(
+        LAND.get_or_init(|| read_lines(include_str!("world-land.txt"))),
+        Stroke::new(1.05_f32, Color32::from_rgb(59, 86, 112)),
+    );
+    if bounds.width < 120.0 {
+        lines(
+            REGIONS.get_or_init(|| read_lines(include_str!("world-regions.txt"))),
+            Stroke::new(1.0_f32, Color32::from_rgb(47, 69, 87)),
+        );
     }
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
     let mut hovered = None;
     let mut distance = f32::INFINITY;
-    for (index, point) in points.iter().enumerate() {
+    let ordered = points
+        .iter()
+        .enumerate()
+        .filter(|(_, point)| !point.current)
+        .chain(points.iter().enumerate().filter(|(_, point)| point.current));
+    for (index, point) in ordered {
         let position = transform(point.longitude, point.latitude);
         if !rect.contains(position) {
             continue;
         }
-        let color = if point.spikes > 0 {
-            Color32::from_rgb(255, 183, 76)
-        } else {
+        let color = if point.current {
             Color32::from_rgb(101, 243, 176)
+        } else {
+            Color32::from_rgb(154, 166, 181)
         };
-        let radius = if heat {
+        let radius = if point.current {
+            8.0
+        } else if heat {
             10.0 + 9.0 * (point.sessions as f32).sqrt().min(5.0)
         } else {
             6.0
         };
-        if heat {
+        if point.current {
+            painter.circle_stroke(position, radius + 4.0, Stroke::new(1.5_f32, color));
+        } else if heat {
             for (scale, alpha) in [(1.0, 25), (0.72, 42), (0.45, 72)] {
                 painter.circle_filled(
                     position,
@@ -210,10 +376,14 @@ fn draw_map(ui: &mut egui::Ui, points: &[Point], heat: bool, live: bool) -> Opti
                 );
             }
         }
-        painter.circle_filled(position, if heat { 3.5 } else { radius }, color);
+        painter.circle_filled(
+            position,
+            if heat && !point.current { 3.5 } else { radius },
+            color,
+        );
         if let Some(pointer) = pointer {
             let next = pointer.distance(position);
-            if next <= radius + 5.0 && next < distance {
+            if next <= radius + 5.0 && next <= distance {
                 hovered = Some(index);
                 distance = next;
             }
@@ -226,8 +396,15 @@ fn draw_map(ui: &mut egui::Ui, points: &[Point], heat: bool, live: bool) -> Opti
             point.label.clone()
         } else {
             format!(
-                "{} · {} sessions · {} with reported loss",
-                point.label, point.sessions, point.spikes
+                "{}{} · {} saved sessions · {} with reported loss",
+                point.label,
+                if point.current {
+                    " · Current server"
+                } else {
+                    ""
+                },
+                point.sessions,
+                point.spikes
             )
         };
         response.on_hover_text(description);
@@ -238,6 +415,32 @@ fn draw_map(ui: &mut egui::Ui, points: &[Point], heat: bool, live: bool) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fit_frames_points_across_the_date_line_and_keeps_local_maps_tight() {
+        let west = Point {
+            label: "West".into(),
+            latitude: 50.0,
+            longitude: -176.0,
+            sessions: 1,
+            spikes: 0,
+            endpoints: BTreeSet::new(),
+            current: false,
+        };
+        assert!(fit(std::slice::from_ref(&west), 2.2).width < 30.0);
+        let east = Point {
+            label: "East".into(),
+            latitude: 52.0,
+            longitude: 178.0,
+            sessions: 2,
+            spikes: 0,
+            endpoints: BTreeSet::new(),
+            current: false,
+        };
+        let bounds = fit(&[east, west], 2.2);
+        assert!(bounds.width < 60.0);
+        assert!(delta(-176.0, bounds.longitude).abs() < bounds.width / 2.0);
+        assert!(delta(178.0, bounds.longitude).abs() < bounds.width / 2.0);
+    }
     #[test]
     fn counts_reviewed_sessions_once_per_city_and_tallies_missing() {
         let a: Ipv4Addr = "144.202.75.26".parse().unwrap();
@@ -266,7 +469,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let data = aggregate(&entries, &locations, Period::All);
+        let mut data = aggregate(&entries, &locations, Period::All);
         assert_eq!(
             (
                 data.points.len(),
@@ -276,5 +479,10 @@ mod tests {
             (1, 2, 1)
         );
         assert_eq!((data.points[0].sessions, data.points[0].spikes), (2, 1));
+        include_current(&mut data.points, &locations[&a], format!("{a}:3"));
+        assert_eq!(data.points.len(), 1);
+        assert!(data.points[0].current);
+        assert_eq!(data.points[0].sessions, 2);
+        assert_eq!(data.points[0].endpoints.len(), 3);
     }
 }
