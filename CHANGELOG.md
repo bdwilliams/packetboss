@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.25] - 2026-12-08
+
+- Keep the live event panel within the dashboard, narrow the navigation sidebar, and replace its monitoring text with a status dot.
+
 ## [3.0.0-alpha.24] - 2026-12-08
 
 - Require the Server Latency label for Call of Duty OCR and preserve recent readings across partial or blank frames until they expire.

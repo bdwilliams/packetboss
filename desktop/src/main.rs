@@ -1971,19 +1971,9 @@ impl Dashboard {
             })
         };
         if ui.available_width() >= 800.0 {
-            ui.horizontal_top(|ui| {
-                let width = ui.available_width() - ui.spacing().item_spacing.x;
-                let chart_width = width * 0.66;
-                let layout = egui::Layout::top_down(egui::Align::Min);
-                ui.allocate_ui_with_layout(vec2(chart_width, 270.0), layout, |ui| {
-                    ui.set_width(chart_width);
-                    charts(self, ui);
-                });
-                let event_width = width - chart_width;
-                ui.allocate_ui_with_layout(vec2(event_width, 270.0), layout, |ui| {
-                    ui.set_width(event_width);
-                    self.timeline(ui, 245.0);
-                });
+            ui.columns(2, |columns| {
+                charts(self, &mut columns[0]);
+                self.timeline(&mut columns[1], 245.0);
             });
         } else {
             charts(self, ui);
@@ -2051,11 +2041,23 @@ impl Dashboard {
                                     event.severity.label(),
                                     event.summary
                                 );
-                                egui::CollapsingHeader::new(
-                                    RichText::new(header).strong().color(color),
+                                let id =
+                                    ui.make_persistent_id((event.time.timestamp_millis(), index));
+                                egui::collapsing_header::CollapsingState::load_with_default_open(
+                                    ui.ctx(),
+                                    id,
+                                    false,
                                 )
-                                .id_salt((event.time.timestamp_millis(), index))
-                                .show(ui, |ui| {
+                                .show_header(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&header).strong().color(color),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&header);
+                                })
+                                .body(|ui| {
                                     ui.label(
                                         RichText::new(
                                             event.time.format("%H:%M:%S %:z").to_string(),
@@ -2066,7 +2068,7 @@ impl Dashboard {
                                         ui.label(endpoint);
                                     }
                                     if !event.detail.is_empty() {
-                                        ui.label(&event.detail);
+                                        ui.add(egui::Label::new(&event.detail).wrap());
                                     }
                                 });
                             });

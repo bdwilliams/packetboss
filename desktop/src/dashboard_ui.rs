@@ -255,22 +255,22 @@ fn radar(ui: &mut egui::Ui, size: f32, scanning: bool) {
 impl Dashboard {
     pub(super) fn sidebar(&mut self, ctx: &egui::Context) {
         let wide = ctx.screen_rect().width() >= 930.0;
-        let width = if wide { 216.0 } else { 130.0 };
+        let width = if wide { 176.0 } else { 122.0 };
         let live = self.capture.is_some() || self.external.is_some();
         egui::SidePanel::left("navigation")
             .exact_width(width)
             .resizable(false)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(14))
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(10))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if wide {
                         if let Some(icon) = &self.icon {
-                            ui.image((icon.id(), vec2(30.0, 30.0)));
+                            ui.image((icon.id(), vec2(24.0, 24.0)));
                         }
                     }
                     ui.label(
                         RichText::new("PacketBoss")
-                            .size(if wide { 25.0 } else { 17.0 })
+                            .size(if wide { 21.0 } else { 17.0 })
                             .strong(),
                     );
                 });
@@ -318,7 +318,7 @@ impl Dashboard {
                                 },
                             );
                         }
-                        let inset = if wide { 14.0 } else { 9.0 };
+                        let inset = if wide { 10.0 } else { 6.0 };
                         paint_icon(
                             &painter,
                             egui::pos2(rect.left() + inset + 9.0, rect.center().y),
@@ -345,34 +345,26 @@ impl Dashboard {
                         }
                     });
                 }
-                if wide {
-                    let bottom = ui.max_rect().bottom() - 74.0;
-                    if ui.cursor().top() < bottom {
-                        ui.add_space(bottom - ui.cursor().top());
-                    }
-                    status(
-                        ui,
-                        if self.probe_engine.is_some() {
-                            "●  Monitoring active"
-                        } else {
-                            "Setup required"
-                        },
-                        if self.probe_engine.is_some() {
-                            MINT
-                        } else {
-                            AMBER
-                        },
-                    );
-                    ui.label(
-                        RichText::new(if self.auto_detect {
-                            "Auto-detection enabled"
-                        } else {
-                            "Manual detection"
-                        })
-                        .small()
-                        .color(MUTED),
-                    );
+                let bottom = ui.max_rect().bottom() - 22.0;
+                if ui.cursor().top() < bottom {
+                    ui.add_space(bottom - ui.cursor().top());
                 }
+                let monitoring = self.probe_engine.is_some();
+                let (dot, response) =
+                    ui.allocate_exact_size(vec2(20.0, 16.0), egui::Sense::hover());
+                ui.painter().circle_filled(
+                    dot.center(),
+                    5.0,
+                    if monitoring { MINT } else { AMBER },
+                );
+                let text = if monitoring {
+                    "Network monitoring active"
+                } else {
+                    "Monitoring setup required"
+                };
+                response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+                response.on_hover_text(text);
             });
     }
 
@@ -503,12 +495,7 @@ impl Dashboard {
         };
         let scanning = self.auto_detect && self.settings.is_some() && self.saving.is_none();
         let width = ui.available_width();
-        let standby_copy = |ui: &mut egui::Ui| {
-            hero(ui, state, title, detail);
-            if scanning {
-                status(ui, "Auto-detection enabled", MINT);
-            }
-        };
+        let standby_copy = |ui: &mut egui::Ui| hero(ui, state, title, detail);
         if width >= 660.0 {
             ui.horizontal(|ui| {
                 radar(ui, (width * 0.30).min(280.0), scanning);
