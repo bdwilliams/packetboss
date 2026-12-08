@@ -673,6 +673,9 @@ impl Dashboard {
                                     self.router_status =
                                         "Multiple active endpoints · waiting for a clearer match"
                                             .into();
+                                } else if !rows.is_empty() {
+                                    self.router_status =
+                                        "Game traffic seen · identifying server".into();
                                 }
                             }
                             Err(error) => self.router_status = error,
@@ -1110,7 +1113,6 @@ impl Dashboard {
             ui.set_min_width(ui.available_width());
             ui.label(RichText::new("Current server").size(21.0).strong());
             let Some(endpoint) = self.candidate.clone() else {
-                map::draw_live(ui, None);
                 let note = if self.capture.is_some() || self.external.is_some() {
                     "Waiting for a likely gameplay endpoint."
                 } else {
@@ -1122,7 +1124,6 @@ impl Dashboard {
             let key = endpoint.key();
             self.show_hostname(ui, endpoint.address);
             let location = self.locations.get(&endpoint.address);
-            map::draw_live(ui, location);
             if let Some(location) = location {
                 ui.label(RichText::new(location.label()).size(16.0).strong());
                 if !location.network.is_empty() {
@@ -1289,6 +1290,37 @@ impl Dashboard {
         .collect::<Vec<_>>()
         .join(" · ");
         dashboard_ui::hero(ui, "LIVE SESSION", self.session_game(), &detail);
+        panel().inner_margin(12).show(ui, |ui| {
+            ui.label(RichText::new("Current server map").size(21.0).strong());
+            let address = self.candidate.as_ref().map(|endpoint| endpoint.address);
+            let location = address.and_then(|ip| self.locations.get(&ip));
+            map::draw_live(ui, location);
+            if let Some(location) = location {
+                ui.label(
+                    RichText::new(format!("Estimated location · {}", location.label())).color(MINT),
+                );
+            } else if let Some(ip) = address {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("Location unavailable · {ip}")).color(MUTED));
+                    if ui
+                        .add_enabled(
+                            self.location_request.is_none(),
+                            egui::Button::new("Find map location"),
+                        )
+                        .on_hover_text("Sends this server IP to IPinfo.")
+                        .clicked()
+                    {
+                        self.request_location(ip);
+                    }
+                });
+                if !self.server_message.is_empty() {
+                    ui.label(&self.server_message);
+                }
+            } else {
+                ui.label(RichText::new("Waiting for a likely gameplay endpoint.").color(MUTED));
+            }
+        });
+        ui.add_space(12.0);
         self.telemetry(ui);
         ui.add_space(20.0);
         self.timeline(ui, 250.0);
@@ -1358,20 +1390,37 @@ impl Dashboard {
             .and_then(|value| value.parse::<f64>().ok())
             .is_some_and(|value| value >= 2.0);
         let method = target.map_or("Endpoint not identified", LatencyTarget::label);
-        let jitter_value = jitter
-            .map(|ms| format!("{ms:.1} ms"))
-            .unwrap_or_else(|| "Unavailable".into());
-        let jitter_detail = if server_points.len() < 2 {
-            format!("{} / 2 replies needed", server_points.len())
+        let mut previous_public = BTreeMap::new();
+        let (mut public_variation, mut public_pairs) = (0.0_f64, 0usize);
+        for row in recent
+            .iter()
+            .filter(|row| row.method == Method::Icmp && monitor::public(row))
+        {
+            if let Some(ms) = row.ms {
+                if let Some(previous) = previous_public.insert(row.address, ms) {
+                    public_variation += (ms - previous).abs();
+                    public_pairs += 1;
+                }
+            }
+        }
+        let (jitter_label, jitter_value, jitter_detail, jitter_help) = if let Some(ms) = jitter {
+            ("Server jitter", format!("{ms:.1} ms"), format!("{} replies · 60 s", server_points.len()),
+                "Mean absolute change between successive successful direct latency samples to the detected endpoint.")
         } else {
-            format!("{} replies · 60 s", server_points.len())
+            let shown = if public_pairs == 0 {
+                "Waiting".into()
+            } else {
+                format!("{:.1} ms", public_variation / public_pairs as f64)
+            };
+            ("Internet jitter", shown, "Public ICMP · 60 s".into(),
+                "Variation between successful pings to the same public target. Server jitter needs two direct replies and is unavailable.")
         };
         let loss_detail = format!("{missed_count}/{} missed · 60 s", recent.len());
         let cards = [
             ("Server latency", server_value, method, MINT, "TCP connect time or ICMP echo RTT to the detected game endpoint. A server can ignore ICMP while still carrying game traffic."),
             ("Probe loss", miss, loss_detail.as_str(), if elevated { RED } else { MINT }, "Share of PacketBoss ICMP and TCP checks that missed in the last 60 seconds. These probes use their own destinations and paths."),
             ("Internet latency", format_ms(public_rtt), "Public ICMP median · 60 s", MINT, "Median of successful public ICMP round trips in the last 60 seconds."),
-            ("Server jitter", jitter_value, jitter_detail.as_str(), MINT, "Mean absolute change between successive successful direct latency samples to the same endpoint. Requires at least two replies in the last 60 seconds."),
+            (jitter_label, jitter_value, jitter_detail.as_str(), MINT, jitter_help),
         ];
         let count = if ui.available_width() < 620.0 { 2 } else { 4 };
         for row in cards.chunks(count) {

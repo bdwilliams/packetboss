@@ -65,6 +65,7 @@ pub struct GameWatch {
     previous: BTreeMap<String, (Timestamp, Timestamp)>,
     last_poll: Option<Timestamp>,
     renewals: BTreeMap<String, VecDeque<Timestamp>>,
+    new_flows: BTreeMap<String, Timestamp>,
 }
 
 impl GameWatch {
@@ -72,11 +73,12 @@ impl GameWatch {
         if self.last_poll.is_some_and(|last| last >= time) {
             return Vec::new();
         }
-        if self
+        let has_baseline = self
             .last_poll
-            .is_some_and(|last| (time - last).num_seconds() > 25)
-        {
+            .is_some_and(|last| (time - last).num_seconds() <= 25);
+        if !has_baseline {
             self.previous.clear();
+            self.new_flows.clear();
         }
         self.last_poll = Some(time);
         self.previous
@@ -99,12 +101,22 @@ impl GameWatch {
             times.retain(|seen| (time - *seen).num_seconds() <= 45);
             !times.is_empty()
         });
+        self.new_flows
+            .retain(|_, seen| (time - *seen).num_seconds() <= 12);
         let active: Vec<_> = current
             .iter()
             .filter_map(|(key, (expires, endpoint))| {
-                let (_, last_expiry) = self.previous.get(key)?;
+                let Some((_, last_expiry)) = self.previous.get(key) else {
+                    if has_baseline {
+                        self.new_flows.insert(key.clone(), time);
+                    }
+                    return None;
+                };
+                let confirmed_new = self.new_flows.remove(key).is_some();
                 // A UDP entry that only counts down can survive well beyond the match.
-                (endpoint.transport == "tcp" || (*expires - *last_expiry).num_seconds() >= 2)
+                (confirmed_new
+                    || endpoint.transport == "tcp"
+                    || (*expires - *last_expiry).num_seconds() >= 2)
                     .then(|| endpoint.clone())
             })
             .collect();
@@ -164,6 +176,35 @@ impl AutomaticSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn newly_seen_udp_flow_can_be_confirmed_on_the_next_poll() {
+        let start = crate::monitor::now();
+        let mut detector = GameWatch::default();
+        assert!(detector.observe(start, &[]).is_empty());
+        let mut row = Endpoint {
+            time: start + chrono::Duration::seconds(4),
+            address: "203.0.113.42".parse().unwrap(),
+            port: 33791,
+            game: None,
+            transport: "udp".into(),
+            ttl: 30,
+            assured: true,
+        };
+        assert!(detector
+            .observe(row.time, std::slice::from_ref(&row))
+            .is_empty());
+        row.time += chrono::Duration::seconds(4);
+        row.ttl = 26;
+        assert_eq!(
+            detector.observe(row.time, std::slice::from_ref(&row)).len(),
+            1
+        );
+        row.time += chrono::Duration::seconds(4);
+        row.ttl = 22;
+        assert!(detector
+            .observe(row.time, std::slice::from_ref(&row))
+            .is_empty());
+    }
     #[test]
     fn udp_countdown_does_not_start_a_capture_and_quiet_ends_it() {
         let now = crate::monitor::now();

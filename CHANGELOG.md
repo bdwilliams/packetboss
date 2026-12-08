@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.15] - 2026-12-08
+
+### Changed
+
+- The Live session opens with a large current-server map and an inline location lookup.
+- Internet jitter is shown as a labeled fallback when the game endpoint has too few direct replies for server jitter.
+- A newly appearing router flow can trigger recording when it is seen again on the next poll, without waiting for a UDP timeout refresh.
+
 ## [3.0.0-alpha.14] - 2026-12-08
 
 ### Changed

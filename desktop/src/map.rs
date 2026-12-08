@@ -259,7 +259,7 @@ fn draw_map(
         vec2(
             width,
             if live {
-                (width * 0.43).clamp(110.0, 150.0)
+                (width * 0.30).clamp(205.0, 340.0)
             } else {
                 (width * 0.47).clamp(220.0, 495.0)
             },
