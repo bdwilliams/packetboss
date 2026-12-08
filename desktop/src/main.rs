@@ -9,9 +9,10 @@ use archive::Entry;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Frame, RichText, Sense, Stroke, StrokeKind,
 };
-use monitor::{Capture, Endpoint, Event, Method, Probe, Timestamp};
+use monitor::{Capture, Endpoint, Event, GameProfile, Method, Probe, Timestamp};
+use server::LatencyTarget;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File, OpenOptions, TryLockError},
     io,
     net::Ipv4Addr,
@@ -105,12 +106,15 @@ struct Dashboard {
     icon: Option<egui::TextureHandle>,
     workspace: Option<PathBuf>,
     settings: Option<monitor::Settings>,
+    game_profile: GameProfile,
+    game_port: u16,
     capture: Option<Capture>,
     external: Option<String>,
     saving: Option<mpsc::Receiver<SaveResult>>,
     probes: Vec<Probe>,
     endpoints: Vec<Endpoint>,
     candidate: Option<Endpoint>,
+    session_candidates: BTreeSet<String>,
     events: Vec<Event>,
     notes: VecDeque<Event>,
     burst_active: bool,
@@ -129,8 +133,8 @@ struct Dashboard {
     selected_capture: Option<String>,
     history_probe: Vec<Probe>,
     selected_server: Option<String>,
-    server_ping: Option<(Ipv4Addr, Option<f64>, Timestamp)>,
-    ping_request: Option<mpsc::Receiver<(Ipv4Addr, Option<f64>, Timestamp)>>,
+    server_ping: Option<(LatencyTarget, Option<f64>, Timestamp)>,
+    ping_request: Option<mpsc::Receiver<(LatencyTarget, Option<f64>, Timestamp)>>,
     location_request: Option<mpsc::Receiver<(Ipv4Addr, Result<server::Location, String>)>>,
     locations: BTreeMap<Ipv4Addr, server::Location>,
     server_message: String,
@@ -178,6 +182,8 @@ impl Dashboard {
                 }),
             workspace,
             settings,
+            game_profile: GameProfile::default(),
+            game_port: 25565,
             message,
             capture: None,
             external: None,
@@ -185,6 +191,7 @@ impl Dashboard {
             probes: Vec::new(),
             endpoints: Vec::new(),
             candidate: None,
+            session_candidates: BTreeSet::new(),
             events: Vec::new(),
             notes: VecDeque::new(),
             burst_active: false,
@@ -253,6 +260,18 @@ impl Dashboard {
         if let Some(result) = self.ping_request.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
                 Ok(ping) => {
+                    if let Some(capture) = &self.capture {
+                        if self.candidate.as_ref().and_then(|endpoint| {
+                            LatencyTarget::from_key(&endpoint.key(), &endpoint.transport)
+                        }) == Some(ping.0)
+                        {
+                            if let Err(error) =
+                                server::record_latency(capture, ping.0, ping.1, ping.2)
+                            {
+                                self.message = format!("Server latency log: {error}");
+                            }
+                        }
+                    }
                     self.server_ping = Some(ping);
                     self.ping_request = None;
                 }
@@ -352,13 +371,20 @@ impl Dashboard {
             }
         }
         self.candidate = monitor::candidate(&self.endpoints, time).cloned();
+        if let Some(endpoint) = self.candidate.as_ref().filter(|_| self.capture.is_some()) {
+            self.session_candidates.insert(endpoint.key());
+        }
         if self.view == View::Live {
-            if let Some(address) = self.candidate.as_ref().map(|endpoint| endpoint.address) {
-                let fresh = self.server_ping.is_some_and(|(ip, _, measured)| {
-                    ip == address && (time - measured).num_seconds() < 15
+            if let Some(target) = self
+                .candidate
+                .as_ref()
+                .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport))
+            {
+                let fresh = self.server_ping.is_some_and(|(previous, _, measured)| {
+                    previous == target && (time - measured).num_seconds() < 15
                 });
                 if !fresh {
-                    self.request_ping(address);
+                    self.request_ping(target);
                 }
             }
         }
@@ -389,11 +415,16 @@ impl Dashboard {
 
     fn start(&mut self) {
         if let (Some(root), Some(settings)) = (&self.workspace, &self.settings) {
-            match Capture::start(root, settings.clone()) {
+            match Capture::start(
+                root,
+                settings.clone().for_game(self.game_profile, self.game_port),
+            ) {
                 Ok(capture) => {
                     self.capture = Some(capture);
                     self.events.clear();
                     self.notes.clear();
+                    self.session_candidates.clear();
+                    self.server_ping = None;
                     self.clear = false;
                     self.burst_active = false;
                     self.message.clear();
@@ -409,12 +440,29 @@ impl Dashboard {
         };
         let events = std::mem::take(&mut self.events);
         let clear = self.clear;
-        let candidate = self.candidate.as_ref().map(Endpoint::key);
+        let candidate = if self.session_candidates.len() == 1 {
+            self.session_candidates.first().cloned()
+        } else {
+            None
+        };
+        let game = if self.game_profile == GameProfile::Workspace {
+            "Online game"
+        } else {
+            self.game_profile.name()
+        };
         let (tx, rx) = mpsc::channel();
         self.saving = Some(rx);
         std::thread::spawn(move || {
-            let result = archive::save(&root, capture, monitor::now(), events, clear, candidate)
-                .map(|entry| (entry, archive::update_legacy_dashboard(&root)));
+            let result = archive::save(
+                &root,
+                capture,
+                monitor::now(),
+                events,
+                clear,
+                candidate,
+                game,
+            )
+            .map(|entry| (entry, archive::update_legacy_dashboard(&root)));
             let _ = tx.send(result);
         });
     }
@@ -503,9 +551,21 @@ impl Dashboard {
                             ui.selectable_value(&mut key, choice.clone(), choice);
                         }
                     });
-                let Some(ip) = server::endpoint_address(&key) else {
+                let transport = self
+                    .endpoints
+                    .iter()
+                    .rev()
+                    .find(|endpoint| endpoint.key() == key)
+                    .map(|endpoint| endpoint.transport.as_str())
+                    .or_else(|| {
+                        server::associated(&self.entries, &key)
+                            .find_map(|entry| entry.server_transport.as_deref())
+                    })
+                    .unwrap_or("udp");
+                let Some(target) = LatencyTarget::from_key(&key, transport) else {
                     return;
                 };
+                let ip = target.address;
                 if let Some((start, last)) = self.observed_since.get(&key) {
                     if (monitor::now() - *last).num_seconds() <= 25 {
                         ui.label(format!(
@@ -543,18 +603,20 @@ impl Dashboard {
                     .color(MUTED)
                     .small(),
                 );
-                if let Some((_, reply, time)) =
-                    self.server_ping.filter(|(address, _, _)| *address == ip)
+                if let Some((_, reply, time)) = self
+                    .server_ping
+                    .filter(|(previous, _, _)| *previous == target)
                 {
                     let result = reply
                         .map(|ms| format!("{ms:.1} ms"))
-                        .unwrap_or_else(|| "No ICMP reply".into());
+                        .unwrap_or_else(|| "No reply".into());
                     ui.label(format!(
-                        "Direct ICMP: {result} · {}",
+                        "{}: {result} · {}",
+                        target.label(),
                         time.format("%H:%M:%S")
                     ));
                 } else {
-                    ui.label("Direct ICMP: no measurement");
+                    ui.label(format!("{}: no measurement", target.label()));
                 }
                 if ui
                     .add_enabled(
@@ -563,10 +625,10 @@ impl Dashboard {
                     )
                     .clicked()
                 {
-                    self.request_ping(ip);
+                    self.request_ping(target);
                 }
                 ui.label(
-                    RichText::new("Direct ICMP measures echo RTT when the endpoint responds.")
+                    RichText::new("TCP measures connection time. ICMP measures echo RTT.")
                         .color(MUTED)
                         .small(),
                 );
@@ -604,14 +666,14 @@ impl Dashboard {
         self.selected_server = open.then_some(key);
     }
 
-    fn request_ping(&mut self, ip: Ipv4Addr) {
+    fn request_ping(&mut self, target: LatencyTarget) {
         if self.ping_request.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.ping_request = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send((ip, monitor::ping(ip), monitor::now()));
+            let _ = tx.send((target, target.measure(), monitor::now()));
         });
     }
 
@@ -662,9 +724,12 @@ impl Dashboard {
                     ui.label(RichText::new(&self.server_message).color(MUTED).small());
                 }
             }
+            let Some(target) = LatencyTarget::from_key(&key, &endpoint.transport) else {
+                return;
+            };
             let ping = match self
                 .server_ping
-                .filter(|(ip, _, _)| *ip == endpoint.address)
+                .filter(|(previous, _, _)| *previous == target)
             {
                 Some((_, Some(ms), _)) => format!("{ms:.1} ms"),
                 Some((_, None, _)) => "No reply".into(),
@@ -676,8 +741,10 @@ impl Dashboard {
                 .map(|(first, last)| format_duration((*last - *first).num_seconds()))
                 .unwrap_or_else(|| "—".into());
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Direct ICMP: {ping}"))
-                    .on_hover_text("Echo RTT to the endpoint. Warzone reports its own latency.");
+                ui.label(format!("{}: {ping}", target.label()))
+                    .on_hover_text(
+                        "A direct network measurement. The game may report a different latency.",
+                    );
                 ui.separator();
                 ui.label(format!("Observed: {observed}"))
                     .on_hover_text("Time between the first and latest recent router observations.");
@@ -691,6 +758,30 @@ impl Dashboard {
 
     fn live(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("Live session").size(34.0).strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Game profile");
+            let can_edit =
+                self.capture.is_none() && self.saving.is_none() && self.external.is_none();
+            ui.add_enabled_ui(can_edit, |ui| {
+                let previous = self.game_profile;
+                egui::ComboBox::from_id_salt("game_profile")
+                    .selected_text(previous.name())
+                    .show_ui(ui, |ui| {
+                        for profile in GameProfile::OPTIONS {
+                            ui.selectable_value(&mut self.game_profile, profile, profile.name());
+                        }
+                    });
+                if self.game_profile != previous {
+                    if let Some(port) = self.game_profile.remote_port() {
+                        self.game_port = port;
+                    }
+                }
+                if self.game_profile.accepts_custom_port() {
+                    ui.label("Server port");
+                    ui.add(egui::DragValue::new(&mut self.game_port).range(1..=65535));
+                }
+            });
+        });
         ui.add_space(10.0);
         self.session_header(ui);
         ui.add_space(12.0);

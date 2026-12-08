@@ -2,6 +2,40 @@ use crate::{archive::Entry, monitor};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, net::Ipv4Addr, path::Path};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LatencyTarget {
+    pub address: Ipv4Addr,
+    pub port: u16,
+    pub tcp: bool,
+}
+
+impl LatencyTarget {
+    pub fn from_key(key: &str, transport: &str) -> Option<Self> {
+        let (address, port) = key.rsplit_once(':')?;
+        Some(Self {
+            address: address.parse().ok()?,
+            port: port.parse::<u16>().ok().filter(|port| *port != 0)?,
+            tcp: transport == "tcp",
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        if self.tcp {
+            "TCP connect time"
+        } else {
+            "Direct ICMP"
+        }
+    }
+
+    pub fn measure(self) -> Option<f64> {
+        if self.tcp {
+            monitor::tcp_time(self.address, self.port)
+        } else {
+            monitor::ping(self.address)
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Location {
     pub city: String,
@@ -24,9 +58,35 @@ impl Location {
 }
 
 pub fn endpoint_address(key: &str) -> Option<Ipv4Addr> {
-    let (address, port) = key.rsplit_once(':')?;
-    port.parse::<u16>().ok().filter(|port| *port != 0)?;
-    address.parse().ok()
+    LatencyTarget::from_key(key, "udp").map(|target| target.address)
+}
+
+pub fn record_latency(
+    capture: &monitor::Capture,
+    target: LatencyTarget,
+    ms: Option<f64>,
+    time: monitor::Timestamp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = capture
+        .output
+        .join(format!("PacketBoss Server Latency - {}.csv", capture.stamp));
+    let new_file = !path.exists();
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let mut writer = csv::Writer::from_writer(file);
+    if new_file {
+        writer.write_record(["Timestamp", "Endpoint", "Method", "Milliseconds"])?;
+    }
+    writer.write_record([
+        monitor::csv_time(time),
+        format!("{}:{}", target.address, target.port),
+        target.label().into(),
+        ms.map(|value| format!("{value:.2}")).unwrap_or_default(),
+    ])?;
+    writer.flush()?;
+    Ok(())
 }
 
 pub fn associated<'a>(entries: &'a [Entry], key: &str) -> impl Iterator<Item = &'a Entry> {

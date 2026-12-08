@@ -14,6 +14,8 @@ pub struct Entry {
     pub outcome: Option<String>,
     #[serde(rename = "gameplayEndpoint")]
     pub endpoint: Option<String>,
+    #[serde(rename = "serverTransport")]
+    pub server_transport: Option<String>,
     #[serde(rename = "observedEndpoints")]
     pub observed_endpoints: Vec<String>,
     pub capture: Option<String>,
@@ -226,9 +228,11 @@ pub fn save(
     events: Vec<Event>,
     clear: bool,
     candidate: Option<String>,
+    game: &str,
 ) -> Result<Entry, String> {
     let started = capture.started;
     let stamp = capture.stamp.clone();
+    let transport = capture.transport.clone();
     capture.stop();
     let probes = capture_probes(root, &stamp, false);
     let endpoints = capture_endpoints(root, &stamp, false);
@@ -280,19 +284,39 @@ pub fn save(
         ));
     }
     details.extend(summarize(&probes));
+    let replies_path = root
+        .join("outputs")
+        .join(format!("PacketBoss Server Latency - {stamp}.csv"));
+    if let Ok(mut reader) = csv::Reader::from_path(replies_path) {
+        let mut samples: BTreeMap<(String, String), Vec<f64>> = BTreeMap::new();
+        for row in reader.records().flatten() {
+            if let (Some(key), Some(method)) = (row.get(1), row.get(2)) {
+                let sample = samples.entry((key.into(), method.into())).or_default();
+                if let Some(ms) = row.get(3).and_then(|value| value.parse().ok()) {
+                    sample.push(ms);
+                }
+            }
+        }
+        for ((key, method), mut values) in samples {
+            values.sort_by(f64::total_cmp);
+            let summary = values
+                .get(values.len() / 2)
+                .map(|ms| format!("median {ms:.1} ms from {} replies", values.len()))
+                .unwrap_or_else(|| "no replies".into());
+            details.push(format!("{key} {method}: {summary}."));
+        }
+    }
     details.extend(
         counts
             .iter()
             .map(|(key, count)| format!("{key}: {count} bidirectional router observations.")),
     );
     let entry = Entry {
-        title: format!(
-            "Online game capture - {}",
-            started.format("%Y-%m-%d %H:%M %:z")
-        ),
+        title: format!("{game} capture - {}", started.format("%Y-%m-%d %H:%M %:z")),
         details,
         outcome: Some(outcome.into()),
         endpoint,
+        server_transport: Some(transport),
         observed_endpoints: counts.into_keys().collect(),
         capture: Some(format!("Warzone Endpoints - {stamp}.csv")),
         stamp: Some(stamp.clone()),

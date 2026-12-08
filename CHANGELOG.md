@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.5] - 2026-12-07
+
+### Added
+
+- Game profiles for Minecraft Java, Minecraft Bedrock, Warzone, and custom TCP or UDP ports.
+- The live server card measures the actual destination port for TCP games and uses direct ICMP for UDP games. Completed captures retain per-endpoint latency samples and a summary.
+
+### Fixed
+
+- A capture with one consistently identified game endpoint retains that association after the player disconnects.
+
 ## [3.0.0-alpha.4] - 2026-12-07
 
 ### Fixed

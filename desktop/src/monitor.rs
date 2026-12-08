@@ -31,6 +31,54 @@ pub fn parse_time(value: &str) -> Option<Timestamp> {
         .ok()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GameProfile {
+    #[default]
+    Workspace,
+    Warzone,
+    MinecraftJava,
+    MinecraftBedrock,
+    CustomTcp,
+    CustomUdp,
+}
+
+impl GameProfile {
+    pub const OPTIONS: [Self; 6] = [
+        Self::Workspace,
+        Self::Warzone,
+        Self::MinecraftJava,
+        Self::MinecraftBedrock,
+        Self::CustomTcp,
+        Self::CustomUdp,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Workspace => "Workspace default",
+            Self::Warzone => "Warzone",
+            Self::MinecraftJava => "Minecraft Java",
+            Self::MinecraftBedrock => "Minecraft Bedrock",
+            Self::CustomTcp => "Custom TCP",
+            Self::CustomUdp => "Custom UDP",
+        }
+    }
+
+    pub fn remote_port(self) -> Option<u16> {
+        match self {
+            Self::MinecraftJava => Some(25565),
+            Self::MinecraftBedrock => Some(19132),
+            _ => None,
+        }
+    }
+
+    pub fn accepts_custom_port(self) -> bool {
+        matches!(
+            self,
+            Self::MinecraftJava | Self::MinecraftBedrock | Self::CustomTcp | Self::CustomUdp
+        )
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -60,6 +108,29 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn for_game(mut self, profile: GameProfile, port: u16) -> Self {
+        match profile {
+            GameProfile::Workspace => {}
+            GameProfile::Warzone => {
+                self.transport = "udp".into();
+                self.local_port = Some(3074);
+                self.remote_port = None;
+            }
+            _ => {
+                self.transport =
+                    if matches!(profile, GameProfile::MinecraftJava | GameProfile::CustomTcp) {
+                        "tcp"
+                    } else {
+                        "udp"
+                    }
+                    .into();
+                self.local_port = None;
+                self.remote_port = Some(port);
+            }
+        }
+        self
+    }
+
     pub fn read(workspace: &Path) -> Result<Self, String> {
         let work = workspace.join("work");
         match fs::read(work.join("packetboss-settings.json")) {
@@ -160,6 +231,7 @@ pub struct Capture {
     pub stamp: String,
     pub snapshot: Arc<Mutex<Snapshot>>,
     pub output: PathBuf,
+    pub transport: String,
     stop: Arc<AtomicBool>,
     workers: Vec<thread::JoinHandle<()>>,
 }
@@ -177,6 +249,7 @@ impl Capture {
         let stop = Arc::new(AtomicBool::new(false));
         let probe_snapshot = Arc::clone(&snapshot);
         let probe_stop = Arc::clone(&stop);
+        let transport = settings.transport.clone();
         let probe_settings = settings.clone();
         let reader_snapshot = Arc::clone(&snapshot);
         let reader_stop = Arc::clone(&stop);
@@ -202,6 +275,7 @@ impl Capture {
             stamp,
             snapshot,
             output,
+            transport,
             stop,
             workers,
         })
@@ -347,15 +421,7 @@ fn measure(target: &Target, time: Timestamp) -> Probe {
     let Target(name, address, method) = *target;
     let ms = match method {
         Method::Icmp => ping(address),
-        Method::Tcp => {
-            let started = Instant::now();
-            TcpStream::connect_timeout(
-                &SocketAddr::from((address, 443)),
-                Duration::from_millis(500),
-            )
-            .ok()
-            .map(|_| started.elapsed().as_secs_f64() * 1000.0)
-        }
+        Method::Tcp => tcp_time(address, 443),
     };
     Probe {
         time,
@@ -364,6 +430,16 @@ fn measure(target: &Target, time: Timestamp) -> Probe {
         address,
         ms,
     }
+}
+
+pub fn tcp_time(address: Ipv4Addr, port: u16) -> Option<f64> {
+    let started = Instant::now();
+    TcpStream::connect_timeout(
+        &SocketAddr::from((address, port)),
+        Duration::from_millis(500),
+    )
+    .ok()
+    .map(|_| started.elapsed().as_secs_f64() * 1000.0)
 }
 
 pub fn quiet(program: &str) -> Command {
@@ -561,7 +637,10 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
     text.lines()
         .filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
-            if !fields.contains(&settings.transport.as_str()) || !fields.contains(&"[ASSURED]") {
+            if !fields.contains(&settings.transport.as_str())
+                || !fields.contains(&"[ASSURED]")
+                || (settings.transport == "tcp" && !fields.contains(&"ESTABLISHED"))
+            {
                 return None;
             }
             let field = |name| fields.iter().find_map(|part| part.strip_prefix(name));
@@ -675,6 +754,23 @@ pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn java_filters_remote_tcp_port_and_measures_it() {
+        let settings = Settings::default().for_game(GameProfile::MinecraftJava, 25565);
+        let rows = "tcp 6 120 ESTABLISHED src=192.168.50.23 dst=203.0.113.42 sport=49200 dport=25565 [ASSURED]\n\
+                    tcp 6 120 TIME_WAIT src=192.168.50.23 dst=203.0.113.45 sport=49201 dport=25565 [ASSURED]\n\
+                    udp 17 80 src=192.168.50.23 dst=203.0.113.43 sport=3074 dport=25565 [ASSURED]\n\
+                    tcp 6 120 ESTABLISHED src=192.168.50.23 dst=203.0.113.44 sport=49200 dport=25566 [ASSURED]";
+        let observations = parse_router(rows, &settings, now());
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].key(), "203.0.113.42:25565");
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        assert!(tcp_time(Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port()).is_some());
+        let bedrock = Settings::default().for_game(GameProfile::MinecraftBedrock, 19132);
+        assert_eq!(bedrock.transport, "udp");
+        assert_eq!(bedrock.remote_port, Some(19132));
+        assert_eq!(bedrock.local_port, None);
+    }
     #[test]
     fn router_filters_client_and_port() {
         let data =
