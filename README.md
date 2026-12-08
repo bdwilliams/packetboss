@@ -58,6 +58,8 @@ For a local release candidate, run Package-Release.ps1 in Windows PowerShell. It
 
 The next PacketBoss desktop app lives in desktop/. It uses Rust with egui and OpenGL for the same native interface across Windows, macOS, and Linux. It samples on background workers, retains a bounded live window, and writes full captures to the existing workspace format.
 
+Starting with 3.0.0-alpha.4, PacketBoss allows one running preview per OS user. A second launch exits without opening a window, even when pointed at another capture workspace. Close older previews before switching to this version.
+
 From desktop/, run cargo test --locked and cargo run --release --locked. The Rust desktop build workflow produces preview artifacts for Windows x64, macOS Apple silicon and Intel, and Linux x64. These preview builds are separate from the published Windows release channel.
 
 On Linux and macOS, PacketBoss uses the system ping utility for ICMP. Automatic endpoint tracking requires SSH access to a router exposing Linux connection tracking. In work/packetboss-settings.json, set router and client to your IPv4 addresses. For a Minecraft Java server using the default port, set transport to "tcp", local_port to null, and remote_port to 25565. Use the actual server port for a non-default setup. Core probes do not need router SSH.

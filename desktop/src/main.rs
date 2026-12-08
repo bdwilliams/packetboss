@@ -12,8 +12,10 @@ use eframe::egui::{
 use monitor::{Capture, Endpoint, Event, Method, Probe, Timestamp};
 use std::{
     collections::{BTreeMap, VecDeque},
+    fs::{self, File, OpenOptions, TryLockError},
+    io,
     net::Ipv4Addr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -29,6 +31,16 @@ const AMBER: Color32 = Color32::from_rgb(255, 183, 76);
 const APP_ICON: &[u8] = include_bytes!("../assets/packetboss.png");
 
 fn main() -> eframe::Result {
+    let lock_dir = dirs::data_local_dir()
+        .ok_or_else(|| {
+            eframe::Error::AppCreation(Box::new(io::Error::other("No local app data directory")))
+        })?
+        .join("PacketBoss");
+    let Some(_instance_lock) =
+        claim_instance(&lock_dir).map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
+    else {
+        return Ok(());
+    };
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1240.0, 820.0])
         .with_min_inner_size([840.0, 620.0]);
@@ -45,6 +57,39 @@ fn main() -> eframe::Result {
         options,
         Box::new(|context| Ok(Box::new(Dashboard::new(&context.egui_ctx)))),
     )
+}
+
+fn claim_instance(directory: &Path) -> io::Result<Option<File>> {
+    fs::create_dir_all(directory)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("instance.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn instance_lock_prevents_a_second_claim_and_releases_on_close() -> io::Result<()> {
+    let directory = std::env::temp_dir().join(format!(
+        "packetboss-lock-test-{}-{}",
+        std::process::id(),
+        monitor::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let first = claim_instance(&directory)?.expect("first launch should succeed");
+    assert!(claim_instance(&directory)?.is_none());
+    drop(first);
+    let next =
+        claim_instance(&directory)?.expect("launch should succeed after the first app closes");
+    drop(next);
+    fs::remove_file(directory.join("instance.lock"))?;
+    fs::remove_dir(directory)
 }
 
 #[derive(PartialEq, Eq)]

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.4] - 2026-12-07
+
+### Fixed
+
+- PacketBoss allows just one running preview per user, including launches from different shortcuts or capture workspaces.
+
 ## [3.0.0-alpha.3] - 2026-12-07
 
 ### Added
