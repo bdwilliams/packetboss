@@ -58,6 +58,7 @@ fn main() -> eframe::Result {
         return Ok(());
     };
     let mut viewport = egui::ViewportBuilder::default()
+        .with_title(concat!("PacketBoss v", env!("CARGO_PKG_VERSION")))
         .with_inner_size([1240.0, 820.0])
         .with_minimize_button(true)
         .with_min_inner_size([620.0, 540.0]);
