@@ -91,7 +91,11 @@ pub fn stamps(root: &Path) -> Vec<String> {
 
 pub fn current_external(root: &Path) -> Option<String> {
     let output = root.join("outputs");
+    let work = root.join("work");
     stamps(root).into_iter().find(|stamp| {
+        if work.join(format!("monitor-entry-{stamp}.json")).is_file() {
+            return false;
+        }
         let changed = fs::metadata(output.join(format!("Expanded ICMP - {stamp}.csv")))
             .and_then(|file| file.modified());
         changed

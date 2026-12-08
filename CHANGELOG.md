@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.3] - 2026-12-07
+
+### Added
+
+- A Current server card on the Live dashboard with an estimated location pin, direct ICMP, and time observed. The card follows the likely gameplay endpoint as it changes.
+- A separate Archive Map for browsing historical pins and session density.
+
+### Fixed
+
+- Finished captures no longer briefly show as read-only recordings.
+- Session events wrap on the live dashboard, and chart timestamps stay within their panels.
+
 ## [3.0.0-alpha.2] - 2026-12-06
 
 ### Added

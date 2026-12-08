@@ -109,9 +109,35 @@ pub fn aggregate(
 }
 
 pub fn draw(ui: &mut egui::Ui, points: &[Point], heat: bool) -> Option<usize> {
+    draw_map(ui, points, heat, false)
+}
+
+pub fn draw_live(ui: &mut egui::Ui, location: Option<&server::Location>) {
+    let points: Vec<_> = location
+        .into_iter()
+        .map(|location| Point {
+            label: location.label(),
+            latitude: location.lat as f32,
+            longitude: location.lon as f32,
+            sessions: 0,
+            spikes: 0,
+            endpoints: BTreeSet::new(),
+        })
+        .collect();
+    draw_map(ui, &points, false, true);
+}
+
+fn draw_map(ui: &mut egui::Ui, points: &[Point], heat: bool, live: bool) -> Option<usize> {
     let width = ui.available_width().clamp(200.0, 1220.0);
     let (rect, response) = ui.allocate_exact_size(
-        vec2(width, (width * 0.47).clamp(220.0, 495.0)),
+        vec2(
+            width,
+            if live {
+                (width * 0.43).clamp(110.0, 150.0)
+            } else {
+                (width * 0.47).clamp(220.0, 495.0)
+            },
+        ),
         Sense::click(),
     );
     let painter = ui.painter_at(rect);
@@ -196,10 +222,15 @@ pub fn draw(ui: &mut egui::Ui, points: &[Point], heat: bool) -> Option<usize> {
     let clicked = if response.clicked() { hovered } else { None };
     if let Some(index) = hovered {
         let point = &points[index];
-        response.on_hover_text(format!(
-            "{} · {} sessions · {} with reported loss",
-            point.label, point.sessions, point.spikes
-        ));
+        let description = if live {
+            point.label.clone()
+        } else {
+            format!(
+                "{} · {} sessions · {} with reported loss",
+                point.label, point.sessions, point.spikes
+            )
+        };
+        response.on_hover_text(description);
     }
     clicked
 }

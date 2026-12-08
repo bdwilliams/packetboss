@@ -307,6 +307,16 @@ impl Dashboard {
             }
         }
         self.candidate = monitor::candidate(&self.endpoints, time).cloned();
+        if self.view == View::Live {
+            if let Some(address) = self.candidate.as_ref().map(|endpoint| endpoint.address) {
+                let fresh = self.server_ping.is_some_and(|(ip, _, measured)| {
+                    ip == address && (time - measured).num_seconds() < 15
+                });
+                if !fresh {
+                    self.request_ping(address);
+                }
+            }
+        }
         let burst = monitor::detect_burst(&self.probes, time);
         if let Some(summary) = burst.filter(|_| !self.burst_active) {
             self.add_event(summary.to_owned());
@@ -478,12 +488,7 @@ impl Dashboard {
                         )
                         .clicked()
                     {
-                        let (tx, rx) = mpsc::channel();
-                        self.location_request = Some(rx);
-                        self.server_message = "Looking up endpoint location…".into();
-                        std::thread::spawn(move || {
-                            let _ = tx.send((ip, server::lookup(ip)));
-                        });
+                        self.request_location(ip);
                     }
                 }
                 ui.label(
@@ -513,11 +518,7 @@ impl Dashboard {
                     )
                     .clicked()
                 {
-                    let (tx, rx) = mpsc::channel();
-                    self.ping_request = Some(rx);
-                    std::thread::spawn(move || {
-                        let _ = tx.send((ip, monitor::ping(ip), monitor::now()));
-                    });
+                    self.request_ping(ip);
                 }
                 ui.label(
                     RichText::new("Direct ICMP measures echo RTT when the endpoint responds.")
@@ -558,6 +559,91 @@ impl Dashboard {
         self.selected_server = open.then_some(key);
     }
 
+    fn request_ping(&mut self, ip: Ipv4Addr) {
+        if self.ping_request.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.ping_request = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send((ip, monitor::ping(ip), monitor::now()));
+        });
+    }
+
+    fn request_location(&mut self, ip: Ipv4Addr) {
+        let (tx, rx) = mpsc::channel();
+        self.location_request = Some(rx);
+        self.server_message = "Looking up endpoint location…".into();
+        std::thread::spawn(move || {
+            let _ = tx.send((ip, server::lookup(ip)));
+        });
+    }
+
+    fn live_server(&mut self, ui: &mut egui::Ui) {
+        panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("Current server").size(21.0).strong());
+            let Some(endpoint) = self.candidate.clone() else {
+                map::draw_live(ui, None);
+                let note = if self.capture.is_some() || self.external.is_some() {
+                    "Waiting for a likely gameplay endpoint."
+                } else {
+                    "Start monitoring to show the current server."
+                };
+                ui.label(RichText::new(note).color(MUTED));
+                return;
+            };
+            let key = endpoint.key();
+            let location = self.locations.get(&endpoint.address);
+            map::draw_live(ui, location);
+            if let Some(location) = location {
+                ui.label(RichText::new(location.label()).size(16.0).strong());
+                if !location.network.is_empty() {
+                    ui.label(RichText::new(&location.network).color(MUTED));
+                }
+            } else {
+                ui.label("Location unavailable for this endpoint");
+                if ui
+                    .add_enabled(
+                        self.location_request.is_none(),
+                        egui::Button::new("Look up with IPinfo"),
+                    )
+                    .on_hover_text("Sends the current endpoint IP to IPinfo.")
+                    .clicked()
+                {
+                    self.request_location(endpoint.address);
+                }
+                if !self.server_message.is_empty() {
+                    ui.label(RichText::new(&self.server_message).color(MUTED).small());
+                }
+            }
+            let ping = match self
+                .server_ping
+                .filter(|(ip, _, _)| *ip == endpoint.address)
+            {
+                Some((_, Some(ms), _)) => format!("{ms:.1} ms"),
+                Some((_, None, _)) => "No reply".into(),
+                None => "Measuring…".into(),
+            };
+            let observed = self
+                .observed_since
+                .get(&key)
+                .map(|(first, last)| format_duration((*last - *first).num_seconds()))
+                .unwrap_or_else(|| "—".into());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Direct ICMP: {ping}"))
+                    .on_hover_text("Echo RTT to the endpoint. Warzone reports its own latency.");
+                ui.separator();
+                ui.label(format!("Observed: {observed}"))
+                    .on_hover_text("Time between the first and latest recent router observations.");
+            });
+            if ui.button("Previous sessions on this endpoint").clicked() {
+                self.selected_server = Some(key);
+                self.server_message.clear();
+            }
+        });
+    }
+
     fn live(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("Live session").size(34.0).strong());
         ui.add_space(10.0);
@@ -565,12 +651,16 @@ impl Dashboard {
         ui.add_space(12.0);
         let narrow = ui.available_width() < 925.0;
         if narrow {
+            self.live_server(ui);
+            ui.add_space(10.0);
             self.telemetry(ui);
             ui.add_space(10.0);
             self.timeline(ui, 190.0);
         } else {
             ui.horizontal_top(|ui| {
-                let left_width = ui.available_width() * 0.68 - 8.0;
+                let total_width = ui.available_width() - ui.spacing().item_spacing.x;
+                let left_width = total_width * 0.68;
+                let right_width = total_width - left_width;
                 ui.allocate_ui_with_layout(
                     vec2(left_width, 440.0),
                     egui::Layout::top_down(egui::Align::Min),
@@ -579,7 +669,16 @@ impl Dashboard {
                         self.telemetry(ui);
                     },
                 );
-                self.timeline(ui, 440.0);
+                ui.allocate_ui_with_layout(
+                    vec2(right_width, 440.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(right_width);
+                        self.live_server(ui);
+                        ui.add_space(10.0);
+                        self.timeline(ui, 156.0);
+                    },
+                );
             });
         }
     }
@@ -660,6 +759,7 @@ impl Dashboard {
 
     fn timeline(&self, ui: &mut egui::Ui, height: f32) {
         panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.set_min_height(height);
             ui.label(RichText::new("Session events").size(22.0).strong());
             ui.add_space(8.0);
@@ -884,7 +984,7 @@ impl eframe::App for Dashboard {
                     ui.separator();
                     ui.selectable_value(&mut self.view, View::Live, "Live");
                     ui.selectable_value(&mut self.view, View::History, "History");
-                    ui.selectable_value(&mut self.view, View::Map, "Map");
+                    ui.selectable_value(&mut self.view, View::Map, "Archive Map");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(capture) = &self.capture {
                             ui.label(format_duration(
@@ -894,9 +994,9 @@ impl eframe::App for Dashboard {
                         let state = if self.saving.is_some() {
                             "SAVING SESSION"
                         } else if self.capture.is_some() {
-                            "●  RECORDING"
+                            "RECORDING"
                         } else if self.external.is_some() {
-                            "●  RECORDING / READ ONLY"
+                            "RECORDING / READ ONLY"
                         } else {
                             "IDLE"
                         };
@@ -906,6 +1006,11 @@ impl eframe::App for Dashboard {
                                 .strong()
                                 .color(if state == "IDLE" { MUTED } else { MINT }),
                         );
+                        if self.capture.is_some() || self.external.is_some() {
+                            let (indicator, _) =
+                                ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                            ui.painter().circle_filled(indicator.center(), 4.0, MINT);
+                        }
                     });
                 });
             });
@@ -1137,7 +1242,11 @@ fn chart(
         painter.vline(x, plot.y_range(), Stroke::new(1.0_f32, BORDER));
         painter.text(
             pos2(x, plot.bottom() + 6.0),
-            Align2::CENTER_TOP,
+            match tick {
+                0 => Align2::LEFT_TOP,
+                4 => Align2::RIGHT_TOP,
+                _ => Align2::CENTER_TOP,
+            },
             (first + chrono::Duration::seconds(offset))
                 .format("%H:%M:%S")
                 .to_string(),
