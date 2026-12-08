@@ -18,6 +18,7 @@ pub enum Period {
     Month,
 }
 
+#[derive(Clone)]
 pub struct Point {
     pub label: String,
     pub latitude: f32,
@@ -222,16 +223,25 @@ fn fit(points: &[Point], aspect: f32) -> Bounds {
 }
 
 pub fn draw(ui: &mut egui::Ui, points: &[Point], heat: bool, camera: &Camera) -> Option<usize> {
-    draw_map(ui, points, heat, false, camera)
+    draw_map(ui, points, heat, false, false, camera).1
 }
 
-pub fn draw_live(ui: &mut egui::Ui, location: Option<&server::Location>) {
-    let points: Vec<_> = location.into_iter().map(point).collect();
+pub fn draw_live(
+    ui: &mut egui::Ui,
+    archived: &[Point],
+    current: Option<(&server::Location, String)>,
+    show_all: bool,
+) -> egui::Rect {
+    let mut points = archived.to_vec();
+    if let Some((location, endpoint)) = current {
+        include_current(&mut points, location, endpoint);
+    }
+    let focus_current = !show_all && points.iter().any(|point| point.current);
     let camera = Camera {
-        zoom: if points.is_empty() { 1.0 } else { 1.8 },
+        zoom: if focus_current { 1.35 } else { 1.0 },
         focus: None,
     };
-    draw_map(ui, &points, false, true, &camera);
+    draw_map(ui, &points, false, true, focus_current, &camera).0
 }
 
 fn read_lines(data: &str) -> Vec<Vec<(f32, f32)>> {
@@ -252,14 +262,19 @@ fn draw_map(
     points: &[Point],
     heat: bool,
     live: bool,
+    focus_current: bool,
     camera: &Camera,
-) -> Option<usize> {
-    let width = ui.available_width().clamp(200.0, 1220.0);
+) -> (egui::Rect, Option<usize>) {
+    let width = if live {
+        ui.available_width().max(1.0)
+    } else {
+        ui.available_width().clamp(200.0, 1220.0)
+    };
     let (rect, response) = ui.allocate_exact_size(
         vec2(
             width,
             if live {
-                (width * 0.30).clamp(205.0, 340.0)
+                (width * 0.36).clamp(300.0, 440.0)
             } else {
                 (width * 0.47).clamp(220.0, 495.0)
             },
@@ -267,8 +282,24 @@ fn draw_map(
         Sense::click(),
     );
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 7, Color32::from_rgb(9, 22, 36));
-    let mut bounds = fit(points, rect.width() / rect.height());
+    painter.rect_filled(
+        rect,
+        9,
+        if live {
+            Color32::from_rgb(12, 27, 36)
+        } else {
+            Color32::from_rgb(9, 22, 36)
+        },
+    );
+    let centered = if focus_current {
+        points
+            .iter()
+            .find(|point| point.current)
+            .map(std::slice::from_ref)
+    } else {
+        None
+    };
+    let mut bounds = fit(centered.unwrap_or(points), rect.width() / rect.height());
     if let Some((longitude, latitude)) = camera.focus {
         bounds.longitude = longitude;
         bounds.latitude = latitude;
@@ -293,7 +324,14 @@ fn draw_map(
     } else {
         30
     };
-    let grid = Stroke::new(1.0_f32, Color32::from_rgb(23, 42, 62));
+    let grid = Stroke::new(
+        1.0_f32,
+        if live {
+            Color32::from_rgb(39, 58, 69)
+        } else {
+            Color32::from_rgb(23, 42, 62)
+        },
+    );
     for lon in (-180..180).step_by(step) {
         let x = transform(lon as f32, 0.0).x;
         if rect.x_range().contains(x) {
@@ -356,7 +394,7 @@ fn draw_map(
         let color = if point.current {
             Color32::from_rgb(101, 243, 176)
         } else {
-            Color32::from_rgb(154, 166, 181)
+            Color32::from_rgb(139, 145, 159)
         };
         let radius = if point.current {
             8.0
@@ -409,7 +447,7 @@ fn draw_map(
         };
         response.on_hover_text(description);
     }
-    clicked
+    (rect, clicked)
 }
 
 #[cfg(test)]

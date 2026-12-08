@@ -36,7 +36,8 @@ const INK: Color32 = Color32::from_rgb(240, 246, 252);
 const MUTED: Color32 = Color32::from_rgb(173, 193, 216);
 const MINT: Color32 = Color32::from_rgb(101, 243, 176);
 const BLUE: Color32 = Color32::from_rgb(112, 172, 237);
-const LAVENDER: Color32 = Color32::from_rgb(192, 169, 255);
+const TEAL: Color32 = Color32::from_rgb(84, 222, 212);
+const ROUTER_BLUE: Color32 = Color32::from_rgb(154, 181, 201);
 const AMBER: Color32 = Color32::from_rgb(255, 183, 76);
 const RED: Color32 = Color32::from_rgb(255, 124, 130);
 const APP_ICON: &[u8] = include_bytes!("../assets/packetboss.png");
@@ -185,6 +186,8 @@ struct Dashboard {
     observed_since: BTreeMap<String, (Timestamp, Timestamp)>,
     map_period: map::Period,
     map_heat: bool,
+    live_map_all: bool,
+    live_map_points: Vec<map::Point>,
     map_camera: map::Camera,
     map_selected: Option<String>,
     map_lookup: Option<mpsc::Receiver<Vec<(Ipv4Addr, server::Location)>>>,
@@ -308,6 +311,8 @@ impl Dashboard {
             observed_since: BTreeMap::new(),
             map_period: map::Period::All,
             map_heat: false,
+            live_map_all: false,
+            live_map_points: Vec::new(),
             map_camera: map::Camera::default(),
             map_selected: None,
             map_lookup: None,
@@ -325,6 +330,12 @@ impl Dashboard {
             }
             self.stamps = archive::stamps(root);
         }
+        self.refresh_live_map_points();
+    }
+
+    fn refresh_live_map_points(&mut self) {
+        self.live_map_points =
+            map::aggregate(&self.entries, &self.locations, map::Period::All).points;
     }
 
     fn refresh(&mut self) {
@@ -371,6 +382,7 @@ impl Dashboard {
                     self.map_message =
                         format!("Resolved {} archived IP locations.", locations.len());
                     self.locations.extend(locations);
+                    self.refresh_live_map_points();
                     if let Some(error) = self
                         .workspace
                         .as_deref()
@@ -420,6 +432,7 @@ impl Dashboard {
             match result {
                 Ok((address, Ok(location))) => {
                     self.locations.insert(address, location);
+                    self.refresh_live_map_points();
                     self.server_message = self
                         .workspace
                         .as_deref()
@@ -1273,58 +1286,164 @@ impl Dashboard {
     }
 
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
-        let location = self
-            .candidate
+        let endpoint = self.candidate.clone();
+        let ip = endpoint.as_ref().map(|endpoint| endpoint.address);
+        let location = ip.and_then(|ip| self.locations.get(&ip));
+        let current = endpoint
             .as_ref()
-            .and_then(|endpoint| self.locations.get(&endpoint.address))
-            .map(|location| location.label());
-        let duration = self
-            .capture
-            .as_ref()
-            .map(|capture| format_duration((monitor::now() - capture.started).num_seconds()));
-        let detail = [
-            location,
-            duration.map(|value| format!("Session duration {value}")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        dashboard_ui::hero(ui, "LIVE SESSION", self.session_game(), &detail);
-        panel().inner_margin(12).show(ui, |ui| {
-            ui.label(RichText::new("Current server map").size(21.0).strong());
-            let address = self.candidate.as_ref().map(|endpoint| endpoint.address);
-            let location = address.and_then(|ip| self.locations.get(&ip));
-            map::draw_live(ui, location);
-            if let Some(location) = location {
-                ui.label(
-                    RichText::new(format!("Estimated location · {}", location.label())).color(MINT),
-                );
-            } else if let Some(ip) = address {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("Location unavailable · {ip}")).color(MUTED));
-                    if ui
-                        .add_enabled(
-                            self.location_request.is_none(),
-                            egui::Button::new("Find map location"),
+            .zip(location)
+            .map(|(endpoint, location)| (location, endpoint.key()));
+        let rect = map::draw_live(ui, &self.live_map_points, current, self.live_map_all);
+        let overlay = egui::Rect::from_min_size(
+            rect.min + vec2(14.0, 14.0),
+            vec2(
+                (rect.width() * 0.46).clamp(225.0, 400.0),
+                rect.height() - 28.0,
+            ),
+        );
+        {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("map_overlay")
+                    .max_rect(overlay),
+            );
+            let ui = &mut child;
+            ui.set_max_width(overlay.width());
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(23, 34, 43, 245))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(74, 100, 114)))
+                .inner_margin(13)
+                .corner_radius(10)
+                .show(ui, |ui| {
+                    ui.set_width((overlay.width() - 28.0).max(1.0));
+                    ui.label(
+                        RichText::new(format!("LIVE · {}", self.session_game()))
+                            .color(TEAL)
+                            .strong(),
+                    );
+                    if let Some(endpoint) = &endpoint {
+                        let hostname = self.hostnames.get(&endpoint.address);
+                        let name = hostname.map(String::as_str).unwrap_or_else(|| {
+                            if self.no_hostname.contains(&endpoint.address) {
+                                "No DNS hostname"
+                            } else {
+                                "Resolving hostname…"
+                            }
+                        });
+                        ui.add(
+                            egui::Label::new(RichText::new(name).size(19.0).strong()).truncate(),
                         )
-                        .on_hover_text("Sends this server IP to IPinfo.")
-                        .clicked()
-                    {
-                        self.request_location(ip);
+                        .on_hover_text(name);
+                        ui.label(RichText::new(endpoint.key()).color(INK).monospace());
+                        let location_name = self
+                            .locations
+                            .get(&endpoint.address)
+                            .map(server::Location::label);
+                        if let Some(name) = &location_name {
+                            ui.label(RichText::new(name).color(MINT).strong())
+                                .on_hover_text("Estimated from the server IP address.");
+                        } else {
+                            ui.label(RichText::new("Location unknown").color(MUTED));
+                            if ui
+                                .add_enabled(
+                                    self.location_request.is_none(),
+                                    egui::Button::new("Find and pin location"),
+                                )
+                                .on_hover_text("Sends this server IP to IPinfo.")
+                                .clicked()
+                            {
+                                self.request_location(endpoint.address);
+                            }
+                            if !self.server_message.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&self.server_message).small().color(MUTED),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&self.server_message);
+                            }
+                        }
+                        let target = LatencyTarget::from_key(&endpoint.key(), &endpoint.transport);
+                        let latency = match self.server_ping.filter(|(measured, _, time)| {
+                            Some(*measured) == target
+                                && (monitor::now() - *time).num_seconds() <= 60
+                        }) {
+                            Some((_, Some(ms), _)) => format_ms(Some(ms)),
+                            Some((_, None, _)) => "No reply".into(),
+                            None => "Waiting".into(),
+                        };
+                        ui.label(format!("Server latency · {latency}"));
+                    } else {
+                        ui.label(RichText::new("Locating gameplay endpoint…").strong());
+                    }
+                    if let Some(capture) = &self.capture {
+                        ui.label(
+                            RichText::new(format_duration(
+                                (monitor::now() - capture.started).num_seconds(),
+                            ))
+                            .color(TEAL)
+                            .monospace(),
+                        );
                     }
                 });
-                if !self.server_message.is_empty() {
-                    ui.label(&self.server_message);
+        }
+        let controls = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - 214.0, rect.top() + 14.0),
+            vec2(200.0, 36.0),
+        );
+        {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("map_controls")
+                    .max_rect(controls),
+            );
+            let ui = &mut child;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                for (label, show_all) in [("All locations", true), ("Nearby", false)] {
+                    let active = self.live_map_all == show_all;
+                    let button = egui::Button::new(RichText::new(label).color(if active {
+                        BACKGROUND
+                    } else {
+                        INK
+                    }))
+                    .fill(if active { TEAL } else { PANEL });
+                    if ui.add(button).clicked() {
+                        self.live_map_all = show_all;
+                    }
                 }
-            } else {
-                ui.label(RichText::new("Waiting for a likely gameplay endpoint.").color(MUTED));
-            }
-        });
+            });
+        }
+        let legend = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - 162.0, rect.bottom() - 52.0),
+            vec2(148.0, 38.0),
+        );
+        {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("map_legend")
+                    .max_rect(legend),
+            );
+            let ui = &mut child;
+            Frame::new()
+                .fill(PANEL)
+                .inner_margin(6)
+                .corner_radius(6)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (label, color) in [
+                            ("Current", MINT),
+                            ("Previous", Color32::from_rgb(139, 145, 159)),
+                        ] {
+                            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 12.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3.0, color);
+                            ui.label(RichText::new(label).small());
+                        }
+                    });
+                });
+        }
         ui.add_space(12.0);
         self.telemetry(ui);
-        ui.add_space(20.0);
-        self.timeline(ui, 250.0);
         ui.add_space(20.0);
         egui::CollapsingHeader::new("Current server and endpoint details").show(ui, |ui| {
             self.session_header(ui);
@@ -1457,56 +1576,79 @@ impl Dashboard {
             })
             .cloned()
             .collect();
-        panel().inner_margin(16).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("Connection quality · 60 s")
-                        .strong()
-                        .size(18.0),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.selectable_value(&mut self.show_transport, Method::Tcp, "TCP");
-                    ui.selectable_value(&mut self.show_transport, Method::Icmp, "ICMP");
+        let charts = |app: &mut Self, ui: &mut egui::Ui| {
+            panel().inner_margin(16).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Connection quality · 60 s")
+                            .strong()
+                            .size(18.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.selectable_value(&mut app.show_transport, Method::Tcp, "TCP");
+                        ui.selectable_value(&mut app.show_transport, Method::Icmp, "ICMP");
+                    });
                 });
-            });
-            chart(
-                ui,
-                &self.probes,
-                &observations,
-                self.show_transport,
-                false,
-                170.0,
-                Some((last, &server_points)),
-            );
-            egui::CollapsingHeader::new("Probe loss chart").show(ui, |ui| {
                 chart(
                     ui,
-                    &self.probes,
+                    &app.probes,
                     &observations,
-                    self.show_transport,
-                    true,
-                    86.0,
-                    Some((last, &[])),
+                    app.show_transport,
+                    false,
+                    170.0,
+                    Some((last, &server_points)),
                 );
+                egui::CollapsingHeader::new("Probe loss chart").show(ui, |ui| {
+                    chart(
+                        ui,
+                        &app.probes,
+                        &observations,
+                        app.show_transport,
+                        true,
+                        86.0,
+                        Some((last, &[])),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        TEAL,
+                        if app.show_transport == Method::Icmp {
+                            "Public ICMP RTT"
+                        } else {
+                            "Public TCP connect time"
+                        },
+                    );
+                    if app.show_transport == Method::Icmp {
+                        ui.colored_label(ROUTER_BLUE, "Router RTT");
+                    }
+                    if target.is_some() {
+                        ui.colored_label(MINT, "Game server probe");
+                    }
+                    ui.colored_label(MUTED, "Dashed lines mark events");
+                });
+            })
+        };
+        if ui.available_width() >= 800.0 {
+            ui.horizontal_top(|ui| {
+                let width = ui.available_width() - ui.spacing().item_spacing.x;
+                let chart_width = width * 0.66;
+                let layout = egui::Layout::top_down(egui::Align::Min);
+                ui.allocate_ui_with_layout(vec2(chart_width, 270.0), layout, |ui| {
+                    ui.set_width(chart_width);
+                    charts(self, ui);
+                });
+                let event_width = width - chart_width;
+                ui.allocate_ui_with_layout(vec2(event_width, 270.0), layout, |ui| {
+                    ui.set_width(event_width);
+                    self.timeline(ui, 245.0);
+                });
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    BLUE,
-                    if self.show_transport == Method::Icmp {
-                        "Public ICMP RTT"
-                    } else {
-                        "Public TCP connect time"
-                    },
-                );
-                if self.show_transport == Method::Icmp {
-                    ui.colored_label(LAVENDER, "Router RTT");
-                }
-                if target.is_some() {
-                    ui.colored_label(MINT, "Game server probe");
-                }
-                ui.colored_label(MUTED, "Dashed lines mark events");
-            });
-        });
+        } else {
+            charts(self, ui);
+            ui.add_space(12.0);
+            self.timeline(ui, 190.0);
+        }
     }
 
     fn timeline(&mut self, ui: &mut egui::Ui, height: f32) {
@@ -2268,7 +2410,7 @@ fn chart(
             );
         }
     } else {
-        for (selection, color) in [(1, BLUE), (2, LAVENDER)] {
+        for (selection, color) in [(1, TEAL), (2, ROUTER_BLUE)] {
             let mut previous: Option<(i64, egui::Pos2)> = None;
             for (x, public, router, _) in &points {
                 let value = if selection == 1 { *public } else { *router };

@@ -165,6 +165,7 @@ pub fn reading(
 ) {
     panel()
         .inner_margin(16)
+        .fill(Color32::from_rgb(24, 35, 43))
         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.35)))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());

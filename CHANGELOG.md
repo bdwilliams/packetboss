@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.17] - 2026-12-08
+
+### Changed
+
+- Active sessions use a charcoal, navy, and teal layout with a full-width map. The overlay shows the hostname, endpoint, location, server latency, and elapsed time.
+- The live map shows a green current pin and gray historical pins. Switch between nearby locations and all saved locations, or use the inline lookup to locate and pin an unknown server.
+
 ## [3.0.0-alpha.16] - 2026-12-08
 
 ### Added
