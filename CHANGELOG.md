@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.14] - 2026-12-08
+
+### Changed
+
+- Dashboard metric cards share one height, and the list of internet probe targets expands separately.
+- Probe loss shows the missed and total checks. Game-reported loss is labeled as a manual observation.
+- Server latency distinguishes missing endpoints, pending measurements, and failed replies. Server jitter shows the sample count needed for a reading.
+
 ## [3.0.0-alpha.13] - 2026-12-08
 
 ### Changed

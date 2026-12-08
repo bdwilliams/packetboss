@@ -160,18 +160,26 @@ pub fn reading(
     label: &str,
     value: &str,
     color: Color32,
-    details: impl FnOnce(&mut egui::Ui),
+    detail: &str,
+    tooltip: &str,
 ) {
     panel()
         .inner_margin(16)
         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.35)))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(label).color(MUTED));
+            ui.set_min_height(90.0);
+            ui.add(egui::Label::new(RichText::new(label).color(MUTED)).truncate());
             ui.add_space(5.0);
-            ui.label(RichText::new(value).size(34.0).strong().color(color));
-            details(ui);
-        });
+            let size = if value.len() > 8 { 23.0 } else { 34.0 };
+            ui.add_sized(
+                [ui.available_width(), 40.0],
+                egui::Label::new(RichText::new(value).size(size).strong().color(color)).truncate(),
+            );
+            ui.add(egui::Label::new(RichText::new(detail).small().color(MUTED)).truncate());
+        })
+        .response
+        .on_hover_text(tooltip);
 }
 
 pub(super) fn internet_probe_readings(
@@ -530,14 +538,11 @@ impl Dashboard {
                             .size(34.0)
                             .color(MINT),
                     );
-                    if label == "Internet latency" {
-                        internet_probe_readings(ui, &self.probes, cutoff);
-                    }
+                    let (rect, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), 26.0),
+                        egui::Sense::hover(),
+                    );
                     if values.len() > 1 {
-                        let (rect, _) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), 26.0),
-                            egui::Sense::hover(),
-                        );
                         let range = values
                             .iter()
                             .copied()
@@ -569,6 +574,9 @@ impl Dashboard {
                     }
                 });
             }
+        });
+        ui.collapsing("Internet probe targets", |ui| {
+            internet_probe_readings(ui, &self.probes, cutoff)
         });
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {

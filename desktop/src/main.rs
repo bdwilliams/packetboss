@@ -1317,14 +1317,11 @@ impl Dashboard {
                 .filter(|row| row.target == "Router")
                 .filter_map(|row| row.ms),
         );
+        let missed_count = recent.iter().filter(|row| row.ms.is_none()).count();
         let miss = if recent.is_empty() {
             "—".into()
         } else {
-            format!(
-                "{:.1}%",
-                100.0 * recent.iter().filter(|row| row.ms.is_none()).count() as f64
-                    / recent.len() as f64
-            )
+            format!("{:.1}%", 100.0 * missed_count as f64 / recent.len() as f64)
         };
         let target = self
             .candidate
@@ -1336,10 +1333,15 @@ impl Dashboard {
             .filter(|(measured, _, time)| Some(*measured) == target && *time >= last)
             .map(|(_, ms, time)| (*time, *ms))
             .collect();
-        let server_ms = self
+        let server_sample = self
             .server_ping
-            .filter(|(measured, _, time)| Some(*measured) == target && *time >= last)
-            .and_then(|(_, ms, _)| ms);
+            .filter(|(measured, _, time)| Some(*measured) == target && *time >= last);
+        let server_value = match (target, server_sample) {
+            (None, _) => "No endpoint".to_owned(),
+            (_, None) => "Waiting".to_owned(),
+            (_, Some((_, None, _))) => "No reply".to_owned(),
+            (_, Some((_, Some(ms), _))) => format_ms(Some(ms)),
+        };
         let jitter = if server_points.len() >= 2 {
             Some(
                 server_points
@@ -1355,36 +1357,46 @@ impl Dashboard {
             .strip_suffix('%')
             .and_then(|value| value.parse::<f64>().ok())
             .is_some_and(|value| value >= 2.0);
+        let method = target.map_or("Endpoint not identified", LatencyTarget::label);
+        let jitter_value = jitter
+            .map(|ms| format!("{ms:.1} ms"))
+            .unwrap_or_else(|| "Unavailable".into());
+        let jitter_detail = if server_points.len() < 2 {
+            format!("{} / 2 replies needed", server_points.len())
+        } else {
+            format!("{} replies · 60 s", server_points.len())
+        };
+        let loss_detail = format!("{missed_count}/{} missed · 60 s", recent.len());
         let cards = [
-            ("Server latency", format_ms(server_ms), MINT),
-            ("Probe loss", miss, if elevated { RED } else { MINT }),
-            ("Internet latency", format_ms(public_rtt), MINT),
-            ("Jitter", format_ms(jitter), MINT),
+            ("Server latency", server_value, method, MINT, "TCP connect time or ICMP echo RTT to the detected game endpoint. A server can ignore ICMP while still carrying game traffic."),
+            ("Probe loss", miss, loss_detail.as_str(), if elevated { RED } else { MINT }, "Share of PacketBoss ICMP and TCP checks that missed in the last 60 seconds. These probes use their own destinations and paths."),
+            ("Internet latency", format_ms(public_rtt), "Public ICMP median · 60 s", MINT, "Median of successful public ICMP round trips in the last 60 seconds."),
+            ("Server jitter", jitter_value, jitter_detail.as_str(), MINT, "Mean absolute change between successive successful direct latency samples to the same endpoint. Requires at least two replies in the last 60 seconds."),
         ];
         let count = if ui.available_width() < 620.0 { 2 } else { 4 };
         for row in cards.chunks(count) {
             ui.columns(count, |columns| {
-                for (column, (label, value, color)) in columns.iter_mut().zip(row) {
-                    dashboard_ui::reading(column, label, value, *color, |ui| {
-                        if *label == "Internet latency" {
-                            dashboard_ui::internet_probe_readings(ui, &self.probes, last);
-                        }
-                    });
+                for (column, (label, value, detail, color, tooltip)) in columns.iter_mut().zip(row)
+                {
+                    dashboard_ui::reading(column, label, value, *color, detail, tooltip);
                 }
             });
             ui.add_space(8.0);
         }
         ui.label(
             RichText::new(format!(
-                "Router latency {}  ·  Reported in-game loss {}",
+                "Router latency {}  ·  Game-reported loss (manual) {}",
                 format_ms(router_rtt),
                 self.notes
                     .iter()
                     .find_map(|event| event.summary.strip_prefix("Reported in-game loss "))
-                    .unwrap_or("—")
+                    .unwrap_or("Not marked")
             ))
             .color(MUTED),
         );
+        ui.collapsing("Internet probe targets", |ui| {
+            dashboard_ui::internet_probe_readings(ui, &self.probes, last)
+        });
         ui.add_space(8.0);
         let observations: Vec<_> = self
             .notes
