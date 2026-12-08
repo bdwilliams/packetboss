@@ -3,6 +3,8 @@
 #[cfg(any(windows, test))]
 mod alerts;
 mod archive;
+#[cfg(windows)]
+mod cod_overlay;
 mod dashboard_ui;
 #[cfg(windows)]
 mod firewall;
@@ -148,6 +150,18 @@ struct Dashboard {
     cod_running: Option<bool>,
     #[cfg(windows)]
     last_cod_check: Option<Instant>,
+    #[cfg(windows)]
+    cod_ocr_enabled: bool,
+    #[cfg(windows)]
+    cod_ocr_worker: Option<cod_overlay::Worker>,
+    #[cfg(windows)]
+    cod_ocr_sample: Option<cod_overlay::Sample>,
+    #[cfg(windows)]
+    cod_ocr_loss: Option<Timestamp>,
+    #[cfg(windows)]
+    cod_ocr_status: String,
+    #[cfg(windows)]
+    cod_ocr_failed: bool,
     auto_suppressed: Option<String>,
     events: Vec<Event>,
     notes: VecDeque<Event>,
@@ -248,6 +262,11 @@ impl Dashboard {
                 fs::read_to_string(root.join("work/packetboss-desktop-alerts.txt")).ok()
             })
             .is_some_and(|value| value.trim() == "true");
+        #[cfg(windows)]
+        let cod_ocr_enabled = workspace
+            .as_ref()
+            .and_then(|root| fs::read_to_string(root.join("work/packetboss-cod-ocr.txt")).ok())
+            .is_some_and(|value| value.trim() == "true");
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -286,6 +305,18 @@ impl Dashboard {
             cod_running: None,
             #[cfg(windows)]
             last_cod_check: None,
+            #[cfg(windows)]
+            cod_ocr_enabled,
+            #[cfg(windows)]
+            cod_ocr_worker: None,
+            #[cfg(windows)]
+            cod_ocr_sample: None,
+            #[cfg(windows)]
+            cod_ocr_loss: None,
+            #[cfg(windows)]
+            cod_ocr_status: String::new(),
+            #[cfg(windows)]
+            cod_ocr_failed: false,
             auto_suppressed: None,
             events: Vec::new(),
             notes: VecDeque::new(),
@@ -1303,7 +1334,170 @@ impl Dashboard {
         }
     }
 
+    #[cfg(windows)]
+    fn refresh_cod_overlay(&mut self) {
+        let now = monitor::now();
+        let in_match = self.capture.is_some()
+            && self.auto_session.is_some()
+            && self.session_game() == "Call of Duty"
+            && !self.cod_match_quiet(now);
+        if !self.cod_ocr_enabled || !in_match {
+            self.cod_ocr_worker = None;
+            self.cod_ocr_sample = None;
+            self.cod_ocr_loss = None;
+            self.cod_ocr_status.clear();
+            self.cod_ocr_failed = false;
+            return;
+        }
+        if self.cod_ocr_failed {
+            return;
+        }
+        if self.cod_ocr_worker.is_none() {
+            match cod_overlay::Worker::start() {
+                Ok(worker) => {
+                    self.cod_ocr_worker = Some(worker);
+                    self.cod_ocr_status = "Starting Windows OCR…".into();
+                }
+                Err(error) => {
+                    self.cod_ocr_status = format!("Could not start Windows OCR: {error}");
+                    self.cod_ocr_failed = true;
+                }
+            }
+            return;
+        }
+        let mut readings = Vec::new();
+        if let Some(worker) = &self.cod_ocr_worker {
+            loop {
+                match worker.readings.try_recv() {
+                    Ok(reading) => readings.push(reading),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.cod_ocr_failed = true;
+                        self.cod_ocr_status = "Windows OCR stopped.".into();
+                        break;
+                    }
+                }
+            }
+        }
+        for reading in readings {
+            match reading {
+                cod_overlay::Reading::Ready if !self.cod_ocr_failed => {
+                    self.cod_ocr_status =
+                        "Waiting for the visible Call of Duty telemetry overlay.".into();
+                }
+                cod_overlay::Reading::Ready => {}
+                cod_overlay::Reading::Error(error) => {
+                    self.cod_ocr_status = error;
+                    self.cod_ocr_failed = true;
+                }
+                cod_overlay::Reading::Sample(sample) => {
+                    if (0..=4).contains(&(now - sample.time).num_seconds()) {
+                        self.record_cod_overlay(sample);
+                    }
+                }
+            }
+        }
+        if self.cod_ocr_failed {
+            self.cod_ocr_worker = None;
+        }
+    }
+
+    #[cfg(windows)]
+    fn record_cod_overlay(&mut self, sample: cod_overlay::Sample) {
+        self.cod_ocr_sample = Some(sample);
+        if sample.latency.is_none() && sample.loss.is_none() {
+            return;
+        }
+        if let Some(capture) = &self.capture {
+            let endpoint = self
+                .candidate
+                .as_ref()
+                .map(Endpoint::key)
+                .unwrap_or_default();
+            if let Err(error) = cod_overlay::record(capture, &endpoint, sample) {
+                self.message = format!("Call of Duty telemetry log: {error}");
+            }
+        }
+        let Some(loss) = sample.loss else { return };
+        if loss == 0.0 {
+            self.cod_ocr_loss = None;
+            return;
+        }
+        let already_reported = self
+            .cod_ocr_loss
+            .is_some_and(|previous| (sample.time - previous).num_seconds() <= 5);
+        self.cod_ocr_loss = Some(sample.time);
+        if already_reported {
+            return;
+        }
+        let recent: Vec<_> = self
+            .probes
+            .iter()
+            .filter(|probe| {
+                probe.method == Method::Icmp
+                    && (0..=10).contains(&(sample.time - probe.time).num_seconds())
+            })
+            .collect();
+        let misses = recent.iter().filter(|probe| probe.ms.is_none()).count();
+        let latency = sample
+            .latency
+            .map_or_else(|| "unavailable".into(), |value| format!("{value:.0} ms"));
+        let detail = format!(
+            "Call of Duty overlay reported {loss:.1}% loss and {latency} latency at {}. Independent ICMP probes missed {misses} of {} in the preceding 10 seconds. {}",
+            sample.time.format("%H:%M:%S"),
+            recent.len(),
+            monitor::correlate_burst(&self.probes, sample.time)
+        );
+        self.add_event(
+            "Game-reported packet loss".into(),
+            if loss >= 10.0 {
+                Severity::High
+            } else {
+                Severity::Warning
+            },
+            detail,
+        );
+        if self.desktop_alerts {
+            self.pending_attention = true;
+        }
+        if self.audio_gate.allow(
+            self.audio_alerts,
+            true,
+            Burst::RepeatedMisses,
+            Instant::now(),
+        ) {
+            alerts::play_loss_alert();
+        }
+    }
+
+    #[cfg(windows)]
+    fn recent_cod_overlay(&self) -> Option<cod_overlay::Sample> {
+        self.cod_ocr_sample
+            .filter(|sample| (0..=4).contains(&(monitor::now() - sample.time).num_seconds()))
+    }
+
+    fn overlay_latency(&self) -> Option<f64> {
+        #[cfg(windows)]
+        return self.recent_cod_overlay().and_then(|sample| sample.latency);
+        #[cfg(not(windows))]
+        None
+    }
+
     fn setup_controls(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        if ui.checkbox(&mut self.cod_ocr_enabled, "Read Call of Duty telemetry (OCR)")
+            .on_hover_text("Reads the top of the foreground Call of Duty window locally about once per second during a detected match. Enable Server Latency and Packet Loss in the game.")
+            .changed()
+        {
+            if let Some(root) = &self.workspace {
+                if let Err(error) = fs::write(
+                    root.join("work/packetboss-cod-ocr.txt"),
+                    self.cod_ocr_enabled.to_string(),
+                ) {
+                    self.message = format!("Could not save OCR preference: {error}");
+                }
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Detection profile");
             let can_edit =
@@ -1460,17 +1654,33 @@ impl Dashboard {
                             }
                         }
                         let target = LatencyTarget::from_key(&endpoint.key(), &endpoint.transport);
-                        let latency = match self.server_ping.filter(|(measured, _, time, _)| {
+                        let direct = self.server_ping.filter(|(measured, _, time, _)| {
                             Some(*measured) == target
-                                && (monitor::now() - *time).num_seconds() <= 60
-                        }) {
-                            Some((_, Some(ms), _, _)) => format_ms(Some(ms)),
-                            Some((_, None, _, _)) => "No reply".into(),
-                            None => "Waiting".into(),
+                                && (monitor::now() - *time).num_seconds() <= 20
+                        });
+                        let latency = match (direct, self.overlay_latency()) {
+                            (Some((_, Some(ms), _, _)), _) => format_ms(Some(ms)),
+                            (_, Some(ms)) => {
+                                format!("{} · Call of Duty overlay", format_ms(Some(ms)))
+                            }
+                            (Some((_, None, _, _)), None) => "No reply".into(),
+                            (None, None) => "Waiting".into(),
                         };
                         ui.label(format!("Server latency · {latency}"));
                     } else {
                         ui.label(RichText::new("Locating gameplay endpoint…").strong());
+                    }
+                    #[cfg(windows)]
+                    if self.cod_ocr_enabled && self.session_game() == "Call of Duty" {
+                        if let Some(loss) = self.recent_cod_overlay().and_then(|sample| sample.loss)
+                        {
+                            ui.label(
+                                RichText::new(format!("Game-reported loss · {loss:.1}%"))
+                                    .color(if loss > 0.0 { AMBER } else { MUTED }),
+                            );
+                        } else if !self.cod_ocr_status.is_empty() {
+                            ui.label(RichText::new(&self.cod_ocr_status).small().color(MUTED));
+                        }
                     }
                     if let Some(capture) = &self.capture {
                         ui.label(
@@ -1587,12 +1797,20 @@ impl Dashboard {
         let server_sample = self
             .server_ping
             .filter(|(measured, _, time, _)| Some(*measured) == target && *time >= last);
-        let server_value = match (target, server_sample) {
-            (None, _) => "No endpoint".to_owned(),
-            (_, None) => "Waiting".to_owned(),
-            (_, Some((_, None, _, _))) => "No reply".to_owned(),
-            (_, Some((_, Some(ms), _, _))) => format_ms(Some(ms)),
+        let direct_ms = server_sample
+            .filter(|(_, _, time, _)| (monitor::now() - *time).num_seconds() <= 20)
+            .and_then(|(_, ms, _, _)| ms);
+        let overlay_ms = direct_ms
+            .is_none()
+            .then(|| self.overlay_latency())
+            .flatten();
+        let server_value = match (target, server_sample, direct_ms, overlay_ms) {
+            (_, _, Some(ms), _) | (_, _, _, Some(ms)) => format_ms(Some(ms)),
+            (None, _, _, _) => "No endpoint".to_owned(),
+            (_, Some((_, None, _, _)), _, _) => "No reply".to_owned(),
+            _ => "Waiting".to_owned(),
         };
+
         let jitter = if server_points.len() >= 2 {
             Some(
                 server_points
@@ -1608,7 +1826,11 @@ impl Dashboard {
             .strip_suffix('%')
             .and_then(|value| value.parse::<f64>().ok())
             .is_some_and(|value| value >= 2.0);
-        let method = server_sample.map_or("ICMP first, TCP fallback", |sample| sample.3.label());
+        let method = if overlay_ms.is_some() {
+            "Call of Duty overlay (fallback)"
+        } else {
+            server_sample.map_or("ICMP first, TCP fallback", |sample| sample.3.label())
+        };
         let mut previous_public = BTreeMap::new();
         let (mut public_variation, mut public_pairs) = (0.0_f64, 0usize);
         for row in recent
@@ -1636,7 +1858,7 @@ impl Dashboard {
         };
         let loss_detail = format!("{missed_count}/{} missed · 60 s", recent.len());
         let cards = [
-            ("Server latency", server_value, method, MINT, "TCP connect time or ICMP echo RTT to the detected game endpoint. A server can ignore ICMP while still carrying game traffic."),
+            ("Server latency", server_value, method, MINT, "Direct ICMP or TCP to the server, with the Call of Duty overlay as an optional fallback."),
             ("Probe loss", miss, loss_detail.as_str(), if elevated { RED } else { MINT }, "Share of PacketBoss ICMP and TCP checks that missed in the last 60 seconds. These probes use their own destinations and paths."),
             ("Internet latency", format_ms(public_rtt), "Public ICMP median · 60 s", MINT, "Median of successful public ICMP round trips in the last 60 seconds."),
             (jitter_label, jitter_value, jitter_detail.as_str(), MINT, jitter_help),
@@ -2192,6 +2414,13 @@ impl Dashboard {
 impl eframe::App for Dashboard {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.refresh();
+        #[cfg(windows)]
+        {
+            self.refresh_cod_overlay();
+            if self.cod_ocr_worker.is_some() {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
         if std::mem::take(&mut self.pending_attention) {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Informational,

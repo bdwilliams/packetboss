@@ -24,6 +24,12 @@ Only one PacketBoss window per OS user can run, even across capture workspaces.
 - **Previous sessions** are associated by endpoint IP and port. The map and history show what the router and probes observed, including gaps where an endpoint could not be confidently identified or located.
 - **Block endpoint** and **Unblock endpoint** in Windows Server details manage a Windows Firewall rule scoped to the selected IP, port, and protocol. Windows asks for administrator approval. An assignment to a blocked endpoint can fail to connect.
 
+### Call of Duty overlay on Windows
+
+In Call of Duty, enable **Server Latency** and **Packet Loss** so both are visible at the top of the game window. In PacketBoss, turn on **Settings → Read Call of Duty telemetry (OCR)**. The toggle defaults to off. During a detected match, the Windows OCR engine reads the top strip of the foreground game window roughly once per second, in memory. PacketBoss saves numeric readings in the session's Call of Duty Telemetry CSV.
+
+ICMP and TCP remain the primary server latency measurements. The overlay latency is labeled when used as a fallback. Game-reported packet loss can trigger a session event independently of the probes. Use the event timestamp and server endpoint to compare both sources. If capture produces no readable values in exclusive fullscreen, try borderless fullscreen. The OCR reader expects the English metric labels.
+
 ## Workspace
 
 Set PACKETBOSS_WORKSPACE or place a workspace.local.txt beside the executable or at the repository root to keep using an existing capture workspace. Otherwise, PacketBoss uses its local app data folder. The workspace keeps raw CSV captures under outputs/ and reviewed sessions and preferences under work/. An existing installation can still refresh its local HTML dashboard when the dashboard builder and Node.js are present.
