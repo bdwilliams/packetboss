@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.21] - 2026-12-08
+
+- Cache the last successful router check and distinguish waiting, verified, and failed checks from missing setup. Keep router readiness green while identifying game traffic.
+
 ## [3.0.0-alpha.20] - 2026-12-08
 
 - Show Call of Duty lobby, detected match, and quiet traffic states on Windows. Require repeated endpoint activity before starting a Call of Duty match capture.

@@ -378,9 +378,7 @@ impl Dashboard {
 
     pub(super) fn readiness(&self, ui: &mut egui::Ui) {
         let probes_ready = !self.probes.is_empty();
-        let router_ready = self.router_status.starts_with("Watching router")
-            || self.router_status == "Router connected"
-            || self.router_status.starts_with("Multiple active");
+        let router_ready = self.router_online == Some(true);
         let ready = |enabled| {
             if enabled {
                 ("Ready", MINT)
@@ -395,12 +393,31 @@ impl Dashboard {
         } else {
             ("Waiting for router", AMBER)
         };
-        let router = if router_ready {
-            ("Ready", MINT)
-        } else if self.router_status.is_empty() {
-            ("Waiting", MUTED)
+        let router = match (
+            self.settings.is_some(),
+            self.router_online,
+            self.router_last_verified,
+        ) {
+            (false, _, _) => ("Check setup", AMBER),
+            (_, Some(true), _) => ("Ready", MINT),
+            (_, Some(false), _) => ("Connection failed", AMBER),
+            (_, None, Some(_)) => ("Previously verified", MUTED),
+            (_, None, None) => ("Waiting for router", MUTED),
+        };
+        let router_detail = if self.settings.is_none() {
+            self.message.clone()
+        } else if self.router_online.is_none() {
+            self.router_last_verified.map_or_else(
+                || "Waiting for the first live router check.".into(),
+                |last| {
+                    format!(
+                        "Last verified {}. A live check confirms the current connection.",
+                        last.format("%Y-%m-%d %H:%M:%S %:z")
+                    )
+                },
+            )
         } else {
-            ("Check setup", AMBER)
+            self.router_status.clone()
         };
         panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -431,8 +448,8 @@ impl Dashboard {
                     })
                     .response;
                 ui.add_space(4.0);
-                if index == 1 && !self.router_status.is_empty() {
-                    response.on_hover_text(&self.router_status);
+                if index == 1 && !router_detail.is_empty() {
+                    response.on_hover_text(&router_detail);
                 }
             }
         });

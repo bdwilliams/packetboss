@@ -160,6 +160,8 @@ struct Dashboard {
     #[cfg(windows)]
     audio_gate: alerts::AudioGate,
     router_status: String,
+    router_online: Option<bool>,
+    router_last_verified: Option<Timestamp>,
     message: String,
     last_refresh: Instant,
     view: View,
@@ -228,6 +230,12 @@ impl Dashboard {
             .as_ref()
             .and_then(|root| fs::read_to_string(root.join("work/packetboss-auto-locate.txt")).ok())
             .is_some_and(|value| value.trim() == "true");
+        let router_last_verified = workspace
+            .as_ref()
+            .and_then(|root| {
+                fs::read_to_string(root.join("work/packetboss-router-verified.txt")).ok()
+            })
+            .and_then(|text| text.trim().parse().ok());
         let probe_engine = settings.clone().map(ProbeEngine::start);
         #[cfg(windows)]
         let audio_alerts = !workspace
@@ -290,6 +298,8 @@ impl Dashboard {
             #[cfg(windows)]
             audio_gate: alerts::AudioGate::default(),
             router_status: String::new(),
+            router_online: None,
+            router_last_verified,
             last_refresh: Instant::now() - Duration::from_secs(5),
             view: View::Live,
             pin: false,
@@ -513,6 +523,15 @@ impl Dashboard {
             }
         }
         let time = monitor::now();
+        if self.capture.is_some() && !self.router_status.is_empty() {
+            if self.router_status == "Router connected" {
+                if let Some(polled) = router_polled {
+                    self.router_verified(polled);
+                }
+            } else {
+                self.router_online = Some(false);
+            }
+        }
         if self.capture.is_none() {
             self.watch_idle();
         } else if let Some(polled) =
@@ -659,6 +678,22 @@ impl Dashboard {
         self.active_burst = burst;
     }
 
+    fn router_verified(&mut self, time: Timestamp) {
+        self.router_online = Some(true);
+        if self
+            .router_last_verified
+            .is_none_or(|last| (time - last).num_minutes() >= 5)
+        {
+            self.router_last_verified = Some(time);
+            if let Some(root) = &self.workspace {
+                let _ = fs::write(
+                    root.join("work/packetboss-router-verified.txt"),
+                    time.to_rfc3339(),
+                );
+            }
+        }
+    }
+
     fn watch_idle(&mut self) {
         if let Some(result) = self.auto_poll.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
@@ -672,6 +707,7 @@ impl Dashboard {
                     {
                         match result {
                             Ok(rows) => {
+                                self.router_verified(time);
                                 self.router_status = "Watching router for game activity".into();
                                 if self
                                     .auto_suppressed
@@ -704,7 +740,10 @@ impl Dashboard {
                                         "Game traffic seen · identifying server".into();
                                 }
                             }
-                            Err(error) => self.router_status = error,
+                            Err(error) => {
+                                self.router_online = Some(false);
+                                self.router_status = error;
+                            }
                         }
                     }
                 }
