@@ -4,6 +4,129 @@ use super::{
 };
 use eframe::egui::{self, vec2, Color32, RichText, Stroke};
 
+#[derive(Clone, Copy)]
+enum Icon {
+    Home,
+    Pulse,
+    History,
+    Bell,
+    Inspect,
+    Map,
+    Settings,
+    Router,
+    Game,
+}
+
+fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon, color: Color32) {
+    let stroke = Stroke::new(1.65_f32, color);
+    let point = |(x, y)| center + vec2(x, y);
+    let line = |points: &[(f32, f32)]| {
+        painter.add(egui::Shape::line(
+            points.iter().copied().map(point).collect(),
+            stroke,
+        ));
+    };
+    let ring = |x, y, radius| {
+        painter.circle_stroke(point((x, y)), radius, stroke);
+    };
+    match icon {
+        Icon::Home => {
+            line(&[(-8.0, -1.0), (0.0, -8.0), (8.0, -1.0)]);
+            line(&[
+                (-6.0, -2.0),
+                (-6.0, 7.0),
+                (-2.0, 7.0),
+                (-2.0, 2.0),
+                (2.0, 2.0),
+                (2.0, 7.0),
+                (6.0, 7.0),
+                (6.0, -2.0),
+            ]);
+        }
+        Icon::Pulse => line(&[
+            (-9.0, 0.0),
+            (-5.0, 0.0),
+            (-2.0, -7.0),
+            (2.0, 7.0),
+            (5.0, 0.0),
+            (9.0, 0.0),
+        ]),
+        Icon::History => {
+            ring(0.0, 0.0, 7.0);
+            line(&[(0.0, -4.0), (0.0, 0.0), (3.0, 2.0)]);
+        }
+        Icon::Bell => {
+            line(&[
+                (-7.0, 4.0),
+                (-5.0, 1.0),
+                (-5.0, -3.0),
+                (-3.0, -6.0),
+                (0.0, -7.0),
+                (3.0, -6.0),
+                (5.0, -3.0),
+                (5.0, 1.0),
+                (7.0, 4.0),
+                (-7.0, 4.0),
+            ]);
+            line(&[(-2.0, 7.0), (2.0, 7.0)]);
+        }
+        Icon::Inspect => {
+            ring(-2.0, -2.0, 5.3);
+            line(&[(2.0, 2.0), (7.0, 7.0)]);
+        }
+        Icon::Map => {
+            line(&[
+                (-8.0, -5.0),
+                (-3.0, -7.0),
+                (3.0, -4.0),
+                (8.0, -6.0),
+                (8.0, 6.0),
+                (3.0, 8.0),
+                (-3.0, 5.0),
+                (-8.0, 7.0),
+                (-8.0, -5.0),
+            ]);
+            line(&[(-3.0, -7.0), (-3.0, 5.0)]);
+            line(&[(3.0, -4.0), (3.0, 8.0)]);
+        }
+        Icon::Settings => {
+            for (y, x) in [(-5.0, -2.0), (0.0, 3.0), (5.0, 0.0)] {
+                line(&[(-8.0, y), (8.0, y)]);
+                painter.circle_filled(point((x, y)), 2.5, color);
+            }
+        }
+        Icon::Router => {
+            line(&[
+                (-8.0, 1.0),
+                (8.0, 1.0),
+                (8.0, 6.0),
+                (-8.0, 6.0),
+                (-8.0, 1.0),
+            ]);
+            line(&[(-5.0, -4.0), (0.0, -7.0), (5.0, -4.0)]);
+            painter.circle_filled(point((-5.0, 3.5)), 1.0, color);
+        }
+        Icon::Game => {
+            line(&[
+                (-3.0, -5.0),
+                (3.0, -5.0),
+                (6.0, -3.0),
+                (8.0, 5.0),
+                (5.0, 6.0),
+                (2.0, 3.0),
+                (-2.0, 3.0),
+                (-5.0, 6.0),
+                (-8.0, 5.0),
+                (-6.0, -3.0),
+                (-3.0, -5.0),
+            ]);
+            line(&[(-6.0, -1.0), (-2.0, -1.0)]);
+            line(&[(-4.0, -3.0), (-4.0, 1.0)]);
+            painter.circle_filled(point((4.0, -1.0)), 1.15, color);
+        }
+    }
+}
+
 pub fn hero(ui: &mut egui::Ui, state: &str, title: &str, detail: &str) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -23,7 +146,7 @@ pub fn hero(ui: &mut egui::Ui, state: &str, title: &str, detail: &str) {
             });
         }
     });
-    ui.add_space(16.0);
+    ui.add_space(20.0);
 }
 
 fn status(ui: &mut egui::Ui, label: &str, color: Color32) {
@@ -39,10 +162,12 @@ fn status(ui: &mut egui::Ui, label: &str, color: Color32) {
 
 pub fn reading(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
     panel()
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.45)))
+        .inner_margin(16)
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.35)))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(RichText::new(label).color(MUTED));
+            ui.add_space(5.0);
             ui.label(RichText::new(value).size(34.0).strong().color(color));
         });
 }
@@ -95,12 +220,12 @@ fn radar(ui: &mut egui::Ui, size: f32, scanning: bool) {
 impl Dashboard {
     pub(super) fn sidebar(&mut self, ctx: &egui::Context) {
         let wide = ctx.screen_rect().width() >= 930.0;
-        let width = if wide { 210.0 } else { 116.0 };
+        let width = if wide { 216.0 } else { 130.0 };
         let live = self.capture.is_some() || self.external.is_some();
         egui::SidePanel::left("navigation")
             .exact_width(width)
             .resizable(false)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(12))
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(14))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if wide {
@@ -128,31 +253,63 @@ impl Dashboard {
                 } else {
                     format!("Events  ({issues})")
                 };
-                for (view, label) in [
-                    (View::Live, if live { "Live Session" } else { "Dashboard" }),
-                    (View::History, "Sessions"),
-                    (View::Events, &events),
-                    (View::Diagnostics, "Diagnostics"),
-                    (View::Map, "Archive Map"),
-                    (View::Settings, "Settings"),
+                for (view, label, icon) in [
+                    (
+                        View::Live,
+                        if live { "Live Session" } else { "Dashboard" },
+                        if live { Icon::Pulse } else { Icon::Home },
+                    ),
+                    (View::History, "Sessions", Icon::History),
+                    (View::Events, &events, Icon::Bell),
+                    (View::Diagnostics, "Diagnostics", Icon::Inspect),
+                    (View::Map, "Archive Map", Icon::Map),
+                    (View::Settings, "Settings", Icon::Settings),
                 ] {
                     let selected = self.view == view;
-                    let button =
-                        egui::Button::new(RichText::new(label).strong().color(if selected {
-                            MINT
-                        } else {
-                            MUTED
-                        }))
-                        .fill(if selected {
-                            Color32::from_rgb(19, 66, 67)
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .frame(selected)
-                        .min_size(vec2(ui.available_width(), 38.0));
-                    if ui.add(button).clicked() {
-                        self.view = view;
-                    }
+                    ui.push_id(label, |ui| {
+                        let (rect, response) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 42.0),
+                            egui::Sense::click(),
+                        );
+                        let painter = ui.painter_at(rect);
+                        let color = if selected { MINT } else { MUTED };
+                        if selected || response.hovered() || response.has_focus() {
+                            painter.rect_filled(
+                                rect,
+                                8,
+                                if selected {
+                                    Color32::from_rgb(19, 66, 67)
+                                } else {
+                                    BORDER.gamma_multiply(0.45)
+                                },
+                            );
+                        }
+                        let inset = if wide { 14.0 } else { 9.0 };
+                        paint_icon(
+                            &painter,
+                            egui::pos2(rect.left() + inset + 9.0, rect.center().y),
+                            icon,
+                            color,
+                        );
+                        painter.text(
+                            egui::pos2(rect.left() + inset + 27.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            egui::FontId::proportional(if wide { 15.0 } else { 12.0 }),
+                            color,
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                selected,
+                                label,
+                            )
+                        });
+                        if response.clicked() {
+                            self.view = view;
+                        }
+                    });
                 }
                 if wide {
                     let bottom = ui.max_rect().bottom() - 74.0;
@@ -214,24 +371,32 @@ impl Dashboard {
         panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let rows = [
-                ("Network monitoring", ready(probes_ready)),
-                ("Router connection", router),
-                ("Game detection", detection),
-                ("Event monitoring", ready(self.probe_engine.is_some())),
+                ("Network monitoring", Icon::Pulse, ready(probes_ready)),
+                ("Router connection", Icon::Router, router),
+                ("Game detection", Icon::Game, detection),
+                (
+                    "Event monitoring",
+                    Icon::Bell,
+                    ready(self.probe_engine.is_some()),
+                ),
             ];
-            for (index, (label, (value, color))) in rows.into_iter().enumerate() {
+            for (index, (label, icon, (value, color))) in rows.into_iter().enumerate() {
                 if index > 0 {
                     ui.separator();
                 }
+                ui.add_space(4.0);
                 let response = ui
                     .horizontal(|ui| {
-                        ui.colored_label(MINT, "●");
+                        let (rect, _) =
+                            ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::hover());
+                        paint_icon(ui.painter(), rect.center(), icon, MINT);
                         ui.label(RichText::new(label).strong().size(16.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             status(ui, value, color)
                         });
                     })
                     .response;
+                ui.add_space(4.0);
                 if index == 1 && !self.router_status.is_empty() {
                     response.on_hover_text(&self.router_status);
                 }
@@ -304,12 +469,12 @@ impl Dashboard {
             radar(ui, 132.0, scanning);
         }
 
-        ui.add_space(14.0);
+        ui.add_space(20.0);
         self.readiness(ui);
         if !self.router_status.is_empty() && !self.router_status.starts_with("Watching router") {
             ui.label(RichText::new(&self.router_status).color(MUTED));
         }
-        ui.add_space(14.0);
+        ui.add_space(20.0);
         let cutoff = monitor::now() - chrono::Duration::seconds(60);
         ui.columns(2, |columns| {
             for (column, (label, target)) in columns.iter_mut().zip([

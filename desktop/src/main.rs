@@ -1282,11 +1282,14 @@ impl Dashboard {
         .join(" · ");
         dashboard_ui::hero(ui, "LIVE SESSION", self.session_game(), &detail);
         self.telemetry(ui);
-        ui.add_space(12.0);
-        self.timeline(ui, 235.0);
-        ui.add_space(12.0);
-        self.session_header(ui);
-        self.live_server(ui);
+        ui.add_space(20.0);
+        self.timeline(ui, 250.0);
+        ui.add_space(20.0);
+        egui::CollapsingHeader::new("Current server and endpoint details").show(ui, |ui| {
+            self.session_header(ui);
+            ui.add_space(10.0);
+            self.live_server(ui);
+        });
     }
 
     fn telemetry(&mut self, ui: &mut egui::Ui) {
@@ -1380,8 +1383,8 @@ impl Dashboard {
             })
             .cloned()
             .collect();
-        panel().show(ui, |ui| {
-            ui.horizontal(|ui| {
+        panel().inner_margin(16).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("Connection quality · 60 s")
                         .strong()
@@ -1401,15 +1404,17 @@ impl Dashboard {
                 170.0,
                 Some((last, &server_points)),
             );
-            chart(
-                ui,
-                &self.probes,
-                &observations,
-                self.show_transport,
-                true,
-                86.0,
-                Some((last, &[])),
-            );
+            egui::CollapsingHeader::new("Probe loss chart").show(ui, |ui| {
+                chart(
+                    ui,
+                    &self.probes,
+                    &observations,
+                    self.show_transport,
+                    true,
+                    86.0,
+                    Some((last, &[])),
+                );
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     BLUE,
@@ -1786,8 +1791,13 @@ impl eframe::App for Dashboard {
                 }
             });
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BACKGROUND).inner_margin(18))
+            .frame(
+                Frame::new()
+                    .fill(BACKGROUND)
+                    .inner_margin(egui::Margin::symmetric(22, 20)),
+            )
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
                 egui::ScrollArea::vertical().show(ui, |ui| match self.view {
                     View::Live => self.live(ui),
                     View::History => self.history(ui),
