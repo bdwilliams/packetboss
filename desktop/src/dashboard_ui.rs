@@ -160,7 +160,13 @@ fn status(ui: &mut egui::Ui, label: &str, color: Color32) {
         });
 }
 
-pub fn reading(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
+pub fn reading(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    color: Color32,
+    details: impl FnOnce(&mut egui::Ui),
+) {
     panel()
         .inner_margin(16)
         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.35)))
@@ -169,7 +175,32 @@ pub fn reading(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
             ui.label(RichText::new(label).color(MUTED));
             ui.add_space(5.0);
             ui.label(RichText::new(value).size(34.0).strong().color(color));
+            details(ui);
         });
+}
+
+pub(super) fn internet_probe_readings(
+    ui: &mut egui::Ui,
+    probes: &[monitor::Probe],
+    cutoff: monitor::Timestamp,
+) {
+    for (name, address) in monitor::INTERNET_PROBE_TARGETS {
+        let value = format_ms(median(
+            probes
+                .iter()
+                .filter(|probe| {
+                    probe.time >= cutoff
+                        && probe.method == monitor::Method::Icmp
+                        && probe.address == address
+                })
+                .filter_map(|probe| probe.ms),
+        ));
+        ui.label(
+            RichText::new(format!("{name}  {address}  ·  {value}"))
+                .small()
+                .color(MUTED),
+        );
+    }
 }
 
 fn radar(ui: &mut egui::Ui, size: f32, scanning: bool) {
@@ -505,6 +536,9 @@ impl Dashboard {
                             .size(34.0)
                             .color(MINT),
                     );
+                    if label == "Internet latency" {
+                        internet_probe_readings(ui, &self.probes, cutoff);
+                    }
                     if values.len() > 1 {
                         let (rect, _) = ui.allocate_exact_size(
                             vec2(ui.available_width(), 26.0),

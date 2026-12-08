@@ -407,11 +407,14 @@ impl Drop for ProbeEngine {
     }
 }
 
+pub const INTERNET_PROBE_TARGETS: [(&str, Ipv4Addr); 2] = [
+    ("Cloudflare", Ipv4Addr::new(1, 1, 1, 1)),
+    ("Google", Ipv4Addr::new(8, 8, 8, 8)),
+];
+
 fn sample_probes(settings: Settings, buffer: &Mutex<ProbeBuffer>, stop: &AtomicBool) {
     let mut targets = vec![
         Target("Router", settings.router, Method::Icmp),
-        Target("Cloudflare", Ipv4Addr::new(1, 1, 1, 1), Method::Icmp),
-        Target("Google", Ipv4Addr::new(8, 8, 8, 8), Method::Icmp),
         Target("Google", Ipv4Addr::new(8, 8, 8, 8), Method::Tcp),
         Target(
             "Dallas-Psychz",
@@ -424,6 +427,10 @@ fn sample_probes(settings: Settings, buffer: &Mutex<ProbeBuffer>, stop: &AtomicB
             Method::Tcp,
         ),
     ];
+    targets.splice(
+        1..1,
+        INTERNET_PROBE_TARGETS.map(|(name, address)| Target(name, address, Method::Icmp)),
+    );
     if let Some(address) = settings.isp_first_hop {
         targets.push(Target("ISPFirstHop", address, Method::Icmp));
     }

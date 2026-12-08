@@ -1357,7 +1357,11 @@ impl Dashboard {
         for row in cards.chunks(count) {
             ui.columns(count, |columns| {
                 for (column, (label, value, color)) in columns.iter_mut().zip(row) {
-                    dashboard_ui::reading(column, label, value, *color);
+                    dashboard_ui::reading(column, label, value, *color, |ui| {
+                        if *label == "Internet latency" {
+                            dashboard_ui::internet_probe_readings(ui, &self.probes, last);
+                        }
+                    });
                 }
             });
             ui.add_space(8.0);
