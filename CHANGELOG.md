@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.38] - 2026-12-09
+
+- Retry small Call of Duty packet-loss values with a high-contrast OCR crop and record unreadable samples as gaps.
+- Keep game and network readings and the latest alert visible at the top in short or narrow windows. Collapse charts and the server map into expandable sections in compact layouts.
+
 ## [3.0.0-alpha.37] - 2026-12-09
 
 - Lead the Call of Duty Live screen with a comparison of game readings and independent network checks. Show separate router, ISP, and public probe counts aligned to the game loss sample.

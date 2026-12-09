@@ -1792,10 +1792,30 @@ impl Dashboard {
         panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.heading("Game vs. network");
+            if let Some(event) = self
+                .events
+                .iter()
+                .rev()
+                .find(|event| event.severity != Severity::Info)
+            {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Latest alert · {} · {}",
+                            event.time.format("%H:%M:%S"),
+                            event.summary
+                        ))
+                        .small()
+                        .color(AMBER),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&event.detail);
+            }
             ui.label(RichText::new(summary).color(color).strong());
             ui.separator();
             let game = |ui: &mut egui::Ui| {
-                ui.strong("What Call of Duty reports");
+                ui.strong("Call of Duty reports");
                 ui.label(format!(
                     "Ping · {}",
                     self.overlay_latency()
@@ -1817,7 +1837,7 @@ impl Dashboard {
                 }
             };
             let probes = |ui: &mut egui::Ui| {
-                ui.strong("What PacketBoss measures");
+                ui.strong("PacketBoss measures");
                 ui.label(format!("Direct server ping · {direct_ping}"));
                 for (name, (missed, total)) in ["Router", "ISP hops", "Public targets"]
                     .into_iter()
@@ -1831,7 +1851,7 @@ impl Dashboard {
                     ui.label(format!("{name} · {status}"));
                 }
             };
-            if ui.available_width() >= 540.0 {
+            if ui.available_width() >= 390.0 {
                 ui.columns(2, |columns| {
                     game(&mut columns[0]);
                     probes(&mut columns[1]);
@@ -1859,6 +1879,26 @@ impl Dashboard {
             self.cod_comparison(ui);
             ui.add_space(12.0);
         }
+        ui.add_space(12.0);
+        let compact = ui.available_width() < 650.0 || ui.ctx().screen_rect().height() < 760.0;
+        if compact {
+            egui::CollapsingHeader::new("Charts and probe details")
+                .show(ui, |ui| self.telemetry(ui));
+            egui::CollapsingHeader::new("Server map").show(ui, |ui| self.live_server_map(ui));
+        } else {
+            self.live_server_map(ui);
+            ui.add_space(12.0);
+            self.telemetry(ui);
+        }
+        ui.add_space(20.0);
+        egui::CollapsingHeader::new("Current server and endpoint details").show(ui, |ui| {
+            self.session_header(ui);
+            ui.add_space(10.0);
+            self.live_server(ui);
+        });
+    }
+
+    fn live_server_map(&mut self, ui: &mut egui::Ui) {
         let endpoint = self.candidate.clone();
         let ip = endpoint.as_ref().map(|endpoint| endpoint.address);
         let location = ip.and_then(|ip| self.locations.get(&ip));
@@ -2031,14 +2071,6 @@ impl Dashboard {
                     });
                 });
         }
-        ui.add_space(12.0);
-        self.telemetry(ui);
-        ui.add_space(20.0);
-        egui::CollapsingHeader::new("Current server and endpoint details").show(ui, |ui| {
-            self.session_header(ui);
-            ui.add_space(10.0);
-            self.live_server(ui);
-        });
     }
 
     fn telemetry(&mut self, ui: &mut egui::Ui) {
