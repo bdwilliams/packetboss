@@ -167,6 +167,7 @@ struct Dashboard {
     #[cfg(windows)]
     cod_ocr_failed: bool,
     auto_suppressed: Option<String>,
+    manual_cod_match: bool,
     events: Vec<Event>,
     notes: VecDeque<Event>,
     active_burst: Option<Burst>,
@@ -324,6 +325,7 @@ impl Dashboard {
             #[cfg(windows)]
             cod_ocr_failed: false,
             auto_suppressed: None,
+            manual_cod_match: false,
             events: Vec::new(),
             notes: VecDeque::new(),
             active_burst: None,
@@ -576,10 +578,31 @@ impl Dashboard {
         {
             self.last_router_observation = Some(polled);
             let activity = self.watch.observe(polled, &self.endpoints);
-            if self
-                .auto_session
-                .as_mut()
-                .is_some_and(|session| session.quiet(polled, &activity))
+            if self.manual_cod_match && self.auto_session.is_none() {
+                if let Some(endpoint) = self.watch.preferred(&activity).filter(|endpoint| {
+                    endpoint.game == Some(GameProfile::CallOfDuty)
+                        || self.game_profile == GameProfile::CallOfDuty
+                }) {
+                    self.session_candidates.insert(endpoint.key());
+                    self.auto_session = Some(session::AutomaticSession {
+                        endpoint: endpoint.clone(),
+                        last_active: polled,
+                    });
+                    self.add_event(
+                        "Game server confirmed".into(),
+                        Severity::Info,
+                        format!(
+                            "Repeated router activity with {} confirmed the endpoint.",
+                            endpoint.key()
+                        ),
+                    );
+                }
+            }
+            if !self.manual_cod_match
+                && self
+                    .auto_session
+                    .as_mut()
+                    .is_some_and(|session| session.quiet(polled, &activity))
             {
                 self.add_event("Game activity ended".into(), Severity::Info,
                     format!("The router no longer showed traffic refreshes for the detected game endpoint for at least {} seconds.", session::QUIET_SECONDS));
@@ -609,6 +632,8 @@ impl Dashboard {
             Some(endpoint.clone())
         } else if let Some(session) = &self.auto_session {
             Some(session.endpoint.clone())
+        } else if self.manual_cod_match {
+            None
         } else if self.capture.is_some() || self.external.is_some() {
             self.endpoint_hold.update(
                 time,
@@ -870,6 +895,7 @@ impl Dashboard {
             probes.stop_recording();
         }
         let game = self.session_game();
+        self.manual_cod_match = false;
         self.candidate = None;
         self.endpoint_override = None;
         let events = std::mem::take(&mut self.events);
@@ -898,13 +924,17 @@ impl Dashboard {
     }
 
     fn cod_match_quiet(&self, time: Timestamp) -> bool {
-        self.session_game() == "Call of Duty"
+        !self.manual_cod_match
+            && self.session_game() == "Call of Duty"
             && self.auto_session.as_ref().is_some_and(|session| {
                 (time - session.last_active).num_seconds() >= session::COD_ALERT_QUIET_SECONDS
             })
     }
 
     fn session_game(&self) -> &'static str {
+        if self.manual_cod_match {
+            return "Call of Duty";
+        }
         match self.game_profile {
             GameProfile::Automatic => self
                 .auto_session
@@ -1313,7 +1343,13 @@ impl Dashboard {
                 .auto_session
                 .as_ref()
                 .filter(|_| self.session_game() == "Call of Duty");
-            let state = if cod_match.is_some() {
+            let state = if self.manual_cod_match {
+                Some((
+                    "In match · manually confirmed",
+                    "Recording until you finish the session.",
+                    MINT,
+                ))
+            } else if cod_match.is_some() {
                 if self.cod_match_quiet(monitor::now()) {
                     Some((
                         "Likely back in lobby",
@@ -1328,8 +1364,8 @@ impl Dashboard {
                 && self.external.is_none()
             {
                 Some((
-                    "Lobby / waiting for match",
-                    "Call of Duty is open. Network monitoring continues.",
+                    "Lobby or match not yet detected",
+                    "Network monitoring continues. Confirm the match if you are already playing.",
                     TEAL,
                 ))
             } else {
@@ -1349,6 +1385,17 @@ impl Dashboard {
                             );
                         });
                         ui.label(RichText::new(detail).small().color(MUTED));
+                        if self.cod_running == Some(true) && self.capture.is_none() && self.external.is_none() {
+                            let available = self.settings.is_some() && self.probe_engine.is_some() && self.saving.is_none();
+                            if ui.add_enabled(available, egui::Button::new("I’m in a match")).clicked() {
+                                self.start();
+                                if self.capture.is_some() {
+                                    self.manual_cod_match = true;
+                                    self.add_event("Match manually confirmed".into(), Severity::Info,
+                                        "Recording began at the player's request. Waiting for router evidence to identify the server.".into());
+                                }
+                            }
+                        }
                     })
                     .response
                     .on_hover_text("Estimated from the Windows process list and router traffic.");
@@ -1365,7 +1412,7 @@ impl Dashboard {
     fn refresh_cod_overlay(&mut self) {
         let now = monitor::now();
         let in_match = self.capture.is_some()
-            && self.auto_session.is_some()
+            && (self.auto_session.is_some() || self.manual_cod_match)
             && self.session_game() == "Call of Duty"
             && !self.cod_match_quiet(now);
         if !self.cod_ocr_enabled || !in_match {
