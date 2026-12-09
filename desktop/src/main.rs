@@ -1558,9 +1558,6 @@ impl Dashboard {
     #[cfg(windows)]
     fn record_cod_overlay(&mut self, sample: cod_overlay::Sample) {
         self.cod_ocr_latest.update(sample);
-        if sample.latency.is_none() && sample.loss.is_none() {
-            return;
-        }
         if let Some(capture) = &self.capture {
             let endpoint = self
                 .candidate

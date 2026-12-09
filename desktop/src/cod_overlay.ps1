@@ -1,8 +1,9 @@
 $ErrorActionPreference = 'Stop'
 try {
     Add-Type -AssemblyName System.Drawing, System.Runtime.WindowsRuntime
-    Add-Type @"
+    Add-Type -ReferencedAssemblies System.Drawing @"
 using System;
+using System.Drawing;
 using System.Runtime.InteropServices;
 public static class OverlayWindow {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L, T, R, B; }
@@ -12,6 +13,23 @@ public static class OverlayWindow {
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    public static Bitmap ContrastCrop(Bitmap image, int left, int top, int width, int height, int threshold) {
+        const int scale = 4;
+        const int margin = 8;
+        var result = new Bitmap(width * scale + margin * 2, height * scale + margin * 2);
+        using (var graphics = Graphics.FromImage(result)) {
+            graphics.Clear(Color.White);
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    var pixel = image.GetPixel(left + x, top + y);
+                    if (Math.Max(pixel.R, Math.Max(pixel.G, pixel.B)) >= threshold) {
+                        graphics.FillRectangle(Brushes.Black, margin + x * scale, margin + y * scale, scale, scale);
+                    }
+                }
+            }
+        }
+        return result;
+    }
 }
 "@
     [void][OverlayWindow]::SetProcessDPIAware()
@@ -30,7 +48,7 @@ public static class OverlayWindow {
         $task = $asTask.MakeGenericMethod($result).Invoke($null, @($operation))
         $task.GetAwaiter().GetResult()
     }
-    function Read-Overlay($image) {
+    function Recognize-Image($image) {
         $memory = [IO.MemoryStream]::new()
         try {
             $image.Save($memory, [Drawing.Imaging.ImageFormat]::Bmp)
@@ -40,15 +58,67 @@ public static class OverlayWindow {
                 $decoder = Await-Operation ($decoderType::CreateAsync($stream)) $decoderType
                 $bitmap = Await-Operation ($decoder.GetSoftwareBitmapAsync()) $bitmapType
                 try {
-                    $result = Await-Operation ($engine.RecognizeAsync($bitmap)) $resultType
-                    $text = ($result.Lines | ForEach-Object { $_.Text }) -join ' '
-                    $latency = [regex]::Match($text, '(?i)\b(?:PING|SERVER\s+LATENCY)\s*[:|]?\s*(\d{1,4}(?:[.,]\d+)?)\s*MS\b')
-                    $loss = [regex]::Match($text, '(?i)\bPACKET\s*LOSS\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:%|0\s*/\s*0)')
-                    [Console]::WriteLine("SAMPLE|" + $latency.Groups[1].Value + "|" + $loss.Groups[1].Value)
+                    Await-Operation ($engine.RecognizeAsync($bitmap)) $resultType
                 } finally { $bitmap.Dispose() }
             } finally { $stream.Dispose() }
         } finally { $memory.Dispose() }
     }
+    function Parse-Loss($text) {
+        $match = [regex]::Match($text, '(?i)\bPACKET\s*LOSS\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?|[OØ])\s*(?:%|[0O]\s*/\s*[0O])')
+        if ($match.Success) {
+            $value = $match.Groups[1].Value
+            if ($value -match '^[OØ]$') { return '0' }
+            return $value
+        }
+        return ''
+    }
+
+    function Read-LossCrop($image, $left, $top, $width, $height, $threshold = 95) {
+        $crop = [OverlayWindow]::ContrastCrop($image, $left, $top, $width, $height, $threshold)
+        try {
+            $result = Recognize-Image $crop
+            Parse-Loss (($result.Lines | ForEach-Object { $_.Text }) -join ' ')
+        } finally { $crop.Dispose() }
+    }
+
+    function Read-Overlay($image) {
+        $result = Recognize-Image $image
+        $text = ($result.Lines | ForEach-Object { $_.Text }) -join ' '
+        $latency = [regex]::Match($text, '(?i)\b(?:PING|SERVER\s+LATENCY)\s*[:|]?\s*(\d{1,4}(?:[.,]\d+)?)\s*MS\b')
+        $loss = Parse-Loss $text
+        if ($loss -eq '') {
+            $words = @($result.Lines | ForEach-Object { $_.Words } | Sort-Object { $_.BoundingRect.X })
+            foreach ($packet in $words) {
+                if ($packet.Text -ne 'PACKET') { continue }
+                $label = $packet.BoundingRect
+                $lossWord = $words | Where-Object {
+                    $_.Text -match '^LOSS[:|]?$' -and
+                    [Math]::Abs($_.BoundingRect.Y - $label.Y) -le 4 -and
+                    $_.BoundingRect.X -ge ($label.X + $label.Width - 1) -and
+                    $_.BoundingRect.X -le ($label.X + $label.Width + $label.Height * 2)
+                } | Select-Object -First 1
+                if ($null -eq $lossWord) { continue }
+                $lastWord = $lossWord.BoundingRect
+                $left = [Math]::Max(0, [int]$label.X - 4)
+                $top = [Math]::Max(0, [int][Math]::Min($label.Y, $lastWord.Y) - 6)
+                $height = [Math]::Min($image.Height - $top, [int][Math]::Max($label.Height, $lastWord.Height) + 15)
+                $right = [Math]::Min($image.Width, [int]($lastWord.X + $lastWord.Width + 3.8 * $lastWord.Height))
+                if ($height -gt 0 -and $right -gt $left) {
+                    $loss = Read-LossCrop $image $left $top ($right - $left) $height
+                }
+                if ($loss -ne '') { break }
+            }
+        }
+        if ($loss -eq '') {
+            # Some frames omit the label entirely. Retry the HUD's first row, within the OCR size limit.
+            $loss = Read-LossCrop $image 0 0 ([Math]::Min(640, $image.Width)) ([Math]::Min(26, $image.Height))
+        }
+        if ($loss -eq '') {
+            $loss = Read-LossCrop $image 0 0 ([Math]::Min(640, $image.Width)) ([Math]::Min(26, $image.Height)) 70
+        }
+        [Console]::WriteLine("SAMPLE|" + $latency.Groups[1].Value + "|" + $loss)
+    }
+
     # Exercise WinRT initialization and recognition without capturing a user's screen.
     if ($env:PACKETBOSS_OCR_SELF_TEST -eq '1') {
         $image = [Drawing.Bitmap]::new(1200, 90)
