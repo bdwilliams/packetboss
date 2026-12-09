@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.28] - 2026-12-08
+
+- Show a prominent Call of Duty lobby or match banner, including a likely return to lobby while match traffic is quiet.
+
 ## [3.0.0-alpha.27] - 2026-12-08
 
 - Replace the Windows packet-loss beeps with a short three-note PacketBoss chime, also available through Test sound.

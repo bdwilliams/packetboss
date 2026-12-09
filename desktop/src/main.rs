@@ -1315,22 +1315,43 @@ impl Dashboard {
                 .filter(|_| self.session_game() == "Call of Duty");
             let state = if cod_match.is_some() {
                 if self.cod_match_quiet(monitor::now()) {
-                    Some(("Call of Duty · Match traffic quiet", AMBER))
+                    Some((
+                        "Likely back in lobby",
+                        "Match traffic has gone quiet. Waiting to see if it resumes.",
+                        AMBER,
+                    ))
                 } else {
-                    Some(("Call of Duty · In match (detected)", MINT))
+                    Some(("In match", "Gameplay traffic detected.", MINT))
                 }
             } else if self.cod_running == Some(true)
                 && self.capture.is_none()
                 && self.external.is_none()
             {
-                Some(("Call of Duty · Lobby / waiting for match", TEAL))
+                Some((
+                    "Lobby / waiting for match",
+                    "Call of Duty is open. Network monitoring continues.",
+                    TEAL,
+                ))
             } else {
                 None
             };
-            if let Some((label, color)) = state {
-                ui.label(RichText::new(label).color(color).strong()).on_hover_text(
-                    "Estimated from the Windows process list and router traffic. Network probes continue in the lobby; match alerts and archives use detected sessions."
-                );
+            if let Some((label, detail, color)) = state {
+                panel()
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, color);
+                            ui.label(
+                                RichText::new(format!("Call of Duty · {label}"))
+                                    .color(color)
+                                    .strong(),
+                            );
+                        });
+                        ui.label(RichText::new(detail).small().color(MUTED));
+                    })
+                    .response
+                    .on_hover_text("Estimated from the Windows process list and router traffic.");
             }
         }
         if self.capture.is_some() || self.external.is_some() {
