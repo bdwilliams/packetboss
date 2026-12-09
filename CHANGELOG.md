@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.31] - 2026-12-08
+
+- Show uncertain Call of Duty match status when router traffic goes quiet, and let the player keep the current recording running until they finish it manually.
+
 ## [3.0.0-alpha.30] - 2026-12-08
 
 - Enforce one PacketBoss dashboard per Windows login session using a shared Windows lock across executable copies. Keep the existing file lock for compatibility with earlier builds.

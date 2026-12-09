@@ -642,7 +642,7 @@ impl Dashboard {
                     .as_mut()
                     .is_some_and(|session| session.quiet(polled, &activity))
             {
-                self.add_event("Game activity ended".into(), Severity::Info,
+                self.add_event("Automatic recording ended".into(), Severity::Info,
                     format!("The router no longer showed traffic refreshes for the detected game endpoint for at least {} seconds.", session::QUIET_SECONDS));
                 self.finish();
                 return;
@@ -1390,8 +1390,8 @@ impl Dashboard {
             } else if cod_match.is_some() {
                 if self.cod_match_quiet(monitor::now()) {
                     Some((
-                        "Likely back in lobby",
-                        "Match traffic has gone quiet. Waiting to see if it resumes.",
+                        "Match status uncertain",
+                        "The router has stopped confirming match traffic. You can keep this recording open while you play.",
                         AMBER,
                     ))
                 } else {
@@ -1423,6 +1423,16 @@ impl Dashboard {
                             );
                         });
                         ui.label(RichText::new(detail).small().color(MUTED));
+                        if self.cod_match_quiet(monitor::now())
+                            && ui.button("Still in match · keep recording").clicked()
+                        {
+                            self.manual_cod_match = true;
+                            self.add_event(
+                                "Match confirmed by player".into(),
+                                Severity::Info,
+                                "The player confirmed gameplay continued after the router signal went quiet. Recording will continue until finished manually.".into(),
+                            );
+                        }
                         if self.cod_running == Some(true) && self.capture.is_none() && self.external.is_none() {
                             let available = self.settings.is_some() && self.probe_engine.is_some() && self.saving.is_none();
                             if ui.add_enabled(available, egui::Button::new("I’m in a match")).clicked() {
