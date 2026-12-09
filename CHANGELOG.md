@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.30] - 2026-12-08
+
+- Enforce one PacketBoss dashboard per Windows login session using a shared Windows lock across executable copies. Keep the existing file lock for compatibility with earlier builds.
+
 ## [3.0.0-alpha.29] - 2026-12-08
 
 - Show when lobby or match state is uncertain. Add a manual Call of Duty match confirmation that records probes and optional overlay readings while waiting for fresh router evidence of the server.

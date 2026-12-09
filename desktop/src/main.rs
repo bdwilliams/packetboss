@@ -51,6 +51,12 @@ fn main() -> eframe::Result {
     if let Some(code) = firewall::helper(&std::env::args().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    #[cfg(windows)]
+    let Some(_windows_instance) = claim_windows_instance(r"Local\PacketBoss.Desktop")
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
+    else {
+        return Ok(());
+    };
     let lock_dir = dirs::data_local_dir()
         .ok_or_else(|| {
             eframe::Error::AppCreation(Box::new(io::Error::other("No local app data directory")))
@@ -79,6 +85,38 @@ fn main() -> eframe::Result {
         options,
         Box::new(|context| Ok(Box::new(Dashboard::new(&context.egui_ctx)))),
     )
+}
+
+#[cfg(windows)]
+fn claim_windows_instance(name: &str) -> io::Result<Option<std::os::windows::io::OwnedHandle>> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+        System::Threading::CreateMutexW,
+    };
+
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // Existence of the kernel object is the guard. Holding a handle keeps it alive.
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        let code = GetLastError();
+        if handle.is_null() {
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        let handle = OwnedHandle::from_raw_handle(handle.cast());
+        Ok((code != ERROR_ALREADY_EXISTS).then_some(handle))
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn windows_instance_is_exclusive_until_last_handle_closes() -> io::Result<()> {
+    let name = format!(r"Local\PacketBoss.LockTest.{}", std::process::id());
+    let first = claim_windows_instance(&name)?.expect("first launch should succeed");
+    assert!(claim_windows_instance(&name)?.is_none());
+    drop(first);
+    assert!(claim_windows_instance(&name)?.is_some());
+    Ok(())
 }
 
 fn claim_instance(directory: &Path) -> io::Result<Option<File>> {
