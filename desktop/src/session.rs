@@ -1,6 +1,40 @@
 use crate::monitor::{Endpoint, Timestamp};
 use std::collections::{BTreeMap, VecDeque};
 
+#[derive(Clone, Default)]
+pub struct LocalDiscovery {
+    pub game_processes: Vec<String>,
+    pub sockets: Vec<String>,
+}
+
+pub fn discover_local_game() -> Result<LocalDiscovery, String> {
+    #[cfg(windows)]
+    let output = crate::monitor::quiet("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "$p=Get-Process cod -ErrorAction SilentlyContinue; $p | ForEach-Object { 'PROCESS|' + $_.Id + '|'+$_.ProcessName }; if($p){ Get-NetTCPConnection -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object { 'SOCKET|tcp|' + $_.LocalAddress + ':' + $_.LocalPort + '|' + $_.RemoteAddress + ':' + $_.RemotePort }; Get-NetUDPEndpoint -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object { 'SOCKET|udp|' + $_.LocalAddress + ':' + $_.LocalPort + '|*' } }"])
+        .output();
+    #[cfg(target_os = "linux")]
+    let output = std::process::Command::new("sh")
+        .args(["-c", "pids=$(pgrep -x cod.exe || true); for p in $pids; do echo 'PROCESS|'$p'|cod.exe'; done; ss -tunp 2>/dev/null | grep -i cod.exe | sed 's/^/SOCKET|/' || true"])
+        .output();
+    #[cfg(target_os = "macos")]
+    let output = std::process::Command::new("sh")
+        .args(["-c", "pgrep -ifl 'cod|Call of Duty' | sed 's/^/PROCESS|/'; lsof -nP -iTCP -iUDP 2>/dev/null | grep -Ei 'cod|Call of Duty' | sed 's/^/SOCKET|/' || true"])
+        .output();
+    let output = output.map_err(|error| format!("Local discovery unavailable: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let mut result = LocalDiscovery::default();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if let Some(value) = line.strip_prefix("PROCESS|") {
+            result.game_processes.push(value.to_owned());
+        } else if let Some(value) = line.strip_prefix("SOCKET|") {
+            result.sockets.push(value.to_owned());
+        }
+    }
+    Ok(result)
+}
+
 pub const QUIET_SECONDS: i64 = 60;
 pub const COD_ALERT_QUIET_SECONDS: i64 = 25;
 
@@ -64,6 +98,7 @@ impl EndpointHold {
 #[derive(Default)]
 pub struct GameWatch {
     previous: BTreeMap<String, (Timestamp, Timestamp)>,
+    counters: BTreeMap<String, (Option<u64>, Option<u64>)>,
     last_poll: Option<Timestamp>,
     renewals: BTreeMap<String, VecDeque<Timestamp>>,
     new_flows: BTreeMap<String, Timestamp>,
@@ -113,15 +148,23 @@ impl GameWatch {
                     }
                     return None;
                 };
+                let counters_advanced = self.counters.get(key).is_some_and(|previous| {
+                    endpoint.packets.zip(previous.0).is_some_and(|(next, old)| next > old)
+                        || endpoint.bytes.zip(previous.1).is_some_and(|(next, old)| next > old)
+                });
                 let confirmed_new = self.new_flows.remove(key).is_some()
                     && endpoint.game != Some(crate::monitor::GameProfile::CallOfDuty);
                 // A UDP entry that only counts down can survive well beyond the match.
-                (confirmed_new
+                (counters_advanced
+                    || confirmed_new
                     || endpoint.transport == "tcp"
                     || (*expires - *last_expiry).num_seconds() >= 2)
                     .then(|| endpoint.clone())
             })
             .collect();
+        self.counters.extend(current.iter().map(|(key, (_, endpoint))| {
+            (key.clone(), (endpoint.packets, endpoint.bytes))
+        }));
         for endpoint in &active {
             self.renewals
                 .entry(endpoint.key())
@@ -196,6 +239,8 @@ mod tests {
             transport: "udp".into(),
             ttl: 30,
             assured: true,
+            packets: None,
+            bytes: None,
         };
         watch.observe(row.time, std::slice::from_ref(&row));
         row.time += chrono::Duration::seconds(4);
@@ -224,6 +269,8 @@ mod tests {
             transport: "udp".into(),
             ttl: 30,
             assured: true,
+            packets: None,
+            bytes: None,
         };
         assert!(detector
             .observe(row.time, std::slice::from_ref(&row))
@@ -241,6 +288,29 @@ mod tests {
             .is_empty());
     }
     #[test]
+    fn router_counter_growth_is_activity_even_when_ttl_counts_down() {
+        let start = crate::monitor::now();
+        let mut watch = GameWatch::default();
+        watch.observe(start, &[]);
+        let mut row = Endpoint {
+            time: start + chrono::Duration::seconds(4),
+            address: "203.0.113.42".parse().unwrap(),
+            port: 3074,
+            game: Some(crate::monitor::GameProfile::CallOfDuty),
+            transport: "udp".into(),
+            ttl: 30,
+            assured: true,
+            packets: Some(10),
+            bytes: Some(1_000),
+        };
+        assert!(watch.observe(row.time, std::slice::from_ref(&row)).is_empty());
+        row.time += chrono::Duration::seconds(4);
+        row.ttl = 26;
+        row.packets = Some(12);
+        row.bytes = Some(1_400);
+        assert_eq!(watch.observe(row.time, std::slice::from_ref(&row)).len(), 1);
+    }
+    #[test]
     fn udp_countdown_does_not_start_a_capture_and_quiet_ends_it() {
         let now = crate::monitor::now();
         let mut row = Endpoint {
@@ -251,6 +321,8 @@ mod tests {
             transport: "udp".into(),
             ttl: 60,
             assured: false,
+            packets: None,
+            bytes: None,
         };
         let mut watch = GameWatch::default();
         assert!(watch.observe(now, &[row.clone()]).is_empty());
@@ -282,6 +354,8 @@ mod tests {
             transport: "udp".into(),
             ttl: 30,
             assured: false,
+            packets: None,
+            bytes: None,
         };
         let mut other = Endpoint {
             time: after(16),

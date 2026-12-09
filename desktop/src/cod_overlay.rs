@@ -50,6 +50,13 @@ impl Latest {
     pub fn loss(&self, now: Timestamp) -> Option<f64> {
         self.loss_sample(now).map(|(_, value)| value)
     }
+
+    pub fn newest_time(&self) -> Option<Timestamp> {
+        [self.latency.map(|value| value.0), self.loss.map(|value| value.0)]
+            .into_iter()
+            .flatten()
+            .max()
+    }
 }
 
 pub enum Reading {

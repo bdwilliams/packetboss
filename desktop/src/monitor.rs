@@ -225,6 +225,8 @@ pub struct Endpoint {
     pub transport: String,
     pub ttl: i64,
     pub assured: bool,
+    pub packets: Option<u64>,
+    pub bytes: Option<u64>,
 }
 
 impl Endpoint {
@@ -811,6 +813,8 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
                 transport: transport.into(),
                 ttl: fields.get(protocol + 2)?.parse().ok()?,
                 assured,
+                packets: fields.iter().find_map(|field| field.strip_prefix("packets=")?.parse().ok()),
+                bytes: fields.iter().find_map(|field| field.strip_prefix("bytes=")?.parse().ok()),
             })
         })
         .collect()
@@ -967,7 +971,7 @@ mod tests {
     }
     #[test]
     fn prefixed_accelerated_rows_work_without_assured_but_unreplied_rows_do_not() {
-        let rows = "ipv4 2 udp 17 23 src=192.168.50.23 dst=203.0.113.42 sport=3074 dport=33771 swaccel=2 hwaccel=2\n\
+        let rows = "ipv4 2 udp 17 23 src=192.168.50.23 dst=203.0.113.42 sport=3074 dport=33771 packets=42 bytes=4096 swaccel=2 hwaccel=2\n\
                     ipv4 2 udp 17 23 src=192.168.50.23 dst=203.0.113.43 sport=3074 dport=33771 [UNREPLIED] hwaccel=2\n\
                     ipv4 2 udp 17 23 src=192.168.50.23 dst=203.0.113.44 sport=3074 dport=33771 swaccel=0 hwaccel=0";
         let parsed = parse_router(rows, &Settings::default(), now());
@@ -975,6 +979,7 @@ mod tests {
         assert_eq!(parsed[0].ttl, 23);
         assert_eq!(parsed[0].key(), "203.0.113.42:33771");
         assert!(!parsed[0].assured);
+        assert_eq!((parsed[0].packets, parsed[0].bytes), (Some(42), Some(4096)));
     }
     #[test]
     fn java_filters_remote_tcp_port_and_measures_it() {
