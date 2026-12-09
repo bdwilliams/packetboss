@@ -164,6 +164,14 @@ enum View {
 type SaveResult = Result<(Entry, Option<String>), String>;
 type RouterPoll = (GameProfile, u16, Timestamp, Result<Vec<Endpoint>, String>);
 
+#[derive(Clone, Copy)]
+struct ServerProbeSample {
+    target: LatencyTarget,
+    ms: Option<f64>,
+    time: Timestamp,
+    method: ProbeMethod,
+}
+
 struct Dashboard {
     icon: Option<egui::TextureHandle>,
     workspace: Option<PathBuf>,
@@ -184,6 +192,10 @@ struct Dashboard {
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
     last_auto_poll: Instant,
     last_router_observation: Option<Timestamp>,
+    local_discovery: session::LocalDiscovery,
+    local_discovery_status: String,
+    local_discovery_request: Option<mpsc::Receiver<Result<session::LocalDiscovery, String>>>,
+    last_local_discovery: Instant,
     watch: session::GameWatch,
     endpoint_hold: session::EndpointHold,
     auto_session: Option<session::AutomaticSession>,
@@ -238,7 +250,7 @@ struct Dashboard {
     #[cfg(windows)]
     firewall_result: Option<mpsc::Receiver<Result<(), String>>>,
     server_ping: Option<(LatencyTarget, Option<f64>, Timestamp, ProbeMethod)>,
-    recent_server_rtt: VecDeque<(LatencyTarget, f64, Timestamp, ProbeMethod)>,
+    server_probe_history: VecDeque<ServerProbeSample>,
     ping_request: Option<mpsc::Receiver<(LatencyTarget, Option<f64>, Timestamp, ProbeMethod)>>,
     location_request: Option<mpsc::Receiver<(Ipv4Addr, Result<server::Location, String>)>>,
     locations: BTreeMap<Ipv4Addr, server::Location>,
@@ -343,6 +355,10 @@ impl Dashboard {
             auto_poll: None,
             last_auto_poll: Instant::now() - monitor::ROUTER_POLL_INTERVAL,
             last_router_observation: None,
+            local_discovery: session::LocalDiscovery::default(),
+            local_discovery_status: "Waiting for first local process/socket scan.".into(),
+            local_discovery_request: None,
+            last_local_discovery: Instant::now() - Duration::from_secs(10),
             watch: session::GameWatch::default(),
             endpoint_hold: session::EndpointHold::default(),
             auto_session: None,
@@ -396,7 +412,7 @@ impl Dashboard {
             #[cfg(windows)]
             firewall_result: None,
             server_ping: None,
-            recent_server_rtt: VecDeque::new(),
+            server_probe_history: VecDeque::new(),
             ping_request: None,
             location_request: None,
             locations,
@@ -437,6 +453,42 @@ impl Dashboard {
     }
 
     fn refresh(&mut self) {
+        if let Some(result) = self
+            .local_discovery_request
+            .as_ref()
+            .map(mpsc::Receiver::try_recv)
+        {
+            match result {
+                Ok(Ok(discovery)) => {
+                    self.local_discovery_status = format!(
+                        "{} game process(es), {} owned socket(s)",
+                        discovery.game_processes.len(),
+                        discovery.sockets.len()
+                    );
+                    self.local_discovery = discovery;
+                    self.local_discovery_request = None;
+                }
+                Ok(Err(error)) => {
+                    self.local_discovery_status = error;
+                    self.local_discovery_request = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.local_discovery_status = "Local discovery worker stopped.".into();
+                    self.local_discovery_request = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.local_discovery_request.is_none()
+            && self.last_local_discovery.elapsed() >= Duration::from_secs(4)
+        {
+            let (tx, rx) = mpsc::channel();
+            self.local_discovery_request = Some(rx);
+            self.last_local_discovery = Instant::now();
+            std::thread::spawn(move || {
+                let _ = tx.send(session::discover_local_game());
+            });
+        }
         if let Some(result) = self.hostname_request.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
                 Ok((address, hostname)) => {
@@ -499,12 +551,14 @@ impl Dashboard {
         if let Some(result) = self.ping_request.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
                 Ok(ping) => {
-                    if let Some(ms) = ping.1 {
-                        self.recent_server_rtt
-                            .push_back((ping.0, ms, ping.2, ping.3));
-                        if self.recent_server_rtt.len() > 36 {
-                            self.recent_server_rtt.pop_front();
-                        }
+                    self.server_probe_history.push_back(ServerProbeSample {
+                        target: ping.0,
+                        ms: ping.1,
+                        time: ping.2,
+                        method: ping.3,
+                    });
+                    while self.server_probe_history.len() > 600 {
+                        self.server_probe_history.pop_front();
                     }
                     if let Some(capture) = &self.capture {
                         if self.candidate.as_ref().and_then(|endpoint| {
@@ -568,7 +622,7 @@ impl Dashboard {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if self.last_refresh.elapsed() < Duration::from_secs(2) {
+        if self.last_refresh.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.last_refresh = Instant::now();
@@ -697,18 +751,16 @@ impl Dashboard {
         if let Some(endpoint) = self.candidate.as_ref().filter(|_| self.capture.is_some()) {
             self.session_candidates.insert(endpoint.key());
         }
-        if self.view == View::Live {
-            if let Some(target) = self
-                .candidate
-                .as_ref()
-                .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport))
-            {
-                let fresh = self.server_ping.is_some_and(|(previous, _, measured, _)| {
-                    previous == target && (time - measured).num_seconds() < 15
-                });
-                if !fresh {
-                    self.request_ping(target);
-                }
+        if let Some(target) = self
+            .candidate
+            .as_ref()
+            .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport))
+        {
+            let fresh = self.server_ping.is_some_and(|(previous, _, measured, _)| {
+                previous == target && (time - measured).num_milliseconds() < 1_000
+            });
+            if !fresh {
+                self.request_ping(target);
             }
         }
         let burst = monitor::detect_burst(&self.probes, time);
@@ -917,7 +969,7 @@ impl Dashboard {
                     self.notes.clear();
                     self.session_candidates.clear();
                     self.server_ping = None;
-                    self.recent_server_rtt.clear();
+                    self.server_probe_history.clear();
                     self.clear = false;
                     self.active_burst = None;
                     self.message.clear();
@@ -1360,8 +1412,24 @@ impl Dashboard {
                     .on_hover_text("Time between the first and latest recent router observations.");
             });
             let cutoff = monitor::now() - chrono::Duration::seconds(180);
-            let replies = self.recent_server_rtt.iter().filter(|(previous, _, time, method)| *previous == target && *time >= cutoff && self.server_ping.is_some_and(|sample| sample.3 == *method))
-                .map(|(_, ms, _, _)| *ms).collect::<Vec<_>>();
+            let attempts = self.server_probe_history.iter().filter(|sample| {
+                sample.target == target && sample.time >= cutoff
+            }).collect::<Vec<_>>();
+            let replies = attempts.iter().filter_map(|sample| sample.ms).collect::<Vec<_>>();
+            let missed = attempts.len().saturating_sub(replies.len());
+            if !attempts.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "Direct probe loss {:.1}% · {missed}/{} attempts missed · {}",
+                        missed as f64 * 100.0 / attempts.len() as f64,
+                        attempts.len(),
+                        attempts.last().map_or("unknown", |sample| sample.method.label())
+                    ))
+                    .color(if missed == 0 { MINT } else { AMBER })
+                    .small(),
+                )
+                .on_hover_text("Only direct attempts to the current game endpoint are included. Timeouts and failures remain in history.");
+            }
             if let Some((grade, median, count)) = server::latency_grade(replies) {
                 let color = match grade { "A" | "B" => MINT, "C" => AMBER, _ => RED };
                 ui.label(RichText::new(format!("Latency grade {grade} · median {median:.0} ms")).color(color).strong())
@@ -1490,16 +1558,20 @@ impl Dashboard {
     #[cfg(windows)]
     fn refresh_cod_overlay(&mut self) {
         let now = monitor::now();
-        let in_match = self.capture.is_some()
-            && (self.auto_session.is_some() || self.manual_cod_match)
-            && self.session_game() == "Call of Duty"
-            && !self.cod_match_quiet(now);
-        if !self.cod_ocr_enabled || !in_match {
+        if !self.cod_ocr_enabled {
             self.cod_ocr_worker = None;
-            self.cod_ocr_latest = cod_overlay::Latest::default();
             self.cod_ocr_loss = None;
-            self.cod_ocr_status.clear();
+            self.cod_ocr_status = "Disabled in Settings.".into();
             self.cod_ocr_failed = false;
+            return;
+        }
+        if self.cod_running != Some(true) {
+            self.cod_ocr_worker = None;
+            self.cod_ocr_status = match self.cod_running {
+                Some(false) => "Waiting for Call of Duty process.".into(),
+                None => "Call of Duty process discovery unavailable.".into(),
+                Some(true) => unreachable!(),
+            };
             return;
         }
         if self.cod_ocr_failed {
@@ -1536,7 +1608,7 @@ impl Dashboard {
             match reading {
                 cod_overlay::Reading::Ready if !self.cod_ocr_failed => {
                     self.cod_ocr_status =
-                        "Waiting for the visible Call of Duty telemetry overlay.".into();
+                        "Collector running · waiting for readable Call of Duty telemetry.".into();
                 }
                 cod_overlay::Reading::Ready => {}
                 cod_overlay::Reading::Error(error) => {
@@ -1546,6 +1618,11 @@ impl Dashboard {
                 cod_overlay::Reading::Sample(sample) => {
                     if (0..=4).contains(&(now - sample.time).num_seconds()) {
                         self.record_cod_overlay(sample);
+                        self.cod_ocr_status = if sample.latency.is_some() || sample.loss.is_some() {
+                            "Fresh telemetry sample received.".into()
+                        } else {
+                            "Capture succeeded but no supported metric was recognized.".into()
+                        };
                     }
                 }
             }
@@ -1982,15 +2059,12 @@ impl Dashboard {
                             Some(*measured) == target
                                 && (monitor::now() - *time).num_seconds() <= 20
                         });
-                        let latency = match (direct, self.overlay_latency()) {
-                            (Some((_, Some(ms), _, _)), _) => format_ms(Some(ms)),
-                            (_, Some(ms)) => {
-                                format!("{} · Call of Duty overlay", format_ms(Some(ms)))
-                            }
-                            (Some((_, None, _, _)), None) => "No reply".into(),
-                            (None, None) => "Waiting".into(),
+                        let latency = match direct {
+                            Some((_, Some(ms), _, _)) => format_ms(Some(ms)),
+                            Some((_, None, _, _)) => "No reply".into(),
+                            None => "Waiting".into(),
                         };
-                        ui.label(format!("Ping · {latency}"));
+                        ui.label(format!("PacketBoss probe · {latency}"));
                     } else {
                         ui.label(RichText::new("Locating gameplay endpoint…").strong());
                     }
@@ -2095,24 +2169,27 @@ impl Dashboard {
         let loss_window = recent.iter().filter(|row| row.time >= loss_cutoff);
         let check_count = loss_window.clone().count();
         let missed_count = loss_window.filter(|row| row.ms.is_none()).count();
-        let miss = if check_count == 0 {
-            "—".into()
-        } else {
-            format!("{:.1}%", 100.0 * missed_count as f64 / check_count as f64)
-        };
         let target = self
             .candidate
             .as_ref()
             .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport));
+        let server_loss_attempts = self.server_probe_history.iter().filter(|sample| {
+            Some(sample.target) == target && sample.time >= loss_cutoff
+        });
+        let server_check_count = server_loss_attempts.clone().count();
+        let server_missed_count = server_loss_attempts.filter(|sample| sample.ms.is_none()).count();
+        let server_loss = if server_check_count == 0 {
+            "—".into()
+        } else {
+            format!("{:.1}%", 100.0 * server_missed_count as f64 / server_check_count as f64)
+        };
         let server_points: Vec<_> = self
-            .recent_server_rtt
+            .server_probe_history
             .iter()
-            .filter(|(measured, _, time, method)| {
-                Some(*measured) == target
-                    && *time >= last
-                    && self.server_ping.is_some_and(|sample| sample.3 == *method)
+            .filter(|sample| {
+                Some(sample.target) == target && sample.time >= last
             })
-            .map(|(_, ms, time, _)| (*time, *ms))
+            .filter_map(|sample| sample.ms.map(|ms| (sample.time, ms)))
             .collect();
         let server_sample = self
             .server_ping
@@ -2120,14 +2197,10 @@ impl Dashboard {
         let direct_ms = server_sample
             .filter(|(_, _, time, _)| (monitor::now() - *time).num_seconds() <= 20)
             .and_then(|(_, ms, _, _)| ms);
-        let overlay_ms = direct_ms
-            .is_none()
-            .then(|| self.overlay_latency())
-            .flatten();
-        let server_value = match (target, server_sample, direct_ms, overlay_ms) {
-            (_, _, Some(ms), _) | (_, _, _, Some(ms)) => format_ms(Some(ms)),
-            (None, _, _, _) => "No endpoint".to_owned(),
-            (_, Some((_, None, _, _)), _, _) => "No reply".to_owned(),
+        let server_value = match (target, server_sample, direct_ms) {
+            (_, _, Some(ms)) => format_ms(Some(ms)),
+            (None, _, _) => "No endpoint".to_owned(),
+            (_, Some((_, None, _, _)), _) => "No reply".to_owned(),
             _ => "Waiting".to_owned(),
         };
 
@@ -2142,15 +2215,11 @@ impl Dashboard {
         } else {
             None
         };
-        let elevated = miss
+        let elevated = server_loss
             .strip_suffix('%')
             .and_then(|value| value.parse::<f64>().ok())
             .is_some_and(|value| value >= 2.0);
-        let method = if overlay_ms.is_some() {
-            "Call of Duty overlay (fallback)"
-        } else {
-            server_sample.map_or("ICMP first, TCP fallback", |sample| sample.3.label())
-        };
+        let method = server_sample.map_or("ICMP first, TCP fallback", |sample| sample.3.label());
         let mut previous_public = BTreeMap::new();
         let (mut public_variation, mut public_pairs) = (0.0_f64, 0usize);
         for row in recent
@@ -2176,10 +2245,10 @@ impl Dashboard {
             ("Internet jitter", shown, "Public ICMP · 60 s".into(),
                 "Variation between successful pings to the same public target. Server jitter needs two direct replies and is unavailable.")
         };
-        let loss_detail = format!("{missed_count} of {check_count} missed");
+        let loss_detail = format!("{server_missed_count} of {server_check_count} missed");
         let cards = [
-            ("Ping", server_value, method, MINT, "Direct ICMP or TCP to the server, with the Call of Duty overlay as an optional fallback."),
-            ("Probe loss · 15 s", miss, loss_detail.as_str(), if elevated { RED } else { MINT }, "Rolling 15-second percentage across PacketBoss ICMP and TCP checks. The window advances as new results arrive. Call of Duty reports its own packet loss separately."),
+            ("Server probe", server_value, method, MINT, "Independent direct ICMP or TCP measurement to the detected game endpoint. Game-reported latency is never substituted."),
+            ("Server probe loss · 15 s", server_loss, loss_detail.as_str(), if elevated { RED } else { MINT }, "Rolling loss for direct attempts to the detected game endpoint only. Router, ISP, public internet, and game-reported loss remain separate sources."),
             ("Internet latency", format_ms(public_rtt), "Public ICMP median · 60 s", MINT, "Median of successful public ICMP round trips in the last 60 seconds."),
             (jitter_label, jitter_value, jitter_detail.as_str(), MINT, jitter_help),
         ];
@@ -2195,7 +2264,7 @@ impl Dashboard {
         }
         ui.label(
             RichText::new(format!(
-                "Router latency {}  ·  Game-reported loss (manual) {}",
+                "Router latency {}  ·  All-target probe misses {missed_count}/{check_count}  ·  Game-reported loss (manual) {}",
                 format_ms(router_rtt),
                 self.notes
                     .iter()
@@ -2616,6 +2685,52 @@ impl Dashboard {
         }
     }
 
+    fn diagnostics_inspector(&self, ui: &mut egui::Ui) {
+        let now = monitor::now();
+        let age = |time: Option<Timestamp>| {
+            time.map(|time| format!("{}s ago", (now - time).num_seconds().max(0)))
+                .unwrap_or_else(|| "no sample".into())
+        };
+        let latest_probe = self.probes.iter().map(|probe| probe.time).max();
+        let latest_server = self.server_probe_history.back().map(|sample| sample.time);
+        panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.heading("Data source inspector");
+            ui.label(RichText::new("Collector cadence, freshness and last known state. Collection continues regardless of the selected screen.").color(MUTED));
+            let rows = [
+                ("Network probes", "2 s", age(latest_probe), format!("{} retained samples", self.probes.len())),
+                ("Router conntrack", "4 s", age(self.last_router_observation), self.router_status.clone()),
+                ("Direct game server", "1 s", age(latest_server), format!("{} attempts retained", self.server_probe_history.len())),
+                ("Local process/socket discovery", "4 s", format!("{}s ago", self.last_local_discovery.elapsed().as_secs()), self.local_discovery_status.clone()),
+            ];
+            for (name, cadence, freshness, detail) in rows {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(name).strong());
+                    ui.label(RichText::new(format!("cadence {cadence} · {freshness}")).color(MUTED));
+                });
+                ui.label(RichText::new(if detail.is_empty() { "No status reported" } else { &detail }).small().color(MUTED));
+            }
+            #[cfg(windows)]
+            {
+                ui.separator();
+                let freshness = self.cod_ocr_latest.newest_time();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Call of Duty OCR").strong());
+                    ui.label(RichText::new(format!("cadence 1 s · {}", age(freshness))).color(MUTED));
+                });
+                ui.label(RichText::new(&self.cod_ocr_status).small().color(MUTED));
+            }
+            if !self.local_discovery.sockets.is_empty() {
+                ui.collapsing("Discovered game sockets", |ui| {
+                    for socket in self.local_discovery.sockets.iter().take(20) {
+                        ui.monospace(socket);
+                    }
+                });
+            }
+        });
+    }
+
     fn map(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("Server locations").size(33.0).strong());
         ui.label(
@@ -2765,7 +2880,7 @@ impl eframe::App for Dashboard {
                 egui::UserAttentionType::Informational,
             ));
         }
-        ctx.request_repaint_after(Duration::from_secs(2));
+        ctx.request_repaint_after(Duration::from_secs(1));
         if ctx.input(|input| input.viewport().minimized == Some(true)) {
             return;
         }
@@ -2837,6 +2952,8 @@ impl eframe::App for Dashboard {
                         View::Settings => {
                             ui.heading("Settings");
                             self.readiness(ui);
+                            ui.add_space(12.0);
+                            self.diagnostics_inspector(ui);
                             ui.add_space(12.0);
                             self.setup_controls(ui);
                             self.manual_recording(ui);

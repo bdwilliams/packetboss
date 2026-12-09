@@ -6,13 +6,30 @@ using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
 public static class OverlayWindow {
+    public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    public static IntPtr FindVisibleWindow(uint processId) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr hwnd, IntPtr ignored) {
+            uint owner;
+            GetWindowThreadProcessId(hwnd, out owner);
+            Rect rect;
+            if (owner == processId && IsWindowVisible(hwnd) && GetClientRect(hwnd, out rect) && rect.R >= 640 && rect.B >= 360) {
+                found = hwnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     public static Bitmap ContrastCrop(Bitmap image, int left, int top, int width, int height, int threshold) {
         const int scale = 4;
         const int margin = 8;
@@ -139,14 +156,12 @@ public static class OverlayWindow {
     }
     [Console]::WriteLine('READY')
     while ($true) {
-        $window = [OverlayWindow]::GetForegroundWindow()
-        [uint32]$owner = 0
-        [void][OverlayWindow]::GetWindowThreadProcessId($window, [ref]$owner)
-        $process = Get-Process -Id $owner -ErrorAction SilentlyContinue
-        if ($null -ne $process -and $process.ProcessName -eq 'cod') {
+        $process = Get-Process -Name 'cod' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $process) {
+            $window = [OverlayWindow]::FindVisibleWindow([uint32]$process.Id)
             $rect = New-Object OverlayWindow+Rect
             $origin = New-Object OverlayWindow+Point
-            if ([OverlayWindow]::GetClientRect($window, [ref]$rect) -and
+            if ($window -ne [IntPtr]::Zero -and [OverlayWindow]::GetClientRect($window, [ref]$rect) -and
                 [OverlayWindow]::ClientToScreen($window, [ref]$origin) -and $rect.R -gt 0 -and $rect.B -gt 0) {
                 $width = [Math]::Min($rect.R, $engineType::MaxImageDimension)
                 $height = [Math]::Min(160, [Math]::Max(48, [int]($rect.B * 0.075)))
@@ -156,7 +171,7 @@ public static class OverlayWindow {
                     try {
                         $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $image.Size)
                     } finally { $graphics.Dispose() }
-                    if ([OverlayWindow]::GetForegroundWindow() -eq $window) { Read-Overlay $image }
+                    Read-Overlay $image
                 } catch {
                     [Console]::WriteLine('SAMPLE||')
                 } finally { $image.Dispose() }
