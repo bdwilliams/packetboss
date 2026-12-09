@@ -1449,13 +1449,6 @@ impl Dashboard {
             self.game_profile,
             GameProfile::Automatic | GameProfile::CallOfDuty
         ) {
-            if self
-                .last_cod_check
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(4))
-            {
-                self.cod_running = session::call_of_duty_running();
-                self.last_cod_check = Some(Instant::now());
-            }
             let cod_match = self
                 .auto_session
                 .as_ref()
@@ -1557,6 +1550,13 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn refresh_cod_overlay(&mut self) {
+        if self
+            .last_cod_check
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(4))
+        {
+            self.cod_running = session::call_of_duty_running();
+            self.last_cod_check = Some(Instant::now());
+        }
         let now = monitor::now();
         if !self.cod_ocr_enabled {
             self.cod_ocr_worker = None;
@@ -1699,7 +1699,9 @@ impl Dashboard {
 
     fn overlay_latency(&self) -> Option<f64> {
         #[cfg(windows)]
-        return self.cod_ocr_latest.latency(monitor::now());
+        return (self.cod_ocr_enabled && self.session_game() == "Call of Duty")
+            .then(|| self.cod_ocr_latest.latency(monitor::now()))
+            .flatten();
         #[cfg(not(windows))]
         None
     }
@@ -1816,10 +1818,14 @@ impl Dashboard {
         });
     }
 
-    #[cfg(windows)]
-    fn cod_comparison(&self, ui: &mut egui::Ui) {
+    fn connection_comparison(&self, ui: &mut egui::Ui) {
         let now = monitor::now();
-        let game_loss = self.cod_ocr_latest.loss_sample(now);
+        #[cfg(windows)]
+        let game_loss = (self.cod_ocr_enabled && self.session_game() == "Call of Duty")
+            .then(|| self.cod_ocr_latest.loss_sample(now))
+            .flatten();
+        #[cfg(not(windows))]
+        let game_loss: Option<(Timestamp, f64)> = None;
         let end = game_loss.map_or(now, |(time, _)| time);
         let start = end - chrono::Duration::seconds(15);
         let mut checks = [(0_usize, 0_usize); 3];
@@ -1841,34 +1847,42 @@ impl Dashboard {
             .candidate
             .as_ref()
             .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport));
-        let direct = self.server_ping.filter(|(measured, _, time, _)| {
-            Some(*measured) == target && (0..=20).contains(&(now - *time).num_seconds())
+        let direct = self.server_probe_history.iter().rev().find(|sample| {
+            Some(sample.target) == target && (start..=end).contains(&sample.time)
         });
         let direct_ping = match direct {
-            Some((_, Some(ms), _, method)) => {
-                format!("{} · {}", format_ms(Some(ms)), method.label())
+            Some(sample) if sample.ms.is_some() => {
+                format!("{} · {}", format_ms(sample.ms), sample.method.label())
             }
-            Some((_, None, _, _)) => "No reply".into(),
+            Some(_) => "No reply".into(),
             None if target.is_none() => "Server unconfirmed".into(),
             None => "Waiting for a fresh result".into(),
         };
+        let (missed, attempts) = self.server_probe_history.iter()
+            .filter(|sample| Some(sample.target) == target && (start..=end).contains(&sample.time))
+            .fold((0, 0), |(missed, total), sample| {
+                (missed + usize::from(sample.ms.is_none()), total + 1)
+            });
         let (summary, color) = match game_loss {
             None => ("Game loss reading unavailable", MUTED),
-            Some((_, 0.0)) if checks.iter().any(|(missed, _)| *missed > 0) => {
-                ("Game reports 0% loss · some probes missed", AMBER)
+            Some((_, 0.0)) if attempts == 0 => {
+                ("Game reports 0% loss · waiting for server probes", MUTED)
             }
-            Some((_, 0.0)) => ("Game reports 0% loss", MINT),
-            Some(_) if checks.iter().any(|(missed, _)| *missed > 0) => {
-                ("Game reported loss · some probes also missed", AMBER)
+            Some((_, 0.0)) if missed > 0 => {
+                ("Game reports 0% loss · some server probes missed", AMBER)
             }
-            Some(_) if checks.iter().any(|(_, total)| *total > 0) => {
-                ("Game reported loss · available probes replied", AMBER)
+            Some((_, 0.0)) => ("Game reports 0% loss · server probes replied", MINT),
+            Some(_) if missed > 0 => {
+                ("Game reports loss · some server probes also missed", AMBER)
             }
-            Some(_) => ("Game reported loss · waiting for probe evidence", AMBER),
+            Some(_) if attempts > 0 => {
+                ("Game reports loss · server probes replied", AMBER)
+            }
+            Some(_) => ("Game reports loss · waiting for server probes", AMBER),
         };
         panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.heading("Game vs. network");
+            ui.heading("Connection health");
             if let Some(event) = self
                 .events
                 .iter()
@@ -1889,21 +1903,20 @@ impl Dashboard {
                 )
                 .on_hover_text(&event.detail);
             }
-            ui.label(RichText::new(summary).color(color).strong());
-            ui.separator();
             let game = |ui: &mut egui::Ui| {
-                ui.strong("Call of Duty reports");
-                ui.label(format!(
+                ui.strong("Game reports");
+                ui.label(RichText::new(format!(
                     "Ping · {}",
                     self.overlay_latency()
                         .map_or_else(|| "Unavailable".into(), |ms| format_ms(Some(ms)))
-                ));
+                )).size(20.0));
                 ui.label(format!(
-                    "Packet Loss · {}",
+                    "Packet loss · {}",
                     game_loss
                         .map_or_else(|| "Unavailable".into(), |(_, loss)| format!("{loss:.1}%"))
                 ));
-                if !self.cod_ocr_enabled {
+                #[cfg(windows)]
+                if self.session_game() == "Call of Duty" && !self.cod_ocr_enabled {
                     ui.label(
                         RichText::new(
                             "Enable Call of Duty telemetry OCR in Settings to read the overlay.",
@@ -1915,7 +1928,12 @@ impl Dashboard {
             };
             let probes = |ui: &mut egui::Ui| {
                 ui.strong("PacketBoss measures");
-                ui.label(format!("Direct server ping · {direct_ping}"));
+                ui.label(RichText::new(format!("Server ping · {direct_ping}")).size(20.0));
+                if attempts == 0 {
+                    ui.label("Server probe loss · no samples");
+                } else {
+                    ui.label(format!("Server probe loss · {:.0}% ({missed}/{attempts} missed)", 100.0 * missed as f64 / attempts as f64));
+                }
                 for (name, (missed, total)) in ["Router", "ISP hops", "Public targets"]
                     .into_iter()
                     .zip(checks)
@@ -1930,14 +1948,16 @@ impl Dashboard {
             };
             if ui.available_width() >= 390.0 {
                 ui.columns(2, |columns| {
-                    game(&mut columns[0]);
-                    probes(&mut columns[1]);
+                    panel().show(&mut columns[0], game);
+                    panel().show(&mut columns[1], probes);
                 });
             } else {
                 game(ui);
                 ui.add_space(8.0);
                 probes(ui);
             }
+            ui.separator();
+            ui.label(RichText::new(summary).color(color).strong());
             let window = if game_loss.is_some() {
                 format!(
                     "Network checks cover the 15 seconds ending at the game loss reading ({}).",
@@ -1951,11 +1971,7 @@ impl Dashboard {
     }
 
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
-        #[cfg(windows)]
-        if self.session_game() == "Call of Duty" {
-            self.cod_comparison(ui);
-            ui.add_space(12.0);
-        }
+        self.connection_comparison(ui);
         ui.add_space(12.0);
         let compact = ui.available_width() < 650.0 || ui.ctx().screen_rect().height() < 760.0;
         if compact {

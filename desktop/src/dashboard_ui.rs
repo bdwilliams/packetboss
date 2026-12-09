@@ -370,8 +370,14 @@ impl Dashboard {
     }
 
     pub(super) fn readiness(&self, ui: &mut egui::Ui) {
-        let probes_ready = !self.probes.is_empty();
-        let router_ready = self.router_online == Some(true);
+        let now = monitor::now();
+        let probes_ready = self.probes.iter().any(|probe| {
+            (0..=10).contains(&(now - probe.time).num_seconds())
+        });
+        let router_ready = self.router_online == Some(true)
+            && self.router_last_verified.is_some_and(|time| {
+                (0..=15).contains(&(now - time).num_seconds())
+            });
         let ready = |enabled| {
             if enabled {
                 ("Ready", MINT)
@@ -392,7 +398,8 @@ impl Dashboard {
             self.router_last_verified,
         ) {
             (false, _, _) => ("Check setup", AMBER),
-            (_, Some(true), _) => ("Ready", MINT),
+            (_, Some(true), _) if router_ready => ("Ready", MINT),
+            (_, Some(true), _) => ("Sample stale", AMBER),
             (_, Some(false), _) => ("Connection failed", AMBER),
             (_, None, Some(_)) => ("Previously verified", MUTED),
             (_, None, None) => ("Waiting for router", MUTED),
@@ -510,6 +517,7 @@ impl Dashboard {
 
         ui.add_space(20.0);
         self.readiness(ui);
+        ui.collapsing("Collector details", |ui| self.diagnostics_inspector(ui));
         if !self.router_status.is_empty() && !self.router_status.starts_with("Watching router") {
             ui.label(RichText::new(&self.router_status).color(MUTED));
         }
