@@ -42,8 +42,13 @@ impl Latest {
         Self::recent(self.latency, now)
     }
 
+    pub fn loss_sample(&self, now: Timestamp) -> Option<(Timestamp, f64)> {
+        self.loss
+            .filter(|(time, _)| (0..=6).contains(&(now - *time).num_seconds()))
+    }
+
     pub fn loss(&self, now: Timestamp) -> Option<f64> {
-        Self::recent(self.loss, now)
+        self.loss_sample(now).map(|(_, value)| value)
     }
 }
 

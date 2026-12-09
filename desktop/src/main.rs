@@ -1926,7 +1926,8 @@ impl Dashboard {
     }
 
     fn telemetry(&mut self, ui: &mut egui::Ui) {
-        let last = monitor::now() - chrono::Duration::seconds(60);
+        let now = monitor::now();
+        let last = now - chrono::Duration::seconds(60);
         let recent: Vec<_> = self.probes.iter().filter(|row| row.time >= last).collect();
         let public_rtt = median(
             recent
@@ -1942,7 +1943,7 @@ impl Dashboard {
                 .filter(|row| row.target == "Router")
                 .filter_map(|row| row.ms),
         );
-        let loss_cutoff = monitor::now() - chrono::Duration::seconds(15);
+        let loss_cutoff = now - chrono::Duration::seconds(15);
         let loss_window = recent.iter().filter(|row| row.time >= loss_cutoff);
         let check_count = loss_window.clone().count();
         let missed_count = loss_window.filter(|row| row.ms.is_none()).count();
@@ -2055,6 +2056,67 @@ impl Dashboard {
             ))
             .color(MUTED),
         );
+        #[cfg(windows)]
+        if self.session_game() == "Call of Duty" {
+            let overlay_loss = self.cod_ocr_latest.loss_sample(now);
+            let probe_end = overlay_loss.map_or(now, |(time, _)| time);
+            let probe_start = probe_end - chrono::Duration::seconds(15);
+            let window = self
+                .probes
+                .iter()
+                .filter(|probe| (probe_start..=probe_end).contains(&probe.time));
+            let total = window.clone().count();
+            let missed = window.filter(|probe| probe.ms.is_none()).count();
+            let probe_loss = if total == 0 {
+                "Waiting for probes".into()
+            } else {
+                format!(
+                    "{:.1}% ({missed}/{total} missed)",
+                    100.0 * missed as f64 / total as f64
+                )
+            };
+            let direct_ping = direct_ms.map_or_else(
+                || {
+                    if target.is_none() {
+                        "Server unconfirmed".into()
+                    } else {
+                        "No fresh reply".into()
+                    }
+                },
+                |ms| {
+                    format!(
+                        "{} · {}",
+                        format_ms(Some(ms)),
+                        server_sample.map_or("Direct", |sample| sample.3.label())
+                    )
+                },
+            );
+            let reported_ping = self
+                .overlay_latency()
+                .map_or_else(|| "Unavailable".into(), |ms| format_ms(Some(ms)));
+            let reported_loss = overlay_loss
+                .map_or_else(|| "Unavailable".into(), |(_, loss)| format!("{loss:.1}%"));
+            panel().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.heading("Call of Duty vs. PacketBoss");
+                ui.columns(2, |columns| {
+                    columns[0].strong("Call of Duty overlay");
+                    columns[0].label(format!("Ping · {reported_ping}"));
+                    columns[0].label(format!("Packet loss · {reported_loss}"));
+                    columns[1].strong("PacketBoss probes");
+                    columns[1].label(format!("Server ping · {direct_ping}"));
+                    columns[1].label(format!("Probe loss · {probe_loss}"));
+                });
+                let detail = if overlay_loss.is_some() {
+                    format!("Probe loss covers the 15 seconds ending at the game reading ({}) and includes router, ISP, and public checks.", probe_end.format("%H:%M:%S"))
+                } else if self.cod_ocr_enabled {
+                    "Waiting for a readable game loss sample. Probe loss covers the latest 15 seconds.".into()
+                } else {
+                    "Enable Call of Duty telemetry OCR in Settings to compare the game readings. Probe loss covers the latest 15 seconds.".into()
+                };
+                ui.label(RichText::new(detail).small().color(MUTED));
+            });
+        }
         ui.collapsing("Internet probe targets", |ui| {
             dashboard_ui::internet_probe_readings(ui, &self.probes, last)
         });

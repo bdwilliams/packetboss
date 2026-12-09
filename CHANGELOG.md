@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.36] - 2026-12-09
+
+- Compare Call of Duty overlay readings with independent PacketBoss measurements in Live. Align the probe-loss window to the game loss reading when available.
+
 ## [3.0.0-alpha.35] - 2026-12-09
 
 - Calculate the Live probe-loss card over a rolling 15-second window.
