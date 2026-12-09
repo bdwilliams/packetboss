@@ -1742,7 +1742,126 @@ impl Dashboard {
         });
     }
 
+    #[cfg(windows)]
+    fn cod_comparison(&self, ui: &mut egui::Ui) {
+        let now = monitor::now();
+        let game_loss = self.cod_ocr_latest.loss_sample(now);
+        let end = game_loss.map_or(now, |(time, _)| time);
+        let start = end - chrono::Duration::seconds(15);
+        let mut checks = [(0_usize, 0_usize); 3];
+        for probe in self
+            .probes
+            .iter()
+            .filter(|probe| (start..=end).contains(&probe.time))
+        {
+            let group = match probe.target.as_str() {
+                "Router" => 0,
+                "ISPFirstHop" | "ISPUpstream" => 1,
+                _ => 2,
+            };
+            checks[group].0 += usize::from(probe.ms.is_none());
+            checks[group].1 += 1;
+        }
+
+        let target = self
+            .candidate
+            .as_ref()
+            .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport));
+        let direct = self.server_ping.filter(|(measured, _, time, _)| {
+            Some(*measured) == target && (0..=20).contains(&(now - *time).num_seconds())
+        });
+        let direct_ping = match direct {
+            Some((_, Some(ms), _, method)) => {
+                format!("{} · {}", format_ms(Some(ms)), method.label())
+            }
+            Some((_, None, _, _)) => "No reply".into(),
+            None if target.is_none() => "Server unconfirmed".into(),
+            None => "Waiting for a fresh result".into(),
+        };
+        let (summary, color) = match game_loss {
+            None => ("Game loss reading unavailable", MUTED),
+            Some((_, 0.0)) if checks.iter().any(|(missed, _)| *missed > 0) => {
+                ("Game reports 0% loss · some probes missed", AMBER)
+            }
+            Some((_, 0.0)) => ("Game reports 0% loss", MINT),
+            Some(_) if checks.iter().any(|(missed, _)| *missed > 0) => {
+                ("Game reported loss · some probes also missed", AMBER)
+            }
+            Some(_) if checks.iter().any(|(_, total)| *total > 0) => {
+                ("Game reported loss · available probes replied", AMBER)
+            }
+            Some(_) => ("Game reported loss · waiting for probe evidence", AMBER),
+        };
+        panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.heading("Game vs. network");
+            ui.label(RichText::new(summary).color(color).strong());
+            ui.separator();
+            let game = |ui: &mut egui::Ui| {
+                ui.strong("What Call of Duty reports");
+                ui.label(format!(
+                    "Ping · {}",
+                    self.overlay_latency()
+                        .map_or_else(|| "Unavailable".into(), |ms| format_ms(Some(ms)))
+                ));
+                ui.label(format!(
+                    "Packet Loss · {}",
+                    game_loss
+                        .map_or_else(|| "Unavailable".into(), |(_, loss)| format!("{loss:.1}%"))
+                ));
+                if !self.cod_ocr_enabled {
+                    ui.label(
+                        RichText::new(
+                            "Enable Call of Duty telemetry OCR in Settings to read the overlay.",
+                        )
+                        .small()
+                        .color(MUTED),
+                    );
+                }
+            };
+            let probes = |ui: &mut egui::Ui| {
+                ui.strong("What PacketBoss measures");
+                ui.label(format!("Direct server ping · {direct_ping}"));
+                for (name, (missed, total)) in ["Router", "ISP hops", "Public targets"]
+                    .into_iter()
+                    .zip(checks)
+                {
+                    let status = if total == 0 {
+                        "No samples".into()
+                    } else {
+                        format!("{missed}/{total} checks missed")
+                    };
+                    ui.label(format!("{name} · {status}"));
+                }
+            };
+            if ui.available_width() >= 540.0 {
+                ui.columns(2, |columns| {
+                    game(&mut columns[0]);
+                    probes(&mut columns[1]);
+                });
+            } else {
+                game(ui);
+                ui.add_space(8.0);
+                probes(ui);
+            }
+            let window = if game_loss.is_some() {
+                format!(
+                    "Network checks cover the 15 seconds ending at the game loss reading ({}).",
+                    end.format("%H:%M:%S")
+                )
+            } else {
+                "Network checks cover the latest 15 seconds.".into()
+            };
+            ui.label(RichText::new(window).small().color(MUTED));
+        });
+    }
+
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        if self.session_game() == "Call of Duty" {
+            self.cod_comparison(ui);
+            ui.add_space(12.0);
+        }
         let endpoint = self.candidate.clone();
         let ip = endpoint.as_ref().map(|endpoint| endpoint.address);
         let location = ip.and_then(|ip| self.locations.get(&ip));
@@ -2056,67 +2175,6 @@ impl Dashboard {
             ))
             .color(MUTED),
         );
-        #[cfg(windows)]
-        if self.session_game() == "Call of Duty" {
-            let overlay_loss = self.cod_ocr_latest.loss_sample(now);
-            let probe_end = overlay_loss.map_or(now, |(time, _)| time);
-            let probe_start = probe_end - chrono::Duration::seconds(15);
-            let window = self
-                .probes
-                .iter()
-                .filter(|probe| (probe_start..=probe_end).contains(&probe.time));
-            let total = window.clone().count();
-            let missed = window.filter(|probe| probe.ms.is_none()).count();
-            let probe_loss = if total == 0 {
-                "Waiting for probes".into()
-            } else {
-                format!(
-                    "{:.1}% ({missed}/{total} missed)",
-                    100.0 * missed as f64 / total as f64
-                )
-            };
-            let direct_ping = direct_ms.map_or_else(
-                || {
-                    if target.is_none() {
-                        "Server unconfirmed".into()
-                    } else {
-                        "No fresh reply".into()
-                    }
-                },
-                |ms| {
-                    format!(
-                        "{} · {}",
-                        format_ms(Some(ms)),
-                        server_sample.map_or("Direct", |sample| sample.3.label())
-                    )
-                },
-            );
-            let reported_ping = self
-                .overlay_latency()
-                .map_or_else(|| "Unavailable".into(), |ms| format_ms(Some(ms)));
-            let reported_loss = overlay_loss
-                .map_or_else(|| "Unavailable".into(), |(_, loss)| format!("{loss:.1}%"));
-            panel().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.heading("Call of Duty vs. PacketBoss");
-                ui.columns(2, |columns| {
-                    columns[0].strong("Call of Duty overlay");
-                    columns[0].label(format!("Ping · {reported_ping}"));
-                    columns[0].label(format!("Packet loss · {reported_loss}"));
-                    columns[1].strong("PacketBoss probes");
-                    columns[1].label(format!("Server ping · {direct_ping}"));
-                    columns[1].label(format!("Probe loss · {probe_loss}"));
-                });
-                let detail = if overlay_loss.is_some() {
-                    format!("Probe loss covers the 15 seconds ending at the game reading ({}) and includes router, ISP, and public checks.", probe_end.format("%H:%M:%S"))
-                } else if self.cod_ocr_enabled {
-                    "Waiting for a readable game loss sample. Probe loss covers the latest 15 seconds.".into()
-                } else {
-                    "Enable Call of Duty telemetry OCR in Settings to compare the game readings. Probe loss covers the latest 15 seconds.".into()
-                };
-                ui.label(RichText::new(detail).small().color(MUTED));
-            });
-        }
         ui.collapsing("Internet probe targets", |ui| {
             dashboard_ui::internet_probe_readings(ui, &self.probes, last)
         });

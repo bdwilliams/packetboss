@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.37] - 2026-12-09
+
+- Lead the Call of Duty Live screen with a comparison of game readings and independent network checks. Show separate router, ISP, and public probe counts aligned to the game loss sample.
+
 ## [3.0.0-alpha.36] - 2026-12-09
 
 - Compare Call of Duty overlay readings with independent PacketBoss measurements in Live. Align the probe-loss window to the game loss reading when available.
