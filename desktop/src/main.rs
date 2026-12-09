@@ -925,6 +925,14 @@ impl Dashboard {
         }
     }
 
+    fn suppress_current_endpoint(&mut self) {
+        self.auto_suppressed = self
+            .auto_session
+            .as_ref()
+            .map(|session| session.endpoint.key())
+            .or_else(|| self.candidate.as_ref().map(Endpoint::key));
+    }
+
     fn finish(&mut self) {
         let (Some(capture), Some(root)) = (self.capture.take(), self.workspace.clone()) else {
             return;
@@ -1402,7 +1410,11 @@ impl Dashboard {
                 && self.external.is_none()
             {
                 Some((
-                    "Lobby or match not yet detected",
+                    if self.auto_suppressed.is_some() {
+                        "Waiting for fresh game activity"
+                    } else {
+                        "Lobby or match not yet detected"
+                    },
                     "Network monitoring continues. Confirm the match if you are already playing.",
                     TEAL,
                 ))
@@ -1423,6 +1435,18 @@ impl Dashboard {
                             );
                         });
                         ui.label(RichText::new(detail).small().color(MUTED));
+                        if self.capture.is_some() && self.session_game() == "Call of Duty"
+                            && ui.button("Not in a game").clicked()
+                        {
+                            self.suppress_current_endpoint();
+                            self.add_event(
+                                "Not in a game".into(),
+                                Severity::Info,
+                                "The player reported that this recording was outside a match.".into(),
+                            );
+                            self.finish();
+                            return;
+                        }
                         if self.cod_match_quiet(monitor::now())
                             && ui.button("Still in match · keep recording").clicked()
                         {
@@ -2616,8 +2640,7 @@ impl eframe::App for Dashboard {
                         };
                         if self.capture.is_some() {
                             if ui.add(button("Finish session")).clicked() {
-                                self.auto_suppressed = self.auto_session.as_ref().map(|session| session.endpoint.key())
-                                    .or_else(|| self.candidate.as_ref().map(Endpoint::key));
+                                self.suppress_current_endpoint();
                                 self.finish();
                             }
                         }

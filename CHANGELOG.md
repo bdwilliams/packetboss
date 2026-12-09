@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.32] - 2026-12-09
+
+- Add a Not in a game button to end a false Call of Duty recording, log the correction, and suppress immediate detection of the same connection.
+
 ## [3.0.0-alpha.31] - 2026-12-08
 
 - Show uncertain Call of Duty match status when router traffic goes quiet, and let the player keep the current recording running until they finish it manually.
