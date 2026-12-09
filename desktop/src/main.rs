@@ -1942,11 +1942,14 @@ impl Dashboard {
                 .filter(|row| row.target == "Router")
                 .filter_map(|row| row.ms),
         );
-        let missed_count = recent.iter().filter(|row| row.ms.is_none()).count();
-        let miss = if recent.is_empty() {
+        let loss_cutoff = monitor::now() - chrono::Duration::seconds(15);
+        let loss_window = recent.iter().filter(|row| row.time >= loss_cutoff);
+        let check_count = loss_window.clone().count();
+        let missed_count = loss_window.filter(|row| row.ms.is_none()).count();
+        let miss = if check_count == 0 {
             "—".into()
         } else {
-            format!("{:.1}%", 100.0 * missed_count as f64 / recent.len() as f64)
+            format!("{:.1}%", 100.0 * missed_count as f64 / check_count as f64)
         };
         let target = self
             .candidate
@@ -2024,10 +2027,10 @@ impl Dashboard {
             ("Internet jitter", shown, "Public ICMP · 60 s".into(),
                 "Variation between successful pings to the same public target. Server jitter needs two direct replies and is unavailable.")
         };
-        let loss_detail = format!("{missed_count} of {} checks missed", recent.len());
+        let loss_detail = format!("{missed_count} of {check_count} missed");
         let cards = [
             ("Ping", server_value, method, MINT, "Direct ICMP or TCP to the server, with the Call of Duty overlay as an optional fallback."),
-            ("Probe loss · last 60 s", miss, loss_detail.as_str(), if elevated { RED } else { MINT }, "Rolling 60-second percentage across PacketBoss ICMP and TCP checks. The window advances as new results arrive. Call of Duty reports its own packet loss separately."),
+            ("Probe loss · 15 s", miss, loss_detail.as_str(), if elevated { RED } else { MINT }, "Rolling 15-second percentage across PacketBoss ICMP and TCP checks. The window advances as new results arrive. Call of Duty reports its own packet loss separately."),
             ("Internet latency", format_ms(public_rtt), "Public ICMP median · 60 s", MINT, "Median of successful public ICMP round trips in the last 60 seconds."),
             (jitter_label, jitter_value, jitter_detail.as_str(), MINT, jitter_help),
         ];

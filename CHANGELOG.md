@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.35] - 2026-12-09
+
+- Calculate the Live probe-loss card over a rolling 15-second window.
+
 ## [3.0.0-alpha.34] - 2026-12-09
 
 - Label probe loss as a rolling 60-second measurement and show the missed-check count.
