@@ -88,6 +88,8 @@ impl GameProfile {
 pub struct Settings {
     #[serde(skip)]
     automatic: bool,
+    #[serde(skip)]
+    call_of_duty: bool,
     pub router: Ipv4Addr,
     pub isp_first_hop: Option<Ipv4Addr>,
     pub isp_upstream: Option<Ipv4Addr>,
@@ -105,6 +107,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             automatic: false,
+            call_of_duty: false,
             router: Ipv4Addr::new(192, 168, 50, 1),
             isp_first_hop: None,
             isp_upstream: None,
@@ -122,8 +125,10 @@ impl Default for Settings {
 
 impl Settings {
     pub fn for_game(mut self, profile: GameProfile, port: u16) -> Self {
+        self.automatic = profile == GameProfile::Automatic;
+        self.call_of_duty = profile == GameProfile::CallOfDuty;
         match profile {
-            GameProfile::Automatic => self.automatic = true,
+            GameProfile::Automatic => {}
             GameProfile::Workspace => self.automatic = false,
             GameProfile::CallOfDuty => {
                 self.transport = "udp".into();
@@ -793,7 +798,7 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
                     _ => None,
                 }
             } else {
-                None
+                (settings.call_of_duty && workspace_match).then_some(GameProfile::CallOfDuty)
             };
             if client != settings.client || !(workspace_match || game.is_some()) {
                 return None;

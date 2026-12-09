@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.34] - 2026-12-09
+
+- Label probe loss as a rolling 60-second measurement and show the missed-check count.
+- Require two Call of Duty connection timer refreshes before automatically starting a match. Label automatic inference as likely in match.
+
 ## [3.0.0-alpha.33] - 2026-12-09
 
 - Open server details inside the main window and automatically exit after saving when the player closes the window during a recording.

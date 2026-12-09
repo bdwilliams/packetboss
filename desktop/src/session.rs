@@ -113,7 +113,8 @@ impl GameWatch {
                     }
                     return None;
                 };
-                let confirmed_new = self.new_flows.remove(key).is_some();
+                let confirmed_new = self.new_flows.remove(key).is_some()
+                    && endpoint.game != Some(crate::monitor::GameProfile::CallOfDuty);
                 // A UDP entry that only counts down can survive well beyond the match.
                 (confirmed_new
                     || endpoint.transport == "tcp"
@@ -183,7 +184,7 @@ impl AutomaticSession {
 mod tests {
     use super::*;
     #[test]
-    fn call_of_duty_waits_for_a_udp_refresh_after_first_observation() {
+    fn call_of_duty_requires_two_udp_refreshes_to_confirm_a_match() {
         let start = crate::monitor::now();
         let mut watch = GameWatch::default();
         watch.observe(start, &[]);
@@ -203,6 +204,9 @@ mod tests {
         assert!(watch.preferred(&activity).is_none());
         row.time += chrono::Duration::seconds(4);
         row.ttl = 30;
+        let activity = watch.observe(row.time, std::slice::from_ref(&row));
+        assert!(watch.preferred(&activity).is_none());
+        row.time += chrono::Duration::seconds(4);
         let activity = watch.observe(row.time, std::slice::from_ref(&row));
         assert!(watch.preferred(&activity).is_some());
     }

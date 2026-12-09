@@ -1406,7 +1406,11 @@ impl Dashboard {
                         AMBER,
                     ))
                 } else {
-                    Some(("In match", "Gameplay traffic detected.", MINT))
+                    Some((
+                        "Likely in match",
+                        "Repeated activity from a possible game server.",
+                        MINT,
+                    ))
                 }
             } else if self.cod_running == Some(true)
                 && self.capture.is_none()
