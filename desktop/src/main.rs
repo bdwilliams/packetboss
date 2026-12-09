@@ -174,6 +174,7 @@ struct Dashboard {
     capture: Option<Capture>,
     external: Option<String>,
     saving: Option<mpsc::Receiver<SaveResult>>,
+    close_after_save: bool,
     probes: Vec<Probe>,
     endpoints: Vec<Endpoint>,
     candidate: Option<Endpoint>,
@@ -332,6 +333,7 @@ impl Dashboard {
             capture: None,
             external: None,
             saving: None,
+            close_after_save: false,
             probes: Vec::new(),
             endpoints: Vec::new(),
             candidate: None,
@@ -609,7 +611,7 @@ impl Dashboard {
                 self.router_online = Some(false);
             }
         }
-        if self.capture.is_none() {
+        if self.capture.is_none() && !self.close_after_save {
             self.watch_idle();
         } else if let Some(polled) =
             router_polled.filter(|poll| Some(*poll) != self.last_router_observation)
@@ -1059,11 +1061,15 @@ impl Dashboard {
         });
     }
 
-    fn show_server(&mut self, ctx: &egui::Context) {
+    fn show_server(&mut self, ui: &mut egui::Ui) {
         let Some(mut key) = self.selected_server.clone() else {
             return;
         };
-        let mut open = true;
+        if ui.button("Back").clicked() {
+            self.selected_server = None;
+            return;
+        }
+        ui.heading("Server details");
         let mut open_server_history = false;
         let active: std::collections::BTreeSet<_> = self
             .endpoints
@@ -1071,10 +1077,7 @@ impl Dashboard {
             .filter(|endpoint| (monitor::now() - endpoint.time).num_seconds() <= 25)
             .map(Endpoint::key)
             .collect();
-        egui::Window::new("Server details")
-            .open(&mut open)
-            .default_width(470.0)
-            .show(ctx, |ui| {
+        ui.scope(|ui| {
                 egui::ComboBox::from_id_salt("active_server")
                     .selected_text(&key)
                     .show_ui(ui, |ui| {
@@ -1220,7 +1223,7 @@ impl Dashboard {
         if open_server_history {
             self.open_server_history(key);
         } else {
-            self.selected_server = open.then_some(key);
+            self.selected_server = Some(key);
         }
     }
 
@@ -2576,7 +2579,24 @@ impl Dashboard {
 
 impl eframe::App for Dashboard {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|input| input.viewport().close_requested())
+            && (self.capture.is_some() || self.saving.is_some())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_after_save = true;
+            if self.capture.is_some() {
+                self.finish();
+            }
+            self.message = "Saving session before closing…".into();
+        }
         self.refresh();
+        if self.close_after_save {
+            if self.saving.is_none() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
         #[cfg(windows)]
         {
             self.refresh_cod_overlay();
@@ -2588,16 +2608,6 @@ impl eframe::App for Dashboard {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Informational,
             ));
-        }
-        if ctx.input(|input| input.viewport().close_requested())
-            && (self.capture.is_some() || self.saving.is_some())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.capture.is_some() {
-                self.finish();
-            }
-            self.message =
-                "Session is being saved. Close PacketBoss after the save completes.".into();
         }
         ctx.request_repaint_after(Duration::from_secs(2));
         if ctx.input(|input| input.viewport().minimized == Some(true)) {
@@ -2658,21 +2668,26 @@ impl eframe::App for Dashboard {
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
-                egui::ScrollArea::vertical().show(ui, |ui| match self.view {
-                    View::Live => self.live(ui),
-                    View::History => self.history(ui),
-                    View::Map => self.map(ui),
-                    View::Events => self.timeline(ui, ui.available_height().max(320.0)),
-                    View::Settings => {
-                        ui.heading("Settings");
-                        self.readiness(ui);
-                        ui.add_space(12.0);
-                        self.setup_controls(ui);
-                        self.manual_recording(ui);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if self.selected_server.is_some() {
+                        self.show_server(ui);
+                        return;
+                    }
+                    match self.view {
+                        View::Live => self.live(ui),
+                        View::History => self.history(ui),
+                        View::Map => self.map(ui),
+                        View::Events => self.timeline(ui, ui.available_height().max(320.0)),
+                        View::Settings => {
+                            ui.heading("Settings");
+                            self.readiness(ui);
+                            ui.add_space(12.0);
+                            self.setup_controls(ui);
+                            self.manual_recording(ui);
+                        }
                     }
                 });
             });
-        self.show_server(ctx);
     }
 }
 

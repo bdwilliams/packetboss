@@ -341,6 +341,7 @@ impl Dashboard {
                             )
                         });
                         if response.clicked() {
+                            self.selected_server = None;
                             self.view = view;
                         }
                     });

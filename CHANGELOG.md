@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.33] - 2026-12-09
+
+- Open server details inside the main window and automatically exit after saving when the player closes the window during a recording.
+
 ## [3.0.0-alpha.32] - 2026-12-09
 
 - Add a Not in a game button to end a false Call of Duty recording, log the correction, and suppress immediate detection of the same connection.
