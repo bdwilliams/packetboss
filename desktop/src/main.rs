@@ -10,6 +10,8 @@ mod dashboard_ui;
 mod firewall;
 mod map;
 mod monitor;
+#[cfg(windows)]
+mod packet_monitor;
 mod server;
 mod session;
 #[cfg(windows)]
@@ -49,6 +51,10 @@ const APP_ICON: &[u8] = include_bytes!("../assets/packetboss.png");
 fn main() -> eframe::Result {
     #[cfg(windows)]
     if let Some(code) = firewall::helper(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    #[cfg(windows)]
+    if let Some(code) = packet_monitor::helper(&std::env::args().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);
     }
     #[cfg(windows)]
@@ -187,6 +193,10 @@ struct Dashboard {
     endpoints: Vec<Endpoint>,
     candidate: Option<Endpoint>,
     endpoint_override: Option<Endpoint>,
+    #[cfg(windows)]
+    packet_monitor_request: Option<mpsc::Receiver<(String, io::Result<packet_monitor::Flow>)>>,
+    #[cfg(windows)]
+    packet_monitor_status: String,
     session_candidates: BTreeSet<String>,
     auto_detect: bool,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
@@ -350,6 +360,10 @@ impl Dashboard {
             endpoints: Vec::new(),
             candidate: None,
             endpoint_override: None,
+            #[cfg(windows)]
+            packet_monitor_request: None,
+            #[cfg(windows)]
+            packet_monitor_status: String::new(),
             session_candidates: BTreeSet::new(),
             auto_detect: true,
             auto_poll: None,
@@ -965,6 +979,8 @@ impl Dashboard {
                 Ok(capture) => {
                     self.auto_poll = None;
                     self.capture = Some(capture);
+                    #[cfg(windows)]
+                    self.packet_monitor_status.clear();
                     self.events.clear();
                     self.notes.clear();
                     self.session_candidates.clear();
@@ -1929,9 +1945,118 @@ impl Dashboard {
         });
     }
 
+    #[cfg(windows)]
+    fn check_packet_monitor(&mut self) {
+        let Some(result) = self
+            .packet_monitor_request
+            .as_ref()
+            .map(mpsc::Receiver::try_recv)
+        else {
+            return;
+        };
+        match result {
+            Ok((stamp, result)) => {
+                self.packet_monitor_request = None;
+                let Some(capture) = &self.capture else { return };
+                if capture.stamp != stamp {
+                    return;
+                }
+                match result {
+                    Ok(flow) => {
+                        let time = monitor::now();
+                        let endpoint = self
+                            .endpoints
+                            .iter()
+                            .rev()
+                            .find(|endpoint| {
+                                endpoint.address == flow.address
+                                    && endpoint.port == flow.port
+                                    && endpoint.transport == "udp"
+                            })
+                            .cloned()
+                            .unwrap_or(Endpoint {
+                                game: Some(GameProfile::CallOfDuty),
+                                time,
+                                address: flow.address,
+                                port: flow.port,
+                                transport: "udp".into(),
+                                ttl: 0,
+                                assured: true,
+                                local_port: Some(3074),
+                                packets: None,
+                                reply_packets: None,
+                                bytes: None,
+                            });
+                        let previous = self.candidate.as_ref().map(Endpoint::key);
+                        self.session_candidates.clear();
+                        self.session_candidates.insert(endpoint.key());
+                        if let Some(active) = &mut self.auto_session {
+                            active.endpoint = endpoint.clone();
+                            active.last_active = time;
+                        }
+                        self.endpoint_override = Some(endpoint.clone());
+                        self.candidate = Some(endpoint);
+                        self.packet_monitor_status = format!(
+                            "Capture: {}:{} · {} incoming / {} outgoing UDP packets",
+                            flow.address, flow.port, flow.incoming, flow.outgoing
+                        );
+                        let previous = previous.as_deref().unwrap_or("unconfirmed");
+                        self.add_event(
+                            "Endpoint checked with Packet Monitor".into(),
+                            Severity::Info,
+                            format!(
+                                "{} in 20 seconds. Previous endpoint: {previous}.",
+                                self.packet_monitor_status
+                            ),
+                        );
+                    }
+                    Err(error) => self.packet_monitor_status = format!("Packet Monitor: {error}"),
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.packet_monitor_request = None;
+                self.packet_monitor_status = "Packet Monitor worker exited.".into();
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    #[cfg(windows)]
+    fn packet_monitor_controls(&mut self, ui: &mut egui::Ui) {
+        if self.session_game() != "Call of Duty" {
+            return;
+        }
+        if let Some(capture) = &self.capture {
+            if ui.add_enabled(self.packet_monitor_request.is_none(), egui::Button::new("Confirm server with Packet Monitor"))
+                .on_hover_text("Captures 20 seconds of Call of Duty UDP traffic on port 3074. Windows asks for administrator approval.")
+                .clicked()
+            {
+                let stamp = capture.stamp.clone();
+                let folder = std::env::temp_dir().join(format!(
+                    "PacketBoss-PktMon-{}", monitor::now().timestamp_nanos_opt().unwrap_or_default()
+                ));
+                let (sender, receiver) = mpsc::channel();
+                self.packet_monitor_request = Some(receiver);
+                self.packet_monitor_status = "Waiting for approval and a 20-second capture…".into();
+                std::thread::spawn(move || {
+                    let _ = sender.send((stamp, packet_monitor::capture(&folder)));
+                });
+            }
+        }
+        if !self.packet_monitor_status.is_empty() {
+            ui.label(
+                RichText::new(&self.packet_monitor_status)
+                    .small()
+                    .color(MUTED),
+            );
+        }
+    }
+
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
         dashboard_ui::page_heading(ui, &format!("{} · Live session", self.session_game()));
         self.connection_comparison(ui);
+        #[cfg(windows)]
+        self.packet_monitor_controls(ui);
         ui.add_space(12.0);
         self.telemetry(ui);
         egui::CollapsingHeader::new("Server map").show(ui, |ui| self.live_server_map(ui));
@@ -2841,6 +2966,7 @@ impl eframe::App for Dashboard {
         #[cfg(windows)]
         {
             self.refresh_cod_overlay();
+            self.check_packet_monitor();
             if self.cod_ocr_worker.is_some() {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }

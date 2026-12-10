@@ -54,22 +54,23 @@ fn rule(target: LatencyTarget) -> String {
 }
 
 pub fn change(action: Action, target: LatencyTarget) -> io::Result<()> {
+    run_elevated(&format!(
+        "--firewall {} {} {}:{}",
+        action.label(),
+        protocol(target).to_ascii_lowercase(),
+        target.address,
+        target.port
+    ))
+}
+
+pub(crate) fn run_elevated(args: &str) -> io::Result<()> {
     let executable: Vec<_> = std::env::current_exe()?
         .as_os_str()
         .encode_wide()
         .chain([0])
         .collect();
     let verb: Vec<_> = "runas".encode_utf16().chain([0]).collect();
-    let arguments: Vec<_> = format!(
-        "--firewall {} {} {}:{}",
-        action.label(),
-        protocol(target).to_ascii_lowercase(),
-        target.address,
-        target.port
-    )
-    .encode_utf16()
-    .chain([0])
-    .collect();
+    let arguments: Vec<_> = args.encode_utf16().chain([0]).collect();
 
     // Keep the strings alive until ShellExecuteExW has consumed them and close its process handle.
     unsafe {
@@ -89,7 +90,7 @@ pub fn change(action: Action, target: LatencyTarget) -> io::Result<()> {
         CloseHandle(execution.hProcess);
         if waited != WAIT_OBJECT_0 || got_code == 0 || code != 0 {
             return Err(io::Error::other(
-                "Windows Firewall did not confirm the change.",
+                "The elevated PacketBoss operation failed.",
             ));
         }
     }

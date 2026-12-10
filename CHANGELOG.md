@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.41] - 2026-12-09
+
+- Add an on-demand Windows Packet Monitor capture to verify the dominant two-way Call of Duty UDP endpoint during a recording.
+
 ## [3.0.0-alpha.40] - 2026-12-09
 
 - Match the live and standby design board with top navigation, streamlined collector readiness, and prominent comparison and event panels.
