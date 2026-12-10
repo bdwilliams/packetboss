@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add glance layout for live sessions: OK/WATCH/SPIKE health, path traffic lights, sticky spike banner, and collapsed full-session details.
+- Default on: glance layout, always on top, CoD OCR, full-match Packet Monitor capture, auto-locate, desktop and audible loss alerts (opt out via Settings or `work/packetboss-*.txt`).
 - Keep match recordings open while the router still reports the tracked endpoint, even when conntrack counters are quiet.
 - Require Call of Duty to be running before auto-recording on Windows.
 - Treat inbound router packet and byte growth as match activity and parse bidirectional byte counters.

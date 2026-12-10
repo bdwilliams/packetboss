@@ -1,7 +1,8 @@
 use super::{
-    format_ms, median, monitor, panel, Dashboard, View, AMBER, BACKGROUND, BORDER, MINT, MUTED,
-    PANEL,
+    format_ms, glance, median, monitor, panel, Dashboard, View, AMBER, BACKGROUND, BORDER, INK,
+    MINT, MUTED, PANEL, RED, TEAL,
 };
+use monitor::Severity;
 use eframe::egui::{self, vec2, Color32, RichText, Stroke};
 
 pub(super) fn page_heading(ui: &mut egui::Ui, title: &str) {
@@ -95,6 +96,119 @@ pub fn reading(
         })
         .response
         .on_hover_text(tooltip);
+}
+
+pub fn glance_header(
+    ui: &mut egui::Ui,
+    health: glance::GlanceHealth,
+    detail: &str,
+    match_label: &str,
+    duration: &str,
+) {
+    panel()
+        .inner_margin(18)
+        .fill(Color32::from_rgb(18, 30, 46))
+        .stroke(Stroke::new(
+            2.0_f32,
+            health.color().gamma_multiply(0.65),
+        ))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(health.label())
+                            .size(52.0)
+                            .strong()
+                            .color(health.color()),
+                    );
+                    ui.label(RichText::new(detail).size(16.0).color(MUTED));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !duration.is_empty() {
+                        ui.label(RichText::new(duration).size(22.0).monospace().color(TEAL));
+                    }
+                    ui.label(RichText::new(match_label).size(22.0).strong().color(MINT));
+                });
+            });
+        });
+}
+
+pub fn glance_spike_banner(
+    ui: &mut egui::Ui,
+    time: monitor::Timestamp,
+    message: &str,
+    severity: Severity,
+    dismiss: &mut bool,
+) {
+    let color = match severity {
+        Severity::High => RED,
+        Severity::Warning => AMBER,
+        Severity::Info => TEAL,
+    };
+    panel()
+        .inner_margin(16)
+        .fill(color.gamma_multiply(0.12))
+        .stroke(Stroke::new(2.0_f32, color))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("SPIKE")
+                        .size(26.0)
+                        .strong()
+                        .color(color),
+                );
+                ui.label(
+                    RichText::new(time.format("%H:%M:%S").to_string())
+                        .size(20.0)
+                        .monospace()
+                        .color(INK),
+                );
+                if ui.button("Dismiss").clicked() {
+                    *dismiss = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new(message).size(17.0).color(INK));
+        });
+}
+
+pub fn glance_path_row(ui: &mut egui::Ui, path: &glance::PathSnapshot) {
+    ui.horizontal(|ui| {
+        for (label, light) in [
+            ("Router", path.router),
+            ("ISP", path.isp),
+            ("Public", path.public),
+        ] {
+            panel()
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() / 3.0).max(90.0));
+                    ui.vertical_centered(|ui| {
+                        let (dot, _) =
+                            ui.allocate_exact_size(vec2(14.0, 18.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot.center(), 6.0, light.color());
+                        ui.label(RichText::new(light.label()).size(20.0).strong().color(light.color()));
+                        ui.label(RichText::new(label).color(MUTED));
+                    });
+                });
+            ui.add_space(6.0);
+        }
+    });
+}
+
+pub fn glance_metric(ui: &mut egui::Ui, value: &str, label: &str, color: Color32) {
+    panel()
+        .inner_margin(16)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(value).size(44.0).strong().color(color));
+                ui.label(RichText::new(label).size(15.0).color(MUTED));
+            });
+        });
 }
 
 pub(super) fn internet_probe_readings(

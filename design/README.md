@@ -2,6 +2,8 @@
 
 ## Live and standby mockup
 
+Glance mode for the second monitor is specified in [glance-mode.md](glance-mode.md).
+
 The [live and standby design board](live-and-standby-mockup.png) shows both states in one image. Live compares game-reported latency and loss with independent server probes above the chart and recent events. Standby pairs the radar with collector readiness and expandable diagnostics. All readings are illustrative.
 
 ## Earlier concepts

@@ -6,6 +6,7 @@ mod archive;
 #[cfg(windows)]
 mod cod_overlay;
 mod dashboard_ui;
+mod glance;
 #[cfg(windows)]
 mod firewall;
 mod map;
@@ -253,6 +254,7 @@ struct Dashboard {
     last_refresh: Instant,
     view: View,
     pin: bool,
+    pin_pending: bool,
     reported: f32,
     clear: bool,
     show_transport: Method,
@@ -284,6 +286,8 @@ struct Dashboard {
     no_hostname: BTreeSet<Ipv4Addr>,
     hostname_request: Option<mpsc::Receiver<(Ipv4Addr, Option<String>)>>,
     auto_locate: bool,
+    glance_mode: bool,
+    spike_banner: Option<(Timestamp, String, Severity)>,
     location_attempts: BTreeSet<Ipv4Addr>,
     server_message: String,
     observed_since: BTreeMap<String, (Timestamp, Timestamp)>,
@@ -322,10 +326,7 @@ impl Dashboard {
             .as_deref()
             .map(server::load_hostnames)
             .unwrap_or_default();
-        let auto_locate = workspace
-            .as_ref()
-            .and_then(|root| fs::read_to_string(root.join("work/packetboss-auto-locate.txt")).ok())
-            .is_some_and(|value| value.trim() == "true");
+        let auto_locate = preference_enabled(workspace.as_deref(), "auto-locate");
         let router_last_verified = workspace
             .as_ref()
             .and_then(|root| {
@@ -334,28 +335,15 @@ impl Dashboard {
             .and_then(|text| text.trim().parse().ok());
         let probe_engine = settings.clone().map(ProbeEngine::start);
         #[cfg(windows)]
-        let audio_alerts = !workspace
-            .as_ref()
-            .and_then(|root| fs::read_to_string(root.join("work/packetboss-audio-alerts.txt")).ok())
-            .is_some_and(|value| value.trim() == "false");
-        let desktop_alerts = workspace
-            .as_ref()
-            .and_then(|root| {
-                fs::read_to_string(root.join("work/packetboss-desktop-alerts.txt")).ok()
-            })
-            .is_some_and(|value| value.trim() == "true");
+        let audio_alerts = preference_enabled(workspace.as_deref(), "audio-alerts");
+        let desktop_alerts = preference_enabled(workspace.as_deref(), "desktop-alerts");
         #[cfg(windows)]
-        let cod_ocr_enabled = workspace
-            .as_ref()
-            .and_then(|root| fs::read_to_string(root.join("work/packetboss-cod-ocr.txt")).ok())
-            .is_some_and(|value| value.trim() == "true");
+        let cod_ocr_enabled = preference_enabled(workspace.as_deref(), "cod-ocr");
         #[cfg(windows)]
-        let full_packet_capture_enabled = workspace
-            .as_ref()
-            .and_then(|root| {
-                fs::read_to_string(root.join("work/packetboss-full-packet-capture.txt")).ok()
-            })
-            .is_some_and(|value| value.trim() == "true");
+        let full_packet_capture_enabled =
+            preference_enabled(workspace.as_deref(), "full-packet-capture");
+        let glance_mode = preference_enabled(workspace.as_deref(), "glance-mode");
+        let pin = preference_enabled(workspace.as_deref(), "always-on-top");
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -440,7 +428,8 @@ impl Dashboard {
             router_last_verified,
             last_refresh: Instant::now() - Duration::from_secs(5),
             view: View::Live,
-            pin: false,
+            pin,
+            pin_pending: true,
             reported: 0.0,
             clear: false,
             show_transport: Method::Icmp,
@@ -472,6 +461,8 @@ impl Dashboard {
             no_hostname: BTreeSet::new(),
             hostname_request: None,
             auto_locate,
+            glance_mode,
+            spike_banner: None,
             location_attempts: BTreeSet::new(),
             server_message: String::new(),
             observed_since: BTreeMap::new(),
@@ -1045,6 +1036,9 @@ impl Dashboard {
     }
 
     fn add_event(&mut self, summary: String, severity: Severity, detail: String) {
+        if glance::event_is_spike_worthy(&summary, severity) {
+            self.spike_banner = Some((monitor::now(), format!("{summary} — {detail}"), severity));
+        }
         let event = Event {
             time: monitor::now(),
             summary,
@@ -2008,6 +2002,25 @@ impl Dashboard {
     }
 
     fn setup_controls(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .checkbox(
+                &mut self.glance_mode,
+                "Glance layout for second monitor (live session)",
+            )
+            .on_hover_text(
+                "Shows large health, game, and path status during recording. Full charts stay under Full session details.",
+            )
+            .changed()
+        {
+            if let Some(root) = &self.workspace {
+                if let Err(error) = fs::write(
+                    root.join("work/packetboss-glance-mode.txt"),
+                    self.glance_mode.to_string(),
+                ) {
+                    self.message = format!("Could not save glance layout preference: {error}");
+                }
+            }
+        }
         #[cfg(windows)]
         {
             if ui.checkbox(&mut self.full_packet_capture_enabled, "Capture Call of Duty matches with Packet Monitor")
@@ -2447,7 +2460,144 @@ impl Dashboard {
         }
     }
 
+    fn glance_match_label(&self, time: Timestamp) -> (&'static str, Color32) {
+        if self.manual_cod_match {
+            return ("In match", MINT);
+        }
+        #[cfg(windows)]
+        if self.cod_match_quiet(time) {
+            return ("Match uncertain", AMBER);
+        }
+        if self.auto_session.is_some() {
+            return ("In match", MINT);
+        }
+        if self.candidate.is_none() {
+            return ("Finding server", AMBER);
+        }
+        ("Recording", TEAL)
+    }
+
+    fn glance_live_dashboard(&mut self, ui: &mut egui::Ui) {
+        let now = monitor::now();
+        if self
+            .spike_banner
+            .as_ref()
+            .is_some_and(|(time, _, _)| (now - *time).num_seconds() > 45)
+        {
+            self.spike_banner = None;
+        }
+        let path = glance::path_snapshot(&self.probes, now, 15);
+        #[cfg(windows)]
+        let game_loss = (self.cod_ocr_enabled && self.session_game() == "Call of Duty")
+            .then(|| self.cod_ocr_latest.loss_sample(now))
+            .flatten();
+        #[cfg(not(windows))]
+        let game_loss: Option<(Timestamp, f64)> = None;
+        let game_loss_recent = game_loss.is_some();
+        let game_loss_value = game_loss.map(|(_, loss)| loss);
+        let match_uncertain = {
+            #[cfg(windows)]
+            {
+                self.cod_match_quiet(now)
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
+        let endpoint_ready = self.candidate.is_some();
+        let (health, health_detail) = glance::compute_health(
+            &path,
+            match_uncertain,
+            endpoint_ready,
+            self.active_burst,
+            game_loss_recent,
+            game_loss_value,
+        );
+        let (match_label, _) = self.glance_match_label(now);
+        let duration = self
+            .capture
+            .as_ref()
+            .map(|capture| format_duration((now - capture.started).num_seconds()))
+            .unwrap_or_default();
+        dashboard_ui::glance_header(ui, health, &health_detail, match_label, &duration);
+        ui.add_space(10.0);
+        let mut dismiss_spike = false;
+        if let Some((time, message, severity)) = self.spike_banner.clone() {
+            dashboard_ui::glance_spike_banner(ui, time, &message, severity, &mut dismiss_spike);
+            if dismiss_spike {
+                self.spike_banner = None;
+            }
+            ui.add_space(10.0);
+        }
+        let loss_text = game_loss
+            .map_or_else(|| "—".into(), |(_, loss)| format!("{loss:.1}%"));
+        let loss_color = if game_loss.is_some_and(|(_, loss)| loss > 0.0) {
+            AMBER
+        } else {
+            INK
+        };
+        let latency_text = format_ms(self.overlay_latency());
+        ui.columns(2, |columns| {
+            dashboard_ui::glance_metric(&mut columns[0], &loss_text, "Game packet loss", loss_color);
+            dashboard_ui::glance_metric(&mut columns[1], &latency_text, "Game latency", INK);
+        });
+        ui.add_space(10.0);
+        ui.label(RichText::new("Path probes · last 15 s").strong().color(MUTED));
+        dashboard_ui::glance_path_row(ui, &path);
+        ui.add_space(10.0);
+        let end = game_loss.map_or(now, |(time, _)| time);
+        let (server_rtt, server_source) = self.server_latency_primary(end);
+        let server_key = self
+            .candidate
+            .as_ref()
+            .map(Endpoint::key)
+            .unwrap_or_else(|| "Waiting for server".into());
+        panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(server_rtt).size(34.0).strong().color(MINT));
+                ui.label(RichText::new(format!("· {server_source}")).color(MUTED));
+            });
+            ui.label(RichText::new(server_key).monospace().size(18.0).color(INK));
+        });
+        ui.add_space(10.0);
+        let signals: Vec<_> = self
+            .notes
+            .iter()
+            .filter(|event| glance::event_is_spike_worthy(&event.summary, event.severity))
+            .take(3)
+            .collect();
+        if !signals.is_empty() {
+            ui.label(RichText::new("Recent signals").strong());
+            for event in signals {
+                ui.label(
+                    RichText::new(format!(
+                        "{}  {}",
+                        event.time.format("%H:%M:%S"),
+                        event.summary
+                    ))
+                    .color(MUTED),
+                );
+            }
+        }
+        ui.add_space(12.0);
+        egui::CollapsingHeader::new("Full session details")
+            .default_open(false)
+            .show(ui, |ui| {
+                self.connection_comparison(ui);
+                #[cfg(windows)]
+                self.packet_monitor_controls(ui);
+                ui.add_space(12.0);
+                self.telemetry(ui);
+            });
+    }
+
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
+        if self.glance_mode {
+            self.glance_live_dashboard(ui);
+            return;
+        }
         dashboard_ui::page_heading(ui, &format!("{} · Live session", self.session_game()));
         self.connection_comparison(ui);
         #[cfg(windows)]
@@ -3417,6 +3567,14 @@ impl Dashboard {
 
 impl eframe::App for Dashboard {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.pin_pending {
+            self.pin_pending = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pin {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            }));
+        }
         if ctx.input(|input| input.viewport().close_requested())
             && (self.capture.is_some() || self.saving.is_some())
         {
@@ -3465,6 +3623,15 @@ impl eframe::App for Dashboard {
                         } else {
                             egui::WindowLevel::Normal
                         }));
+                        if let Some(root) = &self.workspace {
+                            if let Err(error) = fs::write(
+                                root.join("work/packetboss-always-on-top.txt"),
+                                self.pin.to_string(),
+                            ) {
+                                self.message =
+                                    format!("Could not save always-on-top preference: {error}");
+                            }
+                        }
                     }
                     if ui.button("Minimize to taskbar").on_hover_text("Keep monitoring in the background.").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -3620,6 +3787,14 @@ fn network_check_labels(probes: &[Probe], end: Timestamp) -> [(&'static str, Str
         };
         (["Router", "ISP hops", "Public targets"][i], value)
     })
+}
+
+fn preference_enabled(workspace: Option<&Path>, name: &str) -> bool {
+    workspace
+        .map(|root| root.join(format!("work/packetboss-{name}.txt")))
+        .and_then(|path| fs::read_to_string(path).ok())
+        .map(|value| value.trim() != "false")
+        .unwrap_or(true)
 }
 
 fn format_ms(ms: Option<f64>) -> String {
