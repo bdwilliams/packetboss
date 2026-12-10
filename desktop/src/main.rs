@@ -1134,7 +1134,9 @@ impl Dashboard {
         {
             return;
         }
-        let capture = self.capture.as_ref()?;
+        let Some(capture) = self.capture.as_ref() else {
+            return;
+        };
         let stamp = capture.stamp.clone();
         let folder = std::env::temp_dir().join(format!(
             "PacketBoss-PktMon-{}",

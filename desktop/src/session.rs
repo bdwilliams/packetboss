@@ -61,7 +61,7 @@ fn append_windows_netstat_sockets(result: &mut LocalDiscovery) {
         if !pids.contains(&pid) {
             continue;
         }
-        let proto = match parts.first().map(|value| value.as_str()) {
+        let proto = match parts.first().copied() {
             Some("TCP") => "tcp",
             Some("UDP") => "udp",
             _ => continue,
