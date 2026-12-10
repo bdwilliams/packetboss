@@ -257,6 +257,7 @@ struct Dashboard {
     router_status: String,
     router_online: Option<bool>,
     router_last_verified: Option<Timestamp>,
+    router_live_verified: Option<Timestamp>,
     message: String,
     last_refresh: Instant,
     view: View,
@@ -440,6 +441,7 @@ impl Dashboard {
             router_status: String::new(),
             router_online: None,
             router_last_verified,
+            router_live_verified: None,
             last_refresh: Instant::now() - Duration::from_secs(5),
             view: View::Live,
             pin,
@@ -964,6 +966,7 @@ impl Dashboard {
 
     fn router_verified(&mut self, time: Timestamp) {
         self.router_online = Some(true);
+        self.router_live_verified = Some(time);
         if self
             .router_last_verified
             .is_none_or(|last| (time - last).num_minutes() >= 5)

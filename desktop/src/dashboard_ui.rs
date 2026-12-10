@@ -343,7 +343,7 @@ impl Dashboard {
             .any(|probe| (0..=10).contains(&(now - probe.time).num_seconds()));
         let router_ready = self.router_online == Some(true)
             && self
-                .router_last_verified
+                .router_live_verified
                 .is_some_and(|time| (0..=15).contains(&(now - time).num_seconds()));
         let ready = |enabled| {
             if enabled {
