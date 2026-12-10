@@ -2085,15 +2085,36 @@ impl Dashboard {
                 panel()
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            let (dot, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 4.0, color);
-                            ui.label(
-                                RichText::new(format!("Call of Duty · {label}"))
-                                    .color(color)
-                                    .strong(),
-                            );
+                        let offer_match = self.cod_running == Some(true)
+                            && self.capture.is_none() && self.external.is_none();
+                        let available = self.settings.is_some()
+                            && self.probe_engine.is_some() && self.saving.is_none();
+                        let mut confirm = false;
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if offer_match {
+                                confirm = ui.add_enabled(
+                                    available,
+                                    egui::Button::new(
+                                        RichText::new("I’m in a match").size(16.0).strong().color(BACKGROUND),
+                                    ).min_size(vec2(142.0, 34.0)).fill(MINT),
+                                ).on_hover_text("Start recording and keep it open until you finish the session.").clicked();
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let (dot, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 4.0, color);
+                                ui.add(egui::Label::new(
+                                    RichText::new(format!("Call of Duty · {label}")).color(color).strong(),
+                                ).truncate());
+                            });
                         });
+                        if confirm {
+                            self.start();
+                            if self.capture.is_some() {
+                                self.manual_cod_match = true;
+                                self.add_event("Match manually confirmed".into(), Severity::Info,
+                                    "Recording began at the player's request. Waiting for router evidence to identify the server.".into());
+                            }
+                        }
                         ui.label(RichText::new(detail).small().color(MUTED));
                         if self.capture.is_none() && !self.packet_monitor_status.is_empty() {
                             ui.label(RichText::new(&self.packet_monitor_status).small().color(MUTED));
@@ -2119,17 +2140,6 @@ impl Dashboard {
                                 Severity::Info,
                                 "The player confirmed gameplay continued after the router signal went quiet. Recording will continue until finished manually.".into(),
                             );
-                        }
-                        if self.cod_running == Some(true) && self.capture.is_none() && self.external.is_none() {
-                            let available = self.settings.is_some() && self.probe_engine.is_some() && self.saving.is_none();
-                            if ui.add_enabled(available, egui::Button::new("I’m in a match")).clicked() {
-                                self.start();
-                                if self.capture.is_some() {
-                                    self.manual_cod_match = true;
-                                    self.add_event("Match manually confirmed".into(), Severity::Info,
-                                        "Recording began at the player's request. Waiting for router evidence to identify the server.".into());
-                                }
-                            }
                         }
                     })
                     .response
