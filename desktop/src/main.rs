@@ -273,6 +273,8 @@ struct Dashboard {
     cod_ocr_status: String,
     #[cfg(windows)]
     cod_ocr_failed: bool,
+    #[cfg(windows)]
+    cod_ocr_phase: Option<(Timestamp, &'static str)>,
     auto_suppressed: Option<String>,
     manual_cod_match: bool,
     events: Vec<Event>,
@@ -465,6 +467,8 @@ impl Dashboard {
             cod_ocr_status: String::new(),
             #[cfg(windows)]
             cod_ocr_failed: false,
+            #[cfg(windows)]
+            cod_ocr_phase: None,
             auto_suppressed: None,
             manual_cod_match: false,
             events: Vec::new(),
@@ -2116,6 +2120,13 @@ impl Dashboard {
                             }
                         }
                         ui.label(RichText::new(detail).small().color(MUTED));
+                        if self.cod_ocr_enabled && self.capture.is_none() {
+                            if let Some((_, phase)) = self.cod_ocr_phase.filter(|(time, _)| {
+                                (0..=5).contains(&(monitor::now() - *time).num_seconds())
+                            }) {
+                                ui.label(RichText::new(format!("Game screen · {phase}")).small().color(TEAL));
+                            }
+                        }
                         if self.capture.is_none() && !self.packet_monitor_status.is_empty() {
                             ui.label(RichText::new(&self.packet_monitor_status).small().color(MUTED));
                         }
@@ -2216,6 +2227,9 @@ impl Dashboard {
                         "Collector running · waiting for readable Call of Duty telemetry.".into();
                 }
                 cod_overlay::Reading::Ready => {}
+                cod_overlay::Reading::Phase(time, label) => {
+                    self.cod_ocr_phase = Some((time, label));
+                }
                 cod_overlay::Reading::Error(error) => {
                     self.cod_ocr_status = error;
                     self.cod_ocr_failed = true;
@@ -2575,9 +2589,16 @@ impl Dashboard {
             };
             let game = |ui: &mut egui::Ui| {
                 ui.strong("Server path latency");
+                if let Some(target) = target {
+                    ui.label(RichText::new(format!("Match endpoint · {}:{}", target.address, target.port)).small().monospace());
+                }
                 metric(&mut *ui, primary_latency.clone(), primary_source, MINT);
                 ui.label(
-                    RichText::new(format!("Direct probe from this PC · {direct_ping}"))
+                    RichText::new(match target {
+                        Some(target) if target.tcp => format!("PC checks · ICMP {} / TCP {}:{} · {direct_ping}", target.address, target.address, target.port),
+                        Some(target) => format!("PC check · ICMP {} · {direct_ping}", target.address),
+                        None => format!("PC check · {direct_ping}"),
+                    })
                         .small()
                         .color(MUTED),
                 )

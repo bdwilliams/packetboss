@@ -98,9 +98,18 @@ public static class OverlayWindow {
         } finally { $crop.Dispose() }
     }
 
+    function Overlay-Phase($text) {
+        if ($text -match '(?i)\b(?:SIGNING IN|CONNECTING TO ONLINE SERVICES|FETCHING ONLINE PROFILE)\b') { return 'signing-in' }
+        if ($text -match '(?i)\b(?:SEARCHING FOR (?:A )?MATCH|LOOKING FOR (?:A )?MATCH|MATCHMAKING IN PROGRESS)\b') { return 'matchmaking' }
+        if ($text -match '(?i)\b(?:WAITING FOR (?:MORE )?PLAYERS|MATCH STARTING IN)\b') { return 'pregame' }
+        return ''
+    }
+
     function Read-Overlay($image) {
         $result = Recognize-Image $image
         $text = ($result.Lines | ForEach-Object { $_.Text }) -join ' '
+        $phase = Overlay-Phase $text
+        if ($phase -ne '') { [Console]::WriteLine("PHASE|" + $phase) }
         $latency = [regex]::Match($text, '(?i)\b(?:PING|SERVER\s+LATENCY)\s*[:|]?\s*(\d{1,4}(?:[.,]\d+)?)\s*MS\b')
         $loss = Parse-Loss $text
         if ($loss -eq '') {
@@ -138,6 +147,12 @@ public static class OverlayWindow {
 
     # Exercise WinRT initialization and recognition without capturing a user's screen.
     if ($env:PACKETBOSS_OCR_SELF_TEST -eq '1') {
+        if ((Overlay-Phase 'SEARCHING FOR A MATCH') -ne 'matchmaking' -or
+            (Overlay-Phase 'WAITING FOR MORE PLAYERS') -ne 'pregame' -or
+            (Overlay-Phase 'FETCHING ONLINE PROFILE') -ne 'signing-in' -or
+            (Overlay-Phase 'PING: 20 MS') -ne '') {
+            throw 'Overlay phase recognition self-test failed'
+        }
         $image = [Drawing.Bitmap]::new(1200, 90)
         $graphics = [Drawing.Graphics]::FromImage($image)
         $font = [Drawing.Font]::new('Arial', 32)

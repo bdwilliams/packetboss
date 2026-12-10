@@ -61,6 +61,7 @@ impl Latest {
 
 pub enum Reading {
     Ready,
+    Phase(Timestamp, &'static str),
     Sample(Sample),
     Error(String),
 }
@@ -69,6 +70,15 @@ impl Reading {
     fn parse(line: &str, time: Timestamp) -> Option<Self> {
         if line == "READY" {
             return Some(Self::Ready);
+        }
+        if let Some(phase) = line.strip_prefix("PHASE|") {
+            let label = match phase {
+                "signing-in" => "Signing in",
+                "matchmaking" => "Searching for a match",
+                "pregame" => "Waiting for players",
+                _ => return None,
+            };
+            return Some(Self::Phase(time, label));
         }
         if let Some(message) = line.strip_prefix("ERROR|") {
             return Some(Self::Error(message.into()));

@@ -12,6 +12,10 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.54] - 2026-12-10
+
+- Put the manual match button on the right of the Call of Duty banner. Show optional pregame OCR hints and label the destination and protocol of direct server probes.
+
 ## [3.0.0-alpha.53] - 2026-12-10
 
 - Keep a Call of Duty session open when repeated traffic supports a replacement endpoint. Allow 40 seconds before marking the match uncertain to avoid flicker during short router gaps.
