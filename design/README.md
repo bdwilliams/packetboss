@@ -6,6 +6,10 @@ Glance mode for the second monitor is specified in [glance-mode.md](glance-mode.
 
 The [live and standby design board](live-and-standby-mockup.png) shows both states in one image. Live compares game-reported latency and loss with independent server probes above the chart and recent events. Standby pairs the radar with collector readiness and expandable diagnostics. All readings are illustrative.
 
+## Waiting for a game mockup
+
+The [waiting screen mockup](waiting-for-game-mockup.png) uses flat charcoal surfaces, a compact network status strip, and collector readiness rows. The manual match button stays on the right. Latency values are illustrative. Generated with the built-in image tool for a compact second-monitor window.
+
 ## Earlier concepts
 
 The approved concept groups the likely gameplay endpoint, recent probe metrics, aligned charts, and the session event list in one view. The numbers and address in the artwork are examples. In the app, public probe RTT refers to the named probe targets. Direct endpoint ICMP belongs in server details.
