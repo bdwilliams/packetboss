@@ -352,19 +352,28 @@ impl Dashboard {
                 ("Waiting", MUTED)
             }
         };
-        let router = match (
-            self.settings.is_some(),
-            self.router_online,
-            self.router_last_verified,
-        ) {
-            (false, _, _) => ("Check setup", AMBER),
-            (_, Some(true), _) if router_ready => ("Ready", MINT),
-            (_, Some(true), _) => ("Sample stale", AMBER),
-            (_, Some(false), _) => ("Connection failed", AMBER),
-            (_, None, Some(_)) => ("Previously verified", MUTED),
-            (_, None, None) => ("Waiting for router", MUTED),
+        let router = if !self.router_enrichment {
+            ("Optional · off", MUTED)
+        } else {
+            match (
+                self.settings.is_some(),
+                self.router_online,
+                self.router_last_verified,
+            ) {
+                (false, _, _) => ("Check setup", AMBER),
+                (_, Some(true), _) if router_ready => ("Ready", MINT),
+                (_, Some(true), _) => ("Sample stale", AMBER),
+                (_, Some(false), _) => ("Connection failed", AMBER),
+                (_, None, Some(_)) => ("Previously verified", MUTED),
+                (_, None, None) => ("Waiting for router", MUTED),
+            }
         };
-        let router_detail = if self.settings.is_none() {
+        let router_detail = if !self.router_enrichment {
+            format!(
+                "PC-first mode. {}",
+                self.pc_detection_status
+            )
+        } else if self.settings.is_none() {
             self.message.clone()
         } else if self.router_online.is_none() {
             self.router_last_verified.map_or_else(
@@ -405,7 +414,15 @@ impl Dashboard {
             };
             let rows = [
                 ("Network probes", ready(probes_ready)),
-                ("Router connection", router),
+                (
+                    "PC game discovery",
+                    if self.local_discovery.game_processes.is_empty() {
+                        ("Waiting", MUTED)
+                    } else {
+                        ("Watching", MINT)
+                    },
+                ),
+                ("Router enrichment", router),
                 ("Game OCR", (ocr, MUTED)),
                 ("Server probes", server),
             ];
@@ -418,8 +435,10 @@ impl Dashboard {
                     ui.label(RichText::new(value).color(color));
                 })
                 .response
-                .on_hover_text(if label == "Router connection" {
-                    &router_detail
+                .on_hover_text(if label == "Router enrichment" {
+                    router_detail.as_str()
+                } else if label == "PC game discovery" {
+                    self.pc_detection_status.as_str()
                 } else {
                     value
                 });

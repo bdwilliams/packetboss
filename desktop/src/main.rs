@@ -14,6 +14,7 @@ mod monitor;
 #[cfg(windows)]
 mod packet_monitor;
 mod server;
+mod router_wizard;
 mod session;
 #[cfg(windows)]
 mod startup;
@@ -207,9 +208,15 @@ struct Dashboard {
     packet_monitor_elevated: bool,
     session_candidates: BTreeSet<String>,
     auto_detect: bool,
+    router_enrichment: bool,
+    router_wizard: router_wizard::RouterWizard,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
     last_auto_poll: Instant,
     last_router_observation: Option<Timestamp>,
+    last_pc_observation: Option<Timestamp>,
+    pc_flow_ticks: BTreeMap<String, u64>,
+    pc_detection_status: String,
+    pc_game_streak: u8,
     local_discovery: session::LocalDiscovery,
     local_discovery_status: String,
     local_discovery_request: Option<mpsc::Receiver<Result<session::LocalDiscovery, String>>>,
@@ -344,6 +351,7 @@ impl Dashboard {
             preference_enabled(workspace.as_deref(), "full-packet-capture");
         let glance_mode = preference_enabled(workspace.as_deref(), "glance-mode");
         let pin = preference_enabled(workspace.as_deref(), "always-on-top");
+        let router_enrichment = router_enrichment_enabled(workspace.as_deref());
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -383,9 +391,15 @@ impl Dashboard {
             packet_monitor_elevated: packet_monitor::elevated(),
             session_candidates: BTreeSet::new(),
             auto_detect: true,
+            router_enrichment,
+            router_wizard: router_wizard::RouterWizard::default(),
             auto_poll: None,
             last_auto_poll: Instant::now() - monitor::ROUTER_POLL_INTERVAL,
             last_router_observation: None,
+            last_pc_observation: None,
+            pc_flow_ticks: BTreeMap::new(),
+            pc_detection_status: "Watching this PC for game traffic.".into(),
+            pc_game_streak: 0,
             local_discovery: session::LocalDiscovery::default(),
             local_discovery_status: "Waiting for first local process/socket scan.".into(),
             local_discovery_request: None,
@@ -510,6 +524,24 @@ impl Dashboard {
                     );
                     self.local_discovery = discovery;
                     self.local_discovery_request = None;
+                    let time = monitor::now();
+                    let rows = session::endpoints_from_local(
+                        &self.local_discovery,
+                        self.game_profile,
+                        self.game_port,
+                        time,
+                        &mut self.pc_flow_ticks,
+                    );
+                    self.last_pc_observation = Some(time);
+                    if self.capture.is_none() && self.external.is_none() {
+                        self.endpoints = rows.clone();
+                        let status = if rows.is_empty() {
+                            "Watching this PC for game traffic"
+                        } else {
+                            "Watching game sockets on this PC"
+                        };
+                        self.process_auto_detection(time, rows, status, false);
+                    }
                 }
                 Ok(Err(error)) => {
                     self.local_discovery_status = error;
@@ -687,11 +719,18 @@ impl Dashboard {
                 self.message = error;
             }
         }
+        let time = monitor::now();
         if let Some(capture) = &self.capture {
-            if let Ok(snapshot) = capture.snapshot.lock() {
-                self.endpoints = snapshot.endpoints.iter().cloned().collect();
-                self.router_status = snapshot.router_status.clone();
-                router_polled = snapshot.router_polled;
+            if self.router_enrichment {
+                if let Ok(snapshot) = capture.snapshot.lock() {
+                    self.endpoints = snapshot.endpoints.iter().cloned().collect();
+                    self.router_status = snapshot.router_status.clone();
+                    router_polled = snapshot.router_polled;
+                }
+            } else {
+                self.endpoints = self.ingest_pc_endpoints(time);
+                self.router_status = self.pc_detection_status.clone();
+                router_polled = self.last_pc_observation;
             }
             self.external = None;
         } else if let Some(root) = &self.workspace {
@@ -705,11 +744,18 @@ impl Dashboard {
                 self.endpoints = archive::capture_endpoints(root, stamp, true);
                 self.router_status = "Existing capture".into();
             } else {
-                self.endpoints.clear();
+                self.endpoints = self.ingest_pc_endpoints(time);
+                if !self.router_enrichment {
+                    self.router_status = self.pc_detection_status.clone();
+                } else {
+                    self.endpoints.clear();
+                }
             }
         }
-        let time = monitor::now();
-        if self.capture.is_some() && !self.router_status.is_empty() {
+        if self.capture.is_some()
+            && self.router_enrichment
+            && !self.router_status.is_empty()
+        {
             if self.router_status == "Router connected" {
                 if let Some(polled) = router_polled {
                     self.router_verified(polled);
@@ -720,8 +766,16 @@ impl Dashboard {
         }
         if self.capture.is_none() && !self.close_after_save {
             self.watch_idle();
-        } else if let Some(polled) =
-            router_polled.filter(|poll| Some(*poll) != self.last_router_observation)
+        } else if let Some(polled) = router_polled
+            .filter(|poll| Some(*poll) != self.last_router_observation)
+            .or_else(|| {
+                if self.router_enrichment {
+                    None
+                } else {
+                    self.last_pc_observation
+                        .filter(|poll| Some(*poll) != self.last_router_observation)
+                }
+            })
         {
             self.last_router_observation = Some(polled);
             let activity = self.watch.observe(polled, &self.endpoints);
@@ -757,8 +811,18 @@ impl Dashboard {
                     .as_mut()
                     .is_some_and(|session| session.quiet(polled, &activity, &poll_rows))
             {
-                self.add_event("Automatic recording ended".into(), Severity::Info,
-                    format!("The router no longer showed traffic refreshes for the detected game endpoint for at least {} seconds.", session::QUIET_SECONDS));
+                let detail = if self.router_enrichment {
+                    format!(
+                        "The router no longer showed traffic refreshes for the detected game endpoint for at least {} seconds.",
+                        session::QUIET_SECONDS
+                    )
+                } else {
+                    format!(
+                        "This PC no longer showed active game sockets for the detected endpoint for at least {} seconds.",
+                        session::QUIET_SECONDS
+                    )
+                };
+                self.add_event("Automatic recording ended".into(), Severity::Info, detail);
                 self.finish();
                 return;
             }
@@ -809,7 +873,8 @@ impl Dashboard {
         }
         if let Some(endpoint) = self.candidate.as_ref().filter(|_| self.capture.is_some()) {
             self.session_candidates.insert(endpoint.key());
-            if self.capture.is_some()
+            if self.router_enrichment
+                && self.capture.is_some()
                 && self.router_ping_request.is_none()
                 && self.last_router_server_ping.elapsed() >= Duration::from_secs(5)
             {
@@ -930,6 +995,201 @@ impl Dashboard {
         }
     }
 
+    fn ingest_pc_endpoints(&mut self, time: Timestamp) -> Vec<Endpoint> {
+        let rows = session::endpoints_from_local(
+            &self.local_discovery,
+            self.game_profile,
+            self.game_port,
+            time,
+            &mut self.pc_flow_ticks,
+        );
+        self.last_pc_observation = Some(time);
+        rows
+    }
+
+    fn process_auto_detection(
+        &mut self,
+        time: Timestamp,
+        rows: Vec<Endpoint>,
+        status_idle: &str,
+        from_router: bool,
+    ) {
+        if !self.auto_detect
+            || self.external.is_some()
+            || self.saving.is_some()
+            || self.capture.is_some()
+        {
+            return;
+        }
+        #[cfg(windows)]
+        if matches!(
+            self.game_profile,
+            GameProfile::Automatic | GameProfile::CallOfDuty
+        ) {
+            self.cod_running = session::call_of_duty_running();
+            self.last_cod_check = Some(Instant::now());
+        }
+        if from_router {
+            self.router_verified(time);
+        }
+        if !rows.is_empty() {
+            self.pc_game_streak = self.pc_game_streak.saturating_add(1);
+        }
+        if from_router {
+            self.router_status = "Watching router for game activity".into();
+        } else {
+            self.pc_detection_status = status_idle.into();
+            if !self.router_enrichment {
+                self.router_status = status_idle.into();
+            }
+        }
+        if self
+            .auto_suppressed
+            .as_ref()
+            .is_some_and(|key| !rows.iter().any(|row| row.key() == *key))
+        {
+            self.auto_suppressed = None;
+        }
+        let activity = self.watch.observe(time, &rows);
+        if let Some(endpoint) = self.watch.preferred(&activity) {
+            if self.auto_suppressed.as_ref() == Some(&endpoint.key()) {
+                return;
+            }
+            if !self.auto_capture_allowed(endpoint) {
+                let message =
+                    "Call of Duty process not running · skipped auto-recording".to_string();
+                if from_router {
+                    self.router_status = message;
+                } else {
+                    self.pc_detection_status = message;
+                }
+                return;
+            }
+            let detail = if from_router {
+                format!(
+                    "Repeated router activity with {} triggered the capture.",
+                    endpoint.key()
+                )
+            } else {
+                format!(
+                    "Repeated game socket activity on this PC for {} triggered the capture.",
+                    endpoint.key()
+                )
+            };
+            self.start();
+            if self.capture.is_some() {
+                self.auto_session = Some(session::AutomaticSession {
+                    endpoint: endpoint.clone(),
+                    last_active: time,
+                });
+                self.candidate = Some(endpoint.clone());
+                self.session_candidates.insert(endpoint.key());
+                self.add_event("Game detected".into(), Severity::Info, detail);
+            }
+            return;
+        }
+        if activity.len() > 1 {
+            let message = "Multiple active endpoints · waiting for a clearer match".to_string();
+            if from_router {
+                self.router_status = message;
+            } else {
+                self.pc_detection_status = message.clone();
+                if !self.router_enrichment {
+                    self.router_status = message;
+                }
+            }
+        } else if !rows.is_empty() {
+            let message = "Game traffic seen · identifying server".to_string();
+            if from_router {
+                self.router_status = message;
+            } else {
+                self.pc_detection_status = message.clone();
+                if !self.router_enrichment {
+                    self.router_status = message;
+                }
+            }
+        } else if session::local_game_active(
+            &self.local_discovery,
+            self.game_profile,
+            self.game_port,
+        ) {
+            self.pc_game_streak = self.pc_game_streak.saturating_add(1);
+            self.try_pc_only_auto_start(time);
+        } else {
+            self.pc_game_streak = 0;
+        }
+    }
+
+    #[cfg(windows)]
+    fn maybe_auto_confirm_server(&mut self) {
+        if self.capture.is_none()
+            || self.candidate.is_some()
+            || !self.packet_monitor_elevated
+            || self.packet_monitor_request.is_some()
+            || self.full_packet_capture.is_some()
+            || !matches!(
+                self.game_profile,
+                GameProfile::Automatic | GameProfile::CallOfDuty
+            )
+        {
+            return;
+        }
+        let capture = self.capture.as_ref()?;
+        let stamp = capture.stamp.clone();
+        let folder = std::env::temp_dir().join(format!(
+            "PacketBoss-PktMon-{}",
+            monitor::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let (sender, receiver) = mpsc::channel();
+        self.packet_monitor_request = Some(receiver);
+        self.packet_monitor_status = "Identifying Call of Duty server from this PC…".into();
+        std::thread::spawn(move || {
+            let _ = sender.send((stamp, packet_monitor::capture(&folder)));
+        });
+    }
+
+    fn try_pc_only_auto_start(&mut self, time: Timestamp) {
+        if self.pc_game_streak < 2
+            || !session::local_game_active(
+                &self.local_discovery,
+                self.game_profile,
+                self.game_port,
+            )
+            || !self.auto_capture_allowed_by_process()
+        {
+            return;
+        }
+        self.pc_detection_status =
+            "Call of Duty traffic on this PC · starting capture while identifying server".into();
+        if !self.router_enrichment {
+            self.router_status = self.pc_detection_status.clone();
+        }
+        self.start();
+        if self.capture.is_some() {
+            self.add_event(
+                "Game detected".into(),
+                Severity::Info,
+                "Game process and local game port activity on this PC triggered the capture. Packet Monitor may identify the server when available.".into(),
+            );
+            #[cfg(windows)]
+            self.maybe_auto_confirm_server();
+        }
+        let _ = time;
+    }
+
+    fn auto_capture_allowed_by_process(&self) -> bool {
+        #[cfg(windows)]
+        {
+            if matches!(
+                self.game_profile,
+                GameProfile::Automatic | GameProfile::CallOfDuty
+            ) {
+                return self.cod_running == Some(true);
+            }
+        }
+        true
+    }
+
     fn watch_idle(&mut self) {
         if let Some(result) = self.auto_poll.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
@@ -943,58 +1203,12 @@ impl Dashboard {
                     {
                         match result {
                             Ok(rows) => {
-                                #[cfg(windows)]
-                                if matches!(
-                                    profile,
-                                    GameProfile::Automatic | GameProfile::CallOfDuty
-                                ) {
-                                    self.cod_running = session::call_of_duty_running();
-                                    self.last_cod_check = Some(Instant::now());
-                                }
-                                self.router_verified(time);
-                                self.router_status = "Watching router for game activity".into();
-                                if self
-                                    .auto_suppressed
-                                    .as_ref()
-                                    .is_some_and(|key| !rows.iter().any(|row| row.key() == *key))
-                                {
-                                    self.auto_suppressed = None;
-                                }
-                                let activity = self.watch.observe(time, &rows);
-                                if let Some(endpoint) = self.watch.preferred(&activity) {
-                                    if self.auto_suppressed.as_ref() == Some(&endpoint.key()) {
-                                        // Suppressed after a false positive.
-                                    } else if !self.auto_capture_allowed(endpoint) {
-                                        self.router_status =
-                                            "Call of Duty process not running · skipped auto-recording".into();
-                                    } else {
-                                        self.start();
-                                        if self.capture.is_some() {
-                                            self.auto_session =
-                                                Some(session::AutomaticSession {
-                                                    endpoint: endpoint.clone(),
-                                                    last_active: time,
-                                                });
-                                            self.candidate = Some(endpoint.clone());
-                                            self.session_candidates.insert(endpoint.key());
-                                            self.add_event(
-                                                "Game detected".into(),
-                                                Severity::Info,
-                                                format!(
-                                                    "Repeated router activity with {} triggered the capture.",
-                                                    endpoint.key()
-                                                ),
-                                            );
-                                        }
-                                    }
-                                } else if activity.len() > 1 {
-                                    self.router_status =
-                                        "Multiple active endpoints · waiting for a clearer match"
-                                            .into();
-                                } else if !rows.is_empty() {
-                                    self.router_status =
-                                        "Game traffic seen · identifying server".into();
-                                }
+                                self.process_auto_detection(
+                                    time,
+                                    rows,
+                                    "Watching router for game activity",
+                                    true,
+                                );
                             }
                             Err(error) => {
                                 self.router_online = Some(false);
@@ -1009,7 +1223,8 @@ impl Dashboard {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if self.capture.is_some()
+        if !self.router_enrichment
+            || self.capture.is_some()
             || self.external.is_some()
             || self.saving.is_some()
             || !self.auto_detect
@@ -1066,6 +1281,7 @@ impl Dashboard {
                 root,
                 settings.clone().for_game(self.game_profile, self.game_port),
                 probes,
+                self.router_enrichment,
             ) {
                 Ok(capture) => {
                     self.auto_poll = None;
@@ -1475,7 +1691,7 @@ impl Dashboard {
     }
 
     fn request_router_server_ping(&mut self, address: Ipv4Addr) {
-        if self.router_ping_request.is_some() {
+        if !self.router_enrichment || self.router_ping_request.is_some() {
             return;
         }
         let (Some(root), Some(settings)) = (&self.workspace, &self.settings) else {
@@ -2105,6 +2321,41 @@ impl Dashboard {
                     self.watch = session::GameWatch::default();
                 }
             });
+            ui.separator();
+            ui.label(RichText::new("Server detection").strong());
+            ui.label(
+                RichText::new("PC-first: local game sockets, direct probes, and (on Windows) Packet Monitor.")
+                    .small()
+                    .color(MUTED),
+            );
+            if ui
+                .checkbox(
+                    &mut self.router_enrichment,
+                    "Router enrichment (SSH conntrack)",
+                )
+                .on_hover_text(
+                    "Optional. Read game flows from your router and ICMP from the WAN side when the PC cannot reach the server.",
+                )
+                .changed()
+            {
+                if let Some(root) = &self.workspace {
+                    let value = if self.router_enrichment { "true" } else { "false" };
+                    if let Err(error) = fs::write(
+                        root.join("work/packetboss-router-enrichment.txt"),
+                        value,
+                    ) {
+                        self.message =
+                            format!("Could not save router enrichment preference: {error}");
+                    }
+                }
+            }
+            if ui.button("Set up router SSH…").clicked() {
+                if let Some(settings) = &self.settings {
+                    self.router_wizard.open_with_settings(settings);
+                } else {
+                    self.message = "Workspace settings are not available.".into();
+                }
+            }
             if ui
                 .checkbox(&mut self.auto_locate, "Auto-locate servers")
                 .on_hover_text(
@@ -3408,7 +3659,16 @@ impl Dashboard {
             let udp_flow: Option<String> = None;
             let rows = [
                 ("Network probes", "2 s", age(latest_probe), format!("{} retained samples", self.probes.len())),
-                ("Router conntrack", "4 s", age(self.last_router_observation), self.router_status.clone()),
+                (
+                    "Router conntrack",
+                    "4 s",
+                    age(self.last_router_observation),
+                    if self.router_enrichment {
+                        self.router_status.clone()
+                    } else {
+                        "Optional. Enable router enrichment in Settings to use SSH.".into()
+                    },
+                ),
                 ("Direct game server", "1 s", age(latest_server), format!("{} attempts retained", self.server_probe_history.len())),
                 ("Router ICMP to server", "5 s", router_ping.clone().unwrap_or_else(|| "idle".into()), router_ping.unwrap_or_else(|| "Waiting for a detected server.".into())),
                 ("UDP flow RTT", "30 s", udp_flow.clone().unwrap_or_else(|| "no sample".into()), udp_flow.unwrap_or_else(|| {
@@ -3592,6 +3852,13 @@ impl eframe::App for Dashboard {
             }
             self.message = "Saving session before closing…".into();
         }
+        self.router_wizard.ui(
+            ctx,
+            self.workspace.as_deref(),
+            &mut self.settings,
+            &mut self.router_enrichment,
+            &mut self.message,
+        );
         self.refresh();
         if self.close_after_save {
             if self.saving.is_none() {
@@ -3794,6 +4061,19 @@ fn network_check_labels(probes: &[Probe], end: Timestamp) -> [(&'static str, Str
         };
         (["Router", "ISP hops", "Public targets"][i], value)
     })
+}
+
+fn router_enrichment_enabled(workspace: Option<&Path>) -> bool {
+    let Some(root) = workspace else {
+        return false;
+    };
+    let flag = root.join("work/packetboss-router-enrichment.txt");
+    if let Ok(value) = fs::read_to_string(&flag) {
+        return value.trim() == "true";
+    }
+    let work = root.join("work");
+    let settings = monitor::Settings::read(root).unwrap_or_default();
+    monitor::router_ssh_configured(&work, &settings)
 }
 
 fn preference_enabled(workspace: Option<&Path>, name: &str) -> bool {

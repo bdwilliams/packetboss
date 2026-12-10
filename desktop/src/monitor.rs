@@ -83,7 +83,7 @@ impl GameProfile {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(skip)]
@@ -148,6 +148,13 @@ impl Settings {
             }
         }
         self
+    }
+
+    pub fn write(workspace: &Path, settings: &Self) -> Result<(), String> {
+        let work = workspace.join("work");
+        fs::create_dir_all(&work).map_err(|error| error.to_string())?;
+        let json = serde_json::to_string_pretty(settings).map_err(|error| error.to_string())?;
+        fs::write(work.join("packetboss-settings.json"), json).map_err(|error| error.to_string())
     }
 
     pub fn read(workspace: &Path) -> Result<Self, String> {
@@ -285,7 +292,12 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(workspace: &Path, settings: Settings, probes: &ProbeEngine) -> io::Result<Self> {
+    pub fn start(
+        workspace: &Path,
+        settings: Settings,
+        probes: &ProbeEngine,
+        router_enrichment: bool,
+    ) -> io::Result<Self> {
         let started = now();
         let stamp = started.format("%Y-%m-%d_%H%M%S-%3f").to_string();
         let output = workspace.join("outputs");
@@ -298,13 +310,17 @@ impl Capture {
         let reader_snapshot = Arc::clone(&snapshot);
         let reader_stop = Arc::clone(&stop);
         let work = workspace.join("work");
-        let workers = vec![thread::spawn(move || {
-            if let Err(error) =
-                sample_router(settings, work, endpoint, &reader_snapshot, &reader_stop)
-            {
-                reader_snapshot.lock().unwrap().router_status = error.to_string();
-            }
-        })];
+        let workers = if router_enrichment {
+            vec![thread::spawn(move || {
+                if let Err(error) =
+                    sample_router(settings, work, endpoint, &reader_snapshot, &reader_stop)
+                {
+                    reader_snapshot.lock().unwrap().router_status = error.to_string();
+                }
+            })]
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             started,
             stamp,
@@ -705,6 +721,38 @@ fn sample_router(
         sleep_until(stop, started + ROUTER_POLL_INTERVAL);
     }
     Ok(())
+}
+
+pub fn router_ssh_configured(work: &Path, settings: &Settings) -> bool {
+    let key = settings
+        .ssh_private_key
+        .as_ref()
+        .map(|path| work.join(path))
+        .unwrap_or_else(|| work.join("routeradmin_ed25519"));
+    let hosts = settings
+        .ssh_known_hosts
+        .as_ref()
+        .map(|path| work.join(path))
+        .unwrap_or_else(|| work.join("router_known_hosts"));
+    key.is_file() && hosts.is_file()
+}
+
+/// Verifies SSH, conntrack access, and client filter on the router.
+pub fn test_router_connection(work: &Path, settings: &Settings) -> Result<String, String> {
+    poll_router(work, settings, now()).map(|rows| {
+        if rows.is_empty() {
+            format!(
+                "Router SSH succeeded but no active {} flows matched {} yet. Play online or confirm the game PC IP.",
+                settings.transport, settings.client
+            )
+        } else {
+            format!(
+                "Router connected. Saw {} matching flow(s) for {}.",
+                rows.len(),
+                settings.client
+            )
+        }
+    })
 }
 
 pub fn poll_router(

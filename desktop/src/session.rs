@@ -1,5 +1,8 @@
-use crate::monitor::{Endpoint, Timestamp};
-use std::collections::{BTreeMap, VecDeque};
+use crate::monitor::{Endpoint, GameProfile, Timestamp};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    net::Ipv4Addr,
+};
 
 #[derive(Clone, Default)]
 pub struct LocalDiscovery {
@@ -32,7 +35,189 @@ pub fn discover_local_game() -> Result<LocalDiscovery, String> {
             result.sockets.push(value.to_owned());
         }
     }
+    #[cfg(windows)]
+    append_windows_netstat_sockets(&mut result);
     Ok(result)
+}
+
+#[cfg(windows)]
+fn append_windows_netstat_sockets(result: &mut LocalDiscovery) {
+    let pids: Vec<_> = result
+        .game_processes
+        .iter()
+        .filter_map(|entry| entry.split('|').next()?.parse::<u32>().ok())
+        .collect();
+    if pids.is_empty() {
+        return;
+    }
+    let Ok(output) = std::process::Command::new("netstat").args(["-ano"]).output() else {
+        return;
+    };
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        let Some(pid) = parts.last().and_then(|value| value.parse::<u32>().ok()) else {
+            continue;
+        };
+        if !pids.contains(&pid) {
+            continue;
+        }
+        let proto = match parts.first().map(|value| value.as_str()) {
+            Some("TCP") => "tcp",
+            Some("UDP") => "udp",
+            _ => continue,
+        };
+        let Some(local) = parts.get(1).copied() else {
+            continue;
+        };
+        let Some(remote) = parts.get(2).copied() else {
+            continue;
+        };
+        if remote == "*:*" || remote.contains('*') {
+            continue;
+        }
+        if let Some(socket) = format_socket_line(proto, local, remote) {
+            if !result.sockets.iter().any(|existing| existing == &socket) {
+                result.sockets.push(socket);
+            }
+        }
+    }
+}
+
+fn format_socket_line(proto: &str, local: &str, remote: &str) -> Option<String> {
+    Some(format!("SOCKET|{proto}|{local}|{remote}"))
+}
+
+fn parse_socket_endpoint(
+    line: &str,
+    profile: GameProfile,
+    port: u16,
+    time: Timestamp,
+) -> Option<Endpoint> {
+    let parts: Vec<_> = line.strip_prefix("SOCKET|")?.split('|').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let proto = parts[0];
+    let local = parts[1];
+    let remote = parts[2];
+    if remote == "*" || remote == "*:*" {
+        return None;
+    }
+    let local_port = local.rsplit(':').next()?.parse().ok()?;
+    let (address, remote_port) = parse_host_port(remote)?;
+    let game = match_game_socket(profile, port, proto, local_port, remote_port);
+    if game.is_none() && !matches_profile_transport(profile, port, proto, local_port, remote_port) {
+        return None;
+    }
+    Some(Endpoint {
+        game,
+        time,
+        address,
+        port: remote_port,
+        transport: proto.into(),
+        ttl: 30,
+        assured: true,
+        local_port: Some(local_port),
+        packets: None,
+        reply_packets: None,
+        bytes: None,
+        reply_bytes: None,
+    })
+}
+
+fn parse_host_port(value: &str) -> Option<(Ipv4Addr, u16)> {
+    let (host, port) = value.rsplit_once(':')?;
+    let address = host.parse().ok()?;
+    let port = port.parse().ok()?;
+    Some((address, port))
+}
+
+fn match_game_socket(
+    profile: GameProfile,
+    port: u16,
+    proto: &str,
+    local_port: u16,
+    remote_port: u16,
+) -> Option<GameProfile> {
+    if profile == GameProfile::Automatic {
+        return match (proto, local_port, remote_port) {
+            ("tcp", _, 25565) => Some(GameProfile::MinecraftJava),
+            ("udp", _, 19132) => Some(GameProfile::MinecraftBedrock),
+            ("udp", 3074, _) => Some(GameProfile::CallOfDuty),
+            _ => None,
+        };
+    }
+    if profile == GameProfile::CallOfDuty && proto == "udp" && local_port == 3074 {
+        return Some(GameProfile::CallOfDuty);
+    }
+    if matches_profile_transport(profile, port, proto, local_port, remote_port) {
+        return Some(profile);
+    }
+    None
+}
+
+fn matches_profile_transport(
+    profile: GameProfile,
+    port: u16,
+    proto: &str,
+    local_port: u16,
+    remote_port: u16,
+) -> bool {
+    match profile {
+        GameProfile::CallOfDuty => proto == "udp" && local_port == 3074,
+        GameProfile::MinecraftJava => proto == "tcp" && remote_port == 25565,
+        GameProfile::MinecraftBedrock => proto == "udp" && remote_port == 19132,
+        GameProfile::CustomTcp => proto == "tcp" && remote_port == port,
+        GameProfile::CustomUdp => proto == "udp" && remote_port == port,
+        GameProfile::Workspace | GameProfile::Automatic => false,
+    }
+}
+
+pub fn endpoints_from_local(
+    discovery: &LocalDiscovery,
+    profile: GameProfile,
+    port: u16,
+    time: Timestamp,
+    packet_ticks: &mut BTreeMap<String, u64>,
+) -> Vec<Endpoint> {
+    let mut endpoints = discovery
+        .sockets
+        .iter()
+        .filter_map(|line| parse_socket_endpoint(line, profile, port, time))
+        .collect::<Vec<_>>();
+    for endpoint in &mut endpoints {
+        let tick = packet_ticks.entry(endpoint.key()).or_insert(0);
+        *tick += 1;
+        endpoint.packets = Some(*tick);
+    }
+    endpoints
+}
+
+pub fn local_game_active(discovery: &LocalDiscovery, profile: GameProfile, port: u16) -> bool {
+    if discovery.game_processes.is_empty() {
+        return false;
+    }
+    match profile {
+        GameProfile::CallOfDuty | GameProfile::Automatic => discovery.sockets.iter().any(|line| {
+            line.starts_with("SOCKET|udp|")
+                && line.split('|').nth(2).is_some_and(|local| {
+                    local.rsplit(':').next().is_some_and(|p| p == "3074")
+                })
+        }),
+        GameProfile::MinecraftJava => discovery
+            .sockets
+            .iter()
+            .any(|line| line.contains(":25565")),
+        GameProfile::MinecraftBedrock => discovery
+            .sockets
+            .iter()
+            .any(|line| line.contains(":19132")),
+        GameProfile::CustomTcp | GameProfile::CustomUdp => discovery
+            .sockets
+            .iter()
+            .any(|line| line.ends_with(&format!(":{port}"))),
+        GameProfile::Workspace => !discovery.sockets.is_empty(),
+    }
 }
 
 pub const QUIET_SECONDS: i64 = 60;
@@ -252,6 +437,28 @@ impl AutomaticSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parses_local_tcp_socket_into_endpoint() {
+        let discovery = LocalDiscovery {
+            game_processes: vec!["1234|cod.exe".into()],
+            sockets: vec![
+                "SOCKET|udp|192.168.1.30:3074|203.0.113.42:3074".into(),
+            ],
+        };
+        let time = crate::monitor::now();
+        let mut ticks = BTreeMap::new();
+        let endpoints = endpoints_from_local(
+            &discovery,
+            GameProfile::CallOfDuty,
+            3074,
+            time,
+            &mut ticks,
+        );
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].address.to_string(), "203.0.113.42");
+        assert_eq!(endpoints[0].port, 3074);
+    }
+
     #[test]
     fn call_of_duty_requires_two_udp_refreshes_to_confirm_a_match() {
         let start = crate::monitor::now();
