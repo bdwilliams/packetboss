@@ -1657,23 +1657,15 @@ impl Dashboard {
         if already_reported {
             return;
         }
-        let recent: Vec<_> = self
-            .probes
-            .iter()
-            .filter(|probe| {
-                probe.method == Method::Icmp
-                    && (0..=10).contains(&(sample.time - probe.time).num_seconds())
-            })
-            .collect();
-        let misses = recent.iter().filter(|probe| probe.ms.is_none()).count();
         let latency = sample
             .latency
             .map_or_else(|| "unavailable".into(), |value| format!("{value:.0} ms"));
+        let evidence = network_check_labels(&self.probes, sample.time)
+            .map(|(name, value)| format!("{name} {value}"))
+            .join(", ");
         let detail = format!(
-            "Call of Duty overlay reported {loss:.1}% loss and {latency} latency at {}. Independent ICMP probes missed {misses} of {} in the preceding 10 seconds. {}",
+            "Call of Duty reported {loss:.1}% loss and {latency} latency at {}. Independent checks in the preceding 15 seconds: {evidence}.",
             sample.time.format("%H:%M:%S"),
-            recent.len(),
-            monitor::correlate_burst(&self.probes, sample.time)
         );
         self.add_event(
             "Game-reported packet loss".into(),
@@ -1828,21 +1820,9 @@ impl Dashboard {
         let game_loss: Option<(Timestamp, f64)> = None;
         let end = game_loss.map_or(now, |(time, _)| time);
         let start = end - chrono::Duration::seconds(15);
-        let mut checks = [(0_usize, 0_usize); 3];
-        for probe in self
-            .probes
-            .iter()
-            .filter(|probe| (start..=end).contains(&probe.time))
-        {
-            let group = match probe.target.as_str() {
-                "Router" => 0,
-                "ISPFirstHop" | "ISPUpstream" => 1,
-                _ => 2,
-            };
-            checks[group].0 += usize::from(probe.ms.is_none());
-            checks[group].1 += 1;
-        }
-
+        let checks = network_check_counts(&self.probes, end);
+        let missed: usize = checks.iter().map(|(missed, _)| missed).sum();
+        let total: usize = checks.iter().map(|(_, total)| total).sum();
         let target = self
             .candidate
             .as_ref()
@@ -1855,29 +1835,22 @@ impl Dashboard {
             Some(sample) if sample.ms.is_some() => {
                 format!("{} · {}", format_ms(sample.ms), sample.method.label())
             }
-            Some(_) => "No reply".into(),
+            Some(_) => "No probe response".into(),
             None if target.is_none() => "Server unconfirmed".into(),
             None => "Waiting for a fresh result".into(),
         };
-        let (missed, attempts) = self
-            .server_probe_history
-            .iter()
-            .filter(|sample| Some(sample.target) == target && (start..=end).contains(&sample.time))
-            .fold((0, 0), |(missed, total), sample| {
-                (missed + usize::from(sample.ms.is_none()), total + 1)
-            });
         let (summary, color) = match game_loss {
             None => ("Game loss reading unavailable", MUTED),
-            Some((_, 0.0)) if attempts == 0 => {
-                ("Game reports 0% loss · waiting for server probes", MUTED)
-            }
+            Some(_) if total == 0 => ("Waiting for independent network checks", MUTED),
             Some((_, 0.0)) if missed > 0 => {
-                ("Game reports 0% loss · some server probes missed", AMBER)
+                ("Game reports 0% loss · some network checks missed", AMBER)
             }
-            Some((_, 0.0)) => ("Game reports 0% loss · server probes replied", MINT),
-            Some(_) if missed > 0 => ("Game reports loss · some server probes also missed", AMBER),
-            Some(_) if attempts > 0 => ("Game reports loss · server probes replied", AMBER),
-            Some(_) => ("Game reports loss · waiting for server probes", AMBER),
+            Some((_, 0.0)) => (
+                "Game reports 0% loss · sampled network checks replied",
+                MINT,
+            ),
+            Some(_) if missed > 0 => ("Game reports loss · some network checks also missed", AMBER),
+            Some(_) => ("Game reports loss · sampled network checks replied", AMBER),
         };
         panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -1917,26 +1890,12 @@ impl Dashboard {
                 }
             };
             let probes = |ui: &mut egui::Ui| {
-                ui.strong("PacketBoss measures");
-                ui.columns(2, |columns| {
-                    metric(
-                        &mut columns[0],
-                        format_ms(direct.and_then(|sample| sample.ms)),
-                        "Server ping",
-                        MINT,
-                    );
-                    metric(
-                        &mut columns[1],
-                        if attempts == 0 {
-                            "—".into()
-                        } else {
-                            format!("{missed}/{attempts}")
-                        },
-                        "Server probes missed",
-                        ROUTER_BLUE,
-                    );
-                });
-                ui.label(RichText::new(direct_ping.as_str()).small().color(MUTED));
+                ui.strong("Independent network checks");
+                for (name, value) in network_check_labels(&self.probes, end) {
+                    ui.label(format!("{name} · {value}"));
+                }
+                ui.label(RichText::new(format!("Direct server check · {direct_ping}")).small().color(MUTED))
+                    .on_hover_text("ICMP or TCP response from the endpoint. An unanswered check provides no gameplay loss measurement.");
             };
             if ui.available_width() >= 640.0 {
                 ui.columns(2, |columns| {
@@ -1954,19 +1913,6 @@ impl Dashboard {
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new(summary).size(18.0).color(color).strong());
                 });
-            });
-            ui.collapsing("Network probe details", |ui| {
-                for (name, (missed, total)) in ["Router", "ISP hops", "Public targets"]
-                    .into_iter()
-                    .zip(checks)
-                {
-                    let status = if total == 0 {
-                        "No samples".into()
-                    } else {
-                        format!("{missed}/{total} checks missed")
-                    };
-                    ui.label(format!("{name} · {status}"));
-                }
             });
             let window = if game_loss.is_some() {
                 format!(
@@ -2995,6 +2941,37 @@ fn panel() -> Frame {
         .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(9)
         .inner_margin(12)
+}
+
+fn network_check_counts(probes: &[Probe], end: Timestamp) -> [(usize, usize); 3] {
+    let start = end - chrono::Duration::seconds(15);
+    let mut counts = [(0, 0); 3];
+    for probe in probes
+        .iter()
+        .filter(|probe| (start..=end).contains(&probe.time))
+    {
+        let group = match probe.target.as_str() {
+            "Router" => 0,
+            "ISPFirstHop" | "ISPUpstream" => 1,
+            _ => 2,
+        };
+        counts[group].0 += usize::from(probe.ms.is_none());
+        counts[group].1 += 1;
+    }
+    counts
+}
+
+fn network_check_labels(probes: &[Probe], end: Timestamp) -> [(&'static str, String); 3] {
+    let counts = network_check_counts(probes, end);
+    std::array::from_fn(|i| {
+        let (missed, total) = counts[i];
+        let value = if total == 0 {
+            "no samples".into()
+        } else {
+            format!("{missed}/{total} missed")
+        };
+        (["Router", "ISP hops", "Public targets"][i], value)
+    })
 }
 
 fn format_ms(ms: Option<f64>) -> String {
