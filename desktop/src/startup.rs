@@ -105,3 +105,26 @@ fn startup_command_quotes_path_and_preserves_unicode() {
         "\"C:\\Test Games\\日本語\\PacketBoss.exe\"\0"
     );
 }
+
+pub fn request_admin() -> io::Result<()> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let executable = wide(std::env::current_exe()?.as_os_str());
+    let verb = wide("runas");
+    let arguments = wide("--admin-launch");
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            executable.as_ptr(),
+            arguments.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as usize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::other("Windows did not approve administrator launch"))
+    }
+}

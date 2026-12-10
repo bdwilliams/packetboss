@@ -62,11 +62,30 @@ fn main() -> eframe::Result {
         std::process::exit(code);
     }
     #[cfg(windows)]
-    let Some(_windows_instance) = claim_windows_instance(r"Local\PacketBoss.Desktop")
+    let Some(mut windows_instance) = claim_windows_instance(r"Local\PacketBoss.Desktop")
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
     else {
         return Ok(());
     };
+    #[cfg(windows)]
+    if !packet_monitor::elevated()
+        && !std::env::args_os().any(|arg| arg == "--admin-launch")
+        && preference_enabled(archive::workspace().ok().as_deref(), "launch-admin")
+    {
+        // Release the guard before Windows starts the elevated copy.
+        drop(windows_instance);
+        if startup::request_admin().is_ok() {
+            return Ok(());
+        }
+        let Some(instance) = claim_windows_instance(r"Local\PacketBoss.Desktop")
+            .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
+        else {
+            return Ok(());
+        };
+        windows_instance = instance;
+    }
+    #[cfg(windows)]
+    let _windows_instance = windows_instance;
     let lock_dir = dirs::data_local_dir()
         .ok_or_else(|| {
             eframe::Error::AppCreation(Box::new(io::Error::other("No local app data directory")))
@@ -212,6 +231,8 @@ struct Dashboard {
     full_packet_capture: Option<packet_monitor::MatchCapture>,
     #[cfg(windows)]
     packet_monitor_elevated: bool,
+    #[cfg(windows)]
+    launch_admin: bool,
     session_candidates: BTreeSet<String>,
     auto_detect: bool,
     router_enrichment: bool,
@@ -361,6 +382,8 @@ impl Dashboard {
         let glance_mode = preference_enabled(workspace.as_deref(), "glance-mode");
         let pin = preference_enabled(workspace.as_deref(), "always-on-top");
         let router_enrichment = router_enrichment_enabled(workspace.as_deref());
+        #[cfg(windows)]
+        let launch_admin = preference_enabled(workspace.as_deref(), "launch-admin");
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -398,6 +421,8 @@ impl Dashboard {
             full_packet_capture: None,
             #[cfg(windows)]
             packet_monitor_elevated: packet_monitor::elevated(),
+            #[cfg(windows)]
+            launch_admin,
             session_candidates: BTreeSet::new(),
             auto_detect: true,
             router_enrichment,
@@ -2246,6 +2271,17 @@ impl Dashboard {
     }
 
     fn setup_controls(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        if ui.checkbox(&mut self.launch_admin, "Request administrator access on launch")
+            .on_hover_text("Windows asks for approval when PacketBoss opens. If declined, PacketBoss opens as a standard user.")
+            .changed()
+        {
+            if let Some(root) = &self.workspace {
+                if let Err(error) = fs::write(root.join("work/packetboss-launch-admin.txt"), self.launch_admin.to_string()) {
+                    self.message = format!("Could not save administrator launch preference: {error}");
+                }
+            }
+        }
         if ui
             .checkbox(
                 &mut self.glance_mode,

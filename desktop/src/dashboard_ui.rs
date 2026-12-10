@@ -296,6 +296,16 @@ impl Dashboard {
                             self.view = view;
                         }
                     }
+                    #[cfg(windows)]
+                    {
+                        let (label, color) = if self.packet_monitor_elevated {
+                            ("Administrator", MINT)
+                        } else {
+                            ("Standard user", MUTED)
+                        };
+                        ui.label(RichText::new(label).small().strong().color(color))
+                            .on_hover_text("Effective permissions of this PacketBoss process.");
+                    }
                     let monitoring = self.probe_engine.is_some();
                     let (dot, response) =
                         ui.allocate_exact_size(vec2(16.0, 18.0), egui::Sense::hover());
