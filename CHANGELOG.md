@@ -12,6 +12,10 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.52] - 2026-12-10
+
+- Present sessions in a full-width table with relative times, server endpoints, outcomes, event counts, and same-server filtering.
+
 ## [3.0.0-alpha.51] - 2026-12-10
 
 - Show when Call of Duty is open and use an elevated startup traffic check to find matches already underway when full-match capture is enabled.

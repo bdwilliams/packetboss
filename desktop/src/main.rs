@@ -3638,78 +3638,63 @@ impl Dashboard {
             self.selected_entry = indices.first().copied();
         }
         ui.add_space(8.0);
-        ui.columns(2, |columns| {
-            panel().show(&mut columns[0], |ui| {
-                ui.heading(format!("{} matching sessions", indices.len()));
-                if indices.is_empty() {
-                    ui.label("No saved sessions match this filter.");
-                }
+        panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.heading(format!("{} matching sessions", indices.len()));
+            if indices.is_empty() {
+                ui.label("No saved sessions match this filter.");
+            } else {
                 egui::ScrollArea::vertical()
-                    .id_salt("session_rows")
-                    .max_height(560.0)
+                    .id_salt("session_table")
+                    .max_height(340.0)
                     .show(ui, |ui| {
-                        for index in indices {
-                            let entry = &self.entries[index];
-                            let endpoint = entry.endpoint.as_deref();
-                            let color = if self.selected_entry == Some(index) {
-                                Color32::from_rgb(27, 57, 62)
-                            } else {
-                                BACKGROUND
-                            };
-                            Frame::new()
-                                .fill(color)
-                                .stroke(Stroke::new(1.0_f32, BORDER))
-                                .corner_radius(7)
-                                .inner_margin(9)
-                                .show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    let headline = endpoint.unwrap_or("Server not identified");
-                                    if ui
-                                        .selectable_label(
-                                            self.selected_entry == Some(index),
-                                            RichText::new(headline).size(17.0).strong(),
-                                        )
-                                        .clicked()
+                        let fixed = 62.0 + 48.0 + 86.0;
+                        let remaining = (ui.available_width() - fixed - 60.0).max(120.0);
+                        let widths = [remaining * 0.46, remaining * 0.54, 62.0, 48.0, 86.0];
+                        egui::Grid::new("session_columns")
+                            .spacing(vec2(8.0, 5.0))
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for (label, width) in ["When", "Server", "Outcome", "Events", "Sessions"].into_iter().zip(widths) {
+                                    ui.add_sized([width, 20.0], egui::Label::new(RichText::new(label).strong().color(MUTED)).truncate());
+                                }
+                                ui.end_row();
+                                for index in indices {
+                                    let entry = &self.entries[index];
+                                    let endpoint = entry.endpoint.as_deref();
+                                    let age = session_time_ago(entry);
+                                    let selected = self.selected_entry == Some(index);
+                                    if ui.add_sized([widths[0], 26.0], egui::Button::new(age).selected(selected).truncate())
+                                        .on_hover_text(&entry.title).clicked()
                                     {
                                         self.selected_entry = Some(index);
                                         self.selected_capture = None;
                                     }
-                                    if let Some(ip) = endpoint.and_then(server::endpoint_address) {
-                                        let location =
-                                            self.locations.get(&ip).map(server::Location::label);
-                                        let hostname = self.hostnames.get(&ip).map(String::as_str);
-                                        let context = location
-                                            .iter()
-                                            .map(String::as_str)
-                                            .chain(hostname)
-                                            .collect::<Vec<_>>()
-                                            .join(" · ");
-                                        if !context.is_empty() {
-                                            ui.label(RichText::new(context).color(MUTED).small());
+                                    let server_label = endpoint.unwrap_or("Unidentified");
+                                    let context = endpoint.and_then(server::endpoint_address).map(|ip| {
+                                        self.locations.get(&ip).map(server::Location::label).into_iter()
+                                            .chain(self.hostnames.get(&ip).cloned()).collect::<Vec<_>>().join(" · ")
+                                    }).filter(|text| !text.is_empty());
+                                    ui.add_sized([widths[1], 26.0],
+                                        egui::Label::new(RichText::new(server_label).monospace()).truncate(),
+                                    ).on_hover_text(context.map_or_else(|| server_label.to_owned(), |text| format!("{server_label} · {text}")));
+                                    let (outcome, color) = session_outcome(entry);
+                                    ui.add_sized([widths[2], 26.0], egui::Label::new(RichText::new(outcome).color(color)).truncate())
+                                        .on_hover_text(outcome);
+                                    ui.label(entry.events.len().to_string());
+                                    if let Some(key) = endpoint {
+                                        let count = counts.get(key).copied().unwrap_or(1);
+                                        if ui.small_button(format!("{count} on server")).on_hover_text("Show sessions on this server").clicked() {
+                                            focus = Some(key.to_owned());
                                         }
+                                    } else {
+                                        ui.label("—");
                                     }
-                                    ui.label(RichText::new(&entry.title).color(MUTED).small());
-                                    ui.horizontal_wrapped(|ui| {
-                                        let (label, color) = session_outcome(entry);
-                                        ui.label(RichText::new(label).color(color).small());
-                                        if let Some(key) = endpoint {
-                                            let others = counts
-                                                .get(key)
-                                                .copied()
-                                                .unwrap_or(1)
-                                                .saturating_sub(1);
-                                            if ui
-                                                .button(format!("Same server · {others} other"))
-                                                .clicked()
-                                            {
-                                                focus = Some(key.to_owned());
-                                            }
-                                        }
-                                    });
-                                });
-                            ui.add_space(5.0);
-                        }
+                                    ui.end_row();
+                                }
+                            });
                     });
+            }
                 if self.history_endpoint.is_none() {
                     ui.collapsing("Raw probe captures", |ui| {
                         for stamp in self
@@ -3735,7 +3720,9 @@ impl Dashboard {
                     });
                 }
             });
-            panel().show(&mut columns[1], |ui| {
+        ui.add_space(10.0);
+        panel().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 if let Some(entry) = self
                     .selected_entry
                     .and_then(|index| self.entries.get(index))
@@ -3778,7 +3765,6 @@ impl Dashboard {
                 } else {
                     ui.label("Select a session or capture to view its details.");
                 }
-            });
         });
         if let Some(endpoint) = focus {
             self.open_server_history(endpoint);
@@ -4257,6 +4243,24 @@ fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     let mut values: Vec<_> = values.collect();
     values.sort_by(f64::total_cmp);
     values.get(values.len() / 2).copied()
+}
+
+fn session_time_ago(entry: &Entry) -> String {
+    let time = entry.title.rsplit_once(" capture - ")
+        .and_then(|(_, date)| Timestamp::parse_from_str(date, "%Y-%m-%d %H:%M %:z").ok())
+        .or_else(|| entry.stamp.as_deref().and_then(|stamp| {
+            let local = chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d_%H%M%S-%3f").ok()?;
+            chrono::TimeZone::from_local_datetime(&chrono::Local, &local).earliest().map(|time| time.fixed_offset())
+        }))
+        .or_else(|| entry.events.first().map(|event| event.time));
+    let Some(time) = time else { return entry.title.clone() };
+    let seconds = (monitor::now() - time).num_seconds().max(0);
+    match seconds {
+        0..=59 => "Just now".into(),
+        60..=3599 => format!("{} min ago", seconds / 60),
+        3600..=86399 => format!("{} hr ago", seconds / 3600),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
 }
 
 fn matches_entry(entry: &Entry, query: &str) -> bool {
