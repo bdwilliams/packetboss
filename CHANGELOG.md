@@ -6,6 +6,8 @@
 - Require Call of Duty to be running before auto-recording on Windows.
 - Treat inbound router packet and byte growth as match activity and parse bidirectional byte counters.
 - Report UDP game-server probes without ICMP as unmeasurable instead of counting them as probe loss.
+- Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
+- Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
 ## [3.0.0-alpha.42] - 2026-12-09
 

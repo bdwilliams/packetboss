@@ -712,6 +712,42 @@ pub fn poll_router(
     settings: &Settings,
     time: Timestamp,
 ) -> Result<Vec<Endpoint>, String> {
+    let command = format!(
+        "for f in /proc/net/nf_conntrack /proc/net/ip_conntrack; do if test -r \"$f\"; then grep 'src={} ' \"$f\"; exit 0; fi; done; exit 2",
+        settings.client
+    );
+    let output = router_ssh(work, settings, &command)?;
+    Ok(parse_router(&output, settings, time))
+}
+
+/// ICMP echo from the router toward a remote host (WAN-side perspective).
+pub fn ping_from_router(
+    work: &Path,
+    settings: &Settings,
+    address: Ipv4Addr,
+) -> Result<Option<f64>, String> {
+    let command = format!(
+        "if command -v ping >/dev/null 2>&1; then ping -c 1 -W 2 {address} 2>&1; \
+         elif command -v /bin/ping >/dev/null 2>&1; then /bin/ping -c 1 -W 2 {address} 2>&1; \
+         else exit 127; fi"
+    );
+    let output = router_ssh(work, settings, &command)?;
+    Ok(parse_router_ping_ms(&output))
+}
+
+fn parse_router_ping_ms(text: &str) -> Option<f64> {
+    text.lines()
+        .find_map(|line| line.split_once("time="))
+        .and_then(|(_, rest)| {
+            rest.split_whitespace()
+                .next()?
+                .trim_end_matches("ms")
+                .parse()
+                .ok()
+        })
+}
+
+fn router_ssh(work: &Path, settings: &Settings, remote_command: &str) -> Result<String, String> {
     let key = settings
         .ssh_private_key
         .as_ref()
@@ -735,10 +771,6 @@ pub fn poll_router(
     {
         return Err("Invalid router transport or SSH username".into());
     }
-    let command = format!(
-        "for f in /proc/net/nf_conntrack /proc/net/ip_conntrack; do if test -r \"$f\"; then grep 'src={} ' \"$f\"; exit 0; fi; done; exit 2",
-        settings.client
-    );
     let output = quiet("ssh")
         .arg("-i")
         .arg(&key)
@@ -764,17 +796,25 @@ pub fn poll_router(
             hosts.display().to_string().replace('\\', "/")
         ))
         .arg(format!("{}@{}", settings.ssh_user, settings.router))
-        .arg(&command)
+        .arg(remote_command)
         .output()
         .map_err(|error| format!("Router SSH unavailable: {error}"))?;
     if !output.status.success() {
-        return Err("Router SSH check failed".into());
+        let body = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if remote_command.contains("ping ") {
+            return Ok(body);
+        }
+        return Err(if body.trim().is_empty() {
+            "Router SSH check failed".into()
+        } else {
+            body.trim().into()
+        });
     }
-    Ok(parse_router(
-        &String::from_utf8_lossy(&output.stdout),
-        settings,
-        time,
-    ))
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoint> {
@@ -1066,6 +1106,17 @@ mod tests {
         let entries = parse_router(data, &Settings::default(), now());
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].key(), "203.0.113.42:33791");
+    }
+
+    #[test]
+    fn router_ping_output_parsing() {
+        assert_eq!(
+            parse_router_ping_ms(
+                "64 bytes from 203.0.113.42: seq=0 ttl=54 time=12.3 ms\n1 packets transmitted, 1 received"
+            ),
+            Some(12.3)
+        );
+        assert_eq!(parse_router_ping_ms("no reply"), None);
     }
 
     #[test]

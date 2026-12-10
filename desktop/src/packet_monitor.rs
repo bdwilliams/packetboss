@@ -1,16 +1,23 @@
 use crate::{firewall, monitor};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs, io,
     net::Ipv4Addr,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{mpsc, Arc, atomic::{AtomicBool, Ordering}},
     thread,
     time::Duration,
 };
 
-const PORT: u16 = 3074;
+pub const GAME_UDP_PORT: u16 = 3074;
+const PORT: u16 = GAME_UDP_PORT;
 const CAPTURE_SECONDS: u64 = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UdpRttEstimate {
+    pub median_ms: f64,
+    pub samples: usize,
+}
 
 pub struct Flow {
     pub address: Ipv4Addr,
@@ -20,7 +27,7 @@ pub struct Flow {
     pub longest_inbound_gap_ms: Option<f64>,
 }
 
-pub fn capture(folder: &Path) -> io::Result<Flow> {
+pub fn capture(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)> {
     fs::create_dir(folder)?;
     let command = format!("--packet-monitor \"{}\"", folder.display());
     let result = firewall::run_elevated(&command);
@@ -28,9 +35,12 @@ pub fn capture(folder: &Path) -> io::Result<Flow> {
         return Err(io::Error::other(error));
     }
     result?;
-    strongest_flow(&fs::read(folder.join("match.pcapng"))?).ok_or_else(|| {
+    let data = fs::read(folder.join("match.pcapng"))?;
+    let flow = strongest_flow(&data).ok_or_else(|| {
         io::Error::other("No single two-way Call of Duty flow dominated the capture.")
-    })
+    })?;
+    let rtt = estimate_udp_rtt(&data, flow.address, flow.port);
+    Ok((flow, rtt))
 }
 
 pub fn helper(args: &[String]) -> Option<i32> {
@@ -49,7 +59,7 @@ pub fn helper(args: &[String]) -> Option<i32> {
     if !allowed || folder.parent() != Some(std::env::temp_dir().as_path()) || !folder.is_dir() {
         return Some(2);
     }
-    match capture_elevated(folder) {
+    match capture_elevated(folder, CAPTURE_SECONDS) {
         Ok(()) => Some(0),
         Err(error) => {
             let _ = fs::write(folder.join("capture-error.txt"), error.to_string());
@@ -144,9 +154,9 @@ fn finish_trace(folder: &Path) -> io::Result<()> {
     pktmon(&["etl2pcap", trace, "--out", capture]).map(|_| ())
 }
 
-fn capture_elevated(folder: &Path) -> io::Result<()> {
+fn capture_elevated(folder: &Path, seconds: u64) -> io::Result<()> {
     start_trace(folder, "16")?;
-    thread::sleep(Duration::from_secs(CAPTURE_SECONDS));
+    thread::sleep(Duration::from_secs(seconds));
     finish_trace(folder)
 }
 
@@ -234,10 +244,18 @@ fn endpoint(frame: &[u8]) -> Option<(Ipv4Addr, u16, bool)> {
     Some((address, port, incoming))
 }
 
-fn strongest_flow(data: &[u8]) -> Option<Flow> {
+#[derive(Clone, Copy)]
+struct PacketEvent {
+    time_ms: f64,
+    address: Ipv4Addr,
+    port: u16,
+    incoming: bool,
+}
+
+fn collect_packet_events(data: &[u8]) -> Option<Vec<PacketEvent>> {
     let mut flows = BTreeMap::<_, (usize, usize)>::new();
     let mut interfaces = Vec::new();
-    let mut arrival_times = BTreeMap::<_, Vec<f64>>::new();
+    let mut events = Vec::new();
     let mut remaining = data;
     while remaining.len() >= 12 {
         let kind = read_u32(remaining, 0)?;
@@ -286,21 +304,143 @@ fn strongest_flow(data: &[u8]) -> Option<Flow> {
                         let counts = flows.entry((address, port)).or_default();
                         if incoming {
                             counts.0 += 1;
-                            let timestamp = (u64::from(read_u32(block, 12)?) << 32)
-                                | u64::from(read_u32(block, 16)?);
-                            arrival_times
-                                .entry((address, port))
-                                .or_default()
-                                .push(timestamp as f64 * 1_000.0 / scale);
                         } else {
-                            counts.1 += 1
+                            counts.1 += 1;
                         }
+                        let timestamp = (u64::from(read_u32(block, 12)?) << 32)
+                            | u64::from(read_u32(block, 16)?);
+                        events.push(PacketEvent {
+                            time_ms: timestamp as f64 * 1_000.0 / scale,
+                            address,
+                            port,
+                            incoming,
+                        });
                     }
                 }
             }
             _ => {}
         }
         remaining = &remaining[len..];
+    }
+    let _ = dominant(flows)?;
+    Some(events)
+}
+
+pub fn median_reply_rtt(
+    events: &[PacketEvent],
+    server: Ipv4Addr,
+    port: u16,
+) -> Option<UdpRttEstimate> {
+    let mut pending = VecDeque::new();
+    let mut rtts = Vec::new();
+    let mut ordered: Vec<_> = events
+        .iter()
+        .filter(|event| event.address == server && event.port == port)
+        .copied()
+        .collect();
+    ordered.sort_by(|left, right| left.time_ms.total_cmp(&right.time_ms));
+    for event in ordered {
+        if event.incoming {
+            while pending
+                .front()
+                .is_some_and(|sent| event.time_ms - *sent > 500.0)
+            {
+                pending.pop_front();
+            }
+            if let Some(sent) = pending.pop_front() {
+                let rtt = event.time_ms - sent;
+                if (1.0..500.0).contains(&rtt) {
+                    rtts.push(rtt);
+                }
+            }
+        } else {
+            pending.push_back(event.time_ms);
+        }
+    }
+    if rtts.is_empty() {
+        return None;
+    }
+    rtts.sort_by(f64::total_cmp);
+    Some(UdpRttEstimate {
+        median_ms: rtts[rtts.len() / 2],
+        samples: rtts.len(),
+    })
+}
+
+pub fn estimate_udp_rtt(data: &[u8], server: Ipv4Addr, port: u16) -> Option<UdpRttEstimate> {
+    let events = collect_packet_events(data)?;
+    median_reply_rtt(&events, server, port)
+}
+
+pub fn estimate_udp_rtt_file(path: &Path, server: Ipv4Addr, port: u16) -> io::Result<Option<UdpRttEstimate>> {
+    let data = fs::read(path)?;
+    Ok(estimate_udp_rtt(&data, server, port))
+}
+
+pub struct UdpRttSampler {
+    stop: mpsc::Sender<()>,
+    pub updates: mpsc::Receiver<Result<UdpRttEstimate, String>>,
+}
+
+impl UdpRttSampler {
+    const INTERVAL: Duration = Duration::from_secs(30);
+    const SAMPLE_SECONDS: u64 = 5;
+
+    pub fn start(server: Ipv4Addr, port: u16) -> Self {
+        let (stop, stop_rx) = mpsc::channel::<()>();
+        let (tx, updates) = mpsc::channel();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop_flag);
+        thread::spawn(move || {
+            while !worker_stop.load(Ordering::Acquire) {
+                if stop_rx.recv_timeout(Self::INTERVAL).is_ok() {
+                    break;
+                }
+                if !elevated() {
+                    let _ = tx.send(Err("Administrator rights are required for UDP flow RTT.".into()));
+                    continue;
+                }
+                let folder = std::env::temp_dir().join(format!(
+                    "PacketBoss-PktMon-{}",
+                    monitor::now().timestamp_nanos_opt().unwrap_or_default()
+                ));
+                let result = (|| -> Result<UdpRttEstimate, String> {
+                    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+                    capture_elevated(&folder, Self::SAMPLE_SECONDS)
+                        .map_err(|error| error.to_string())?;
+                    let data = fs::read(folder.join("match.pcapng")).map_err(|error| error.to_string())?;
+                    estimate_udp_rtt(&data, server, port)
+                        .ok_or_else(|| "No paired replies in the UDP capture.".into())
+                })();
+                let _ = tx.send(result);
+                let _ = fs::remove_dir_all(folder);
+            }
+        });
+        Self { stop, updates }
+    }
+}
+
+impl Drop for UdpRttSampler {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+    }
+}
+
+fn strongest_flow(data: &[u8]) -> Option<Flow> {
+    let mut events = collect_packet_events(data)?;
+    let mut flows = BTreeMap::<_, (usize, usize)>::new();
+    let mut arrival_times = BTreeMap::<_, Vec<f64>>::new();
+    for event in events.drain(..) {
+        let counts = flows.entry((event.address, event.port)).or_default();
+        if event.incoming {
+            counts.0 += 1;
+            arrival_times
+                .entry((event.address, event.port))
+                .or_default()
+                .push(event.time_ms);
+        } else {
+            counts.1 += 1;
+        }
     }
     let mut flow = dominant(flows)?;
     if let Some(mut times) = arrival_times.remove(&(flow.address, flow.port)) {
@@ -332,6 +472,41 @@ fn dominant(flows: BTreeMap<(Ipv4Addr, u16), (usize, usize)>) -> Option<Flow> {
         outgoing,
         longest_inbound_gap_ms: None,
     })
+}
+
+#[test]
+fn pairs_outbound_and_inbound_udp_for_rtt() {
+    let server = Ipv4Addr::new(203, 0, 113, 10);
+  let port = 40_001;
+    let events = [
+        PacketEvent {
+            time_ms: 10.0,
+            address: server,
+            port,
+            incoming: false,
+        },
+        PacketEvent {
+            time_ms: 52.0,
+            address: server,
+            port,
+            incoming: true,
+        },
+        PacketEvent {
+            time_ms: 110.0,
+            address: server,
+            port,
+            incoming: false,
+        },
+        PacketEvent {
+            time_ms: 148.0,
+            address: server,
+            port,
+            incoming: true,
+        },
+    ];
+    let estimate = median_reply_rtt(&events, server, port).unwrap();
+    assert_eq!(estimate.samples, 2);
+    assert!((estimate.median_ms - 42.0).abs() < 0.01);
 }
 
 #[test]

@@ -194,7 +194,8 @@ struct Dashboard {
     candidate: Option<Endpoint>,
     endpoint_override: Option<Endpoint>,
     #[cfg(windows)]
-    packet_monitor_request: Option<mpsc::Receiver<(String, io::Result<packet_monitor::Flow>)>>,
+    packet_monitor_request:
+        Option<mpsc::Receiver<(String, io::Result<(packet_monitor::Flow, Option<packet_monitor::UdpRttEstimate>)>)>>,
     #[cfg(windows)]
     packet_monitor_status: String,
     #[cfg(windows)]
@@ -268,6 +269,15 @@ struct Dashboard {
     server_ping: Option<(LatencyTarget, Option<f64>, Timestamp, ProbeMethod)>,
     server_probe_history: VecDeque<ServerProbeSample>,
     ping_request: Option<mpsc::Receiver<(LatencyTarget, Option<f64>, Timestamp, ProbeMethod)>>,
+    router_server_ping: Option<(Ipv4Addr, Option<f64>, Timestamp)>,
+    router_ping_request: Option<mpsc::Receiver<(Ipv4Addr, Option<f64>, Timestamp)>>,
+    last_router_server_ping: Instant,
+    #[cfg(windows)]
+    udp_flow_rtt: Option<(Timestamp, f64, usize)>,
+    #[cfg(windows)]
+    udp_rtt_sampler: Option<packet_monitor::UdpRttSampler>,
+    #[cfg(windows)]
+    udp_rtt_status: String,
     location_request: Option<mpsc::Receiver<(Ipv4Addr, Result<server::Location, String>)>>,
     locations: BTreeMap<Ipv4Addr, server::Location>,
     hostnames: BTreeMap<Ipv4Addr, String>,
@@ -447,6 +457,15 @@ impl Dashboard {
             server_ping: None,
             server_probe_history: VecDeque::new(),
             ping_request: None,
+            router_server_ping: None,
+            router_ping_request: None,
+            last_router_server_ping: Instant::now() - Duration::from_secs(30),
+            #[cfg(windows)]
+            udp_flow_rtt: None,
+            #[cfg(windows)]
+            udp_rtt_sampler: None,
+            #[cfg(windows)]
+            udp_rtt_status: String::new(),
             location_request: None,
             locations,
             hostnames,
@@ -578,6 +597,16 @@ impl Dashboard {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.map_lookup = None;
                 }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = self.router_ping_request.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok(ping) => {
+                    self.router_server_ping = Some(ping);
+                    self.router_ping_request = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.router_ping_request = None,
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
@@ -789,6 +818,12 @@ impl Dashboard {
         }
         if let Some(endpoint) = self.candidate.as_ref().filter(|_| self.capture.is_some()) {
             self.session_candidates.insert(endpoint.key());
+            if self.capture.is_some()
+                && self.router_ping_request.is_none()
+                && self.last_router_server_ping.elapsed() >= Duration::from_secs(5)
+            {
+                self.request_router_server_ping(endpoint.address);
+            }
         }
         if let Some(target) = self
             .candidate
@@ -1048,6 +1083,14 @@ impl Dashboard {
                     self.session_candidates.clear();
                     self.server_ping = None;
                     self.server_probe_history.clear();
+                    self.router_server_ping = None;
+                    self.router_ping_request = None;
+                    #[cfg(windows)]
+                    {
+                        self.udp_flow_rtt = None;
+                        self.udp_rtt_sampler = None;
+                        self.udp_rtt_status.clear();
+                    }
                     self.clear = false;
                     self.active_burst = None;
                     self.message.clear();
@@ -1094,18 +1137,39 @@ impl Dashboard {
             let events = if let Some(packet_capture) = full_packet_capture {
                 let mut events = events;
                 let event = match packet_capture.finish() {
-                    Ok(flow) => Event {
-                        time: ended,
-                        summary: "Full-match Packet Monitor summary".into(),
-                        endpoint: Some(format!("{}:{}", flow.address, flow.port)),
-                        severity: Severity::Info,
-                        detail: format!(
-                            "{} inbound / {} outbound UDP packets in the retained capture. Longest inbound arrival gap: {}. Capture files are in PacketBoss Packet Monitor - {}.",
-                            flow.incoming, flow.outgoing,
-                            flow.longest_inbound_gap_ms.map_or_else(|| "unavailable".into(), |gap| format!("{gap:.0} ms")),
-                            capture.stamp,
-                        ),
-                    },
+                    Ok(flow) => {
+                        let folder = capture
+                            .output
+                            .join(format!("PacketBoss Packet Monitor - {}", capture.stamp));
+                        let rtt = packet_monitor::estimate_udp_rtt_file(
+                            &folder.join("match.pcapng"),
+                            flow.address,
+                            flow.port,
+                        )
+                        .ok()
+                        .flatten()
+                        .map(|estimate| {
+                            format!(
+                                " Median UDP RTT {:.0} ms from {} paired replies.",
+                                estimate.median_ms, estimate.samples
+                            )
+                        })
+                        .unwrap_or_default();
+                        Event {
+                            time: ended,
+                            summary: "Full-match Packet Monitor summary".into(),
+                            endpoint: Some(format!("{}:{}", flow.address, flow.port)),
+                            severity: Severity::Info,
+                            detail: format!(
+                                "{} inbound / {} outbound UDP packets in the retained capture. Longest inbound arrival gap: {}.{rtt} Capture files are in PacketBoss Packet Monitor - {}.",
+                                flow.incoming,
+                                flow.outgoing,
+                                flow.longest_inbound_gap_ms
+                                    .map_or_else(|| "unavailable".into(), |gap| format!("{gap:.0} ms")),
+                                capture.stamp,
+                            ),
+                        }
+                    }
                     Err(error) => Event {
                         time: ended,
                         summary: "Full-match Packet Monitor unavailable".into(),
@@ -1416,6 +1480,145 @@ impl Dashboard {
         });
     }
 
+    fn request_router_server_ping(&mut self, address: Ipv4Addr) {
+        if self.router_ping_request.is_some() {
+            return;
+        }
+        let (Some(root), Some(settings)) = (&self.workspace, &self.settings) else {
+            return;
+        };
+        let work = root.join("work");
+        let settings = settings.clone();
+        let (tx, rx) = mpsc::channel();
+        self.router_ping_request = Some(rx);
+        self.last_router_server_ping = Instant::now();
+        std::thread::spawn(move || {
+            let time = monitor::now();
+            let ms = monitor::ping_from_router(&work, &settings, address);
+            let _ = tx.send((address, ms.ok().flatten(), time));
+        });
+    }
+
+    #[cfg(windows)]
+    fn refresh_udp_rtt_sampler(&mut self) {
+        let Some(endpoint) = self.candidate.clone() else {
+            self.udp_rtt_sampler = None;
+            return;
+        };
+        let active = self.capture.is_some()
+            && endpoint.transport == "udp"
+            && self.packet_monitor_elevated
+            && self.full_packet_capture.is_none()
+            && self.packet_monitor_request.is_none();
+        if !active {
+            self.udp_rtt_sampler = None;
+            return;
+        }
+        if self.udp_rtt_sampler.is_none() {
+            self.udp_rtt_sampler = Some(packet_monitor::UdpRttSampler::start(
+                endpoint.address,
+                endpoint.port,
+            ));
+            self.udp_rtt_status = "Sampling UDP flow RTT every 30 seconds…".into();
+        }
+        while let Some(sampler) = &self.udp_rtt_sampler {
+            match sampler.updates.try_recv() {
+                Ok(Ok(estimate)) => {
+                    self.udp_flow_rtt =
+                        Some((monitor::now(), estimate.median_ms, estimate.samples));
+                    self.udp_rtt_status =
+                        format!("UDP flow RTT from {} paired replies", estimate.samples);
+                    break;
+                }
+                Ok(Err(error)) => {
+                    self.udp_rtt_status = error;
+                    break;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.udp_rtt_sampler = None;
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+    }
+
+    fn router_path_median(&self, seconds: i64) -> Option<f64> {
+        let end = monitor::now();
+        median(
+            self.probes
+                .iter()
+                .filter(|probe| {
+                    probe.target == "Router"
+                        && probe.method == Method::Icmp
+                        && (end - probe.time).num_seconds() <= seconds
+                })
+                .filter_map(|probe| probe.ms),
+        )
+    }
+
+    fn server_latency_primary(&self, end: Timestamp) -> (String, &'static str) {
+        let target = self
+            .candidate
+            .as_ref()
+            .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport));
+        if let Some(target) = target {
+            if let Some((seen, reply, time, method)) = self.server_ping {
+                if seen == target && (end - time).num_seconds() <= 20 {
+                    if let Some(ms) = reply {
+                        return (format!("{ms:.0} ms"), method.label());
+                    }
+                    if method != ProbeMethod::Unmeasurable {
+                        return ("No probe response".into(), method.label());
+                    }
+                }
+            }
+            #[cfg(windows)]
+            if let Some(ms) = self.overlay_latency() {
+                return (format!("{ms:.0} ms"), "Game overlay (same path)");
+            }
+            #[cfg(windows)]
+            if let Some((time, ms, _)) = self.udp_flow_rtt.filter(|(time, _, _)| {
+                (end - *time).num_seconds() <= 45
+            }) {
+                return (format!("{ms:.0} ms"), "UDP flow RTT (Packet Monitor)");
+            }
+            if let Some((address, Some(ms), time)) = self.router_server_ping {
+                if self
+                    .candidate
+                    .as_ref()
+                    .is_some_and(|endpoint| endpoint.address == address)
+                    && (end - time).num_seconds() <= 20
+                {
+                    return (format!("{ms:.0} ms"), "Router ICMP to server");
+                }
+            }
+            if self.server_ping.is_some_and(|(seen, _, time, method)| {
+                seen == target
+                    && method == ProbeMethod::Unmeasurable
+                    && (end - time).num_seconds() <= 20
+            }) {
+                return (
+                    "Server RTT unavailable".into(),
+                    "Game server blocks direct ICMP",
+                );
+            }
+        }
+        if let Some((_, Some(ms), _, method)) = self.server_ping {
+            return (format!("{ms:.0} ms"), method.label());
+        }
+        (
+            "Waiting for server RTT".into(),
+            "Measuring from this PC",
+        )
+    }
+
+    fn server_latency_for_map(&self) -> (String, &'static str) {
+        let end = monitor::now();
+        let (value, source) = self.server_latency_primary(end);
+        (value, source)
+    }
+
     fn request_location(&mut self, ip: Ipv4Addr) {
         let (tx, rx) = mpsc::channel();
         self.location_request = Some(rx);
@@ -1492,23 +1695,17 @@ impl Dashboard {
             let Some(target) = LatencyTarget::from_key(&key, &endpoint.transport) else {
                 return;
             };
-            let ping = match self
-                .server_ping
-                .filter(|(previous, _, _, _)| *previous == target)
-            {
-                Some((_, Some(ms), _, _)) => format!("{ms:.1} ms"),
-                Some((_, None, _, _)) => "No reply".into(),
-                None => "Measuring…".into(),
-            };
+            let end = monitor::now();
+            let (latency, source) = self.server_latency_primary(end);
             let observed = self
                 .observed_since
                 .get(&key)
                 .map(|(first, last)| format_duration((*last - *first).num_seconds()))
                 .unwrap_or_else(|| "—".into());
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Ping: {ping}"))
+                ui.label(format!("Server RTT: {latency} · {source}"))
                     .on_hover_text(
-                        "A direct network measurement. The game may report a different latency.",
+                        "Uses the best available server-path measurement. Path probes to router and the public internet stay separate.",
                     );
                 ui.separator();
                 ui.label(format!("Observed: {observed}"))
@@ -1963,12 +2160,35 @@ impl Dashboard {
                 format!("{} · {}", format_ms(sample.ms), sample.method.label())
             }
             Some(sample) if sample.method == ProbeMethod::Unmeasurable => {
-                "ICMP unavailable (UDP server)".into()
+                "ICMP unavailable from this PC".into()
             }
             Some(_) => "No probe response".into(),
             None if target.is_none() => "Server unconfirmed".into(),
             None => "Waiting for a fresh result".into(),
         };
+        let (primary_latency, primary_source) = self.server_latency_primary(end);
+        let router_path = self
+            .router_path_median(15)
+            .map_or_else(|| "—".into(), |ms| format!("{ms:.0} ms"));
+        #[cfg(windows)]
+        let udp_flow = self
+            .udp_flow_rtt
+            .filter(|(time, _, _)| (end - *time).num_seconds() <= 45)
+            .map(|(_, ms, samples)| format!("{ms:.0} ms ({samples} pairs)"));
+        #[cfg(not(windows))]
+        let udp_flow: Option<String> = None;
+        let router_to_server = self
+            .router_server_ping
+            .filter(|(ip, _, time)| {
+                self.candidate
+                    .as_ref()
+                    .is_some_and(|endpoint| endpoint.address == *ip)
+                    && (end - *time).num_seconds() <= 20
+            })
+            .map(|(_, ms, _)| match ms {
+                Some(value) => format!("{value:.0} ms"),
+                None => "No router ICMP reply".into(),
+            });
         let (summary, color) = match game_loss {
             None => ("Game loss reading unavailable", MUTED),
             Some(_) if total == 0 => ("Waiting for independent network checks", MUTED),
@@ -1989,6 +2209,31 @@ impl Dashboard {
                 ui.label(RichText::new(label).color(MUTED));
             };
             let game = |ui: &mut egui::Ui| {
+                ui.strong("Server path latency");
+                metric(&mut *ui, primary_latency.clone(), primary_source, MINT);
+                ui.label(
+                    RichText::new(format!("Direct probe from this PC · {direct_ping}"))
+                        .small()
+                        .color(MUTED),
+                )
+                .on_hover_text(
+                    "When ICMP to the game server is blocked, PacketBoss prefers game overlay, UDP flow RTT, then router ICMP to the server.",
+                );
+                if let Some(value) = udp_flow {
+                    ui.label(RichText::new(format!("UDP flow RTT · {value}")).small().color(MUTED));
+                }
+                #[cfg(windows)]
+                if udp_flow.is_none() && !self.udp_rtt_status.is_empty() {
+                    ui.label(RichText::new(&self.udp_rtt_status).small().color(MUTED));
+                }
+                if let Some(value) = router_to_server.clone() {
+                    ui.label(
+                        RichText::new(format!("Router ICMP to server · {value}"))
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                ui.add_space(6.0);
                 ui.strong("Game reports");
                 ui.columns(2, |columns| {
                     metric(
@@ -2012,7 +2257,7 @@ impl Dashboard {
                 if self.session_game() == "Call of Duty" && !self.cod_ocr_enabled {
                     ui.label(
                         RichText::new(
-                            "Enable Call of Duty telemetry OCR in Settings to read the overlay.",
+                            "Enable Call of Duty telemetry OCR in Settings for overlay latency when direct ICMP fails.",
                         )
                         .small()
                         .color(MUTED),
@@ -2020,12 +2265,11 @@ impl Dashboard {
                 }
             };
             let probes = |ui: &mut egui::Ui| {
-                ui.strong("Independent network checks");
+                ui.strong("Path probes (independent)");
+                metric(&mut *ui, router_path, "Router ICMP median · 15 s", TEAL);
                 for (name, value) in network_check_labels(&self.probes, end) {
                     ui.label(format!("{name} · {value}"));
                 }
-                ui.label(RichText::new(format!("Direct server check · {direct_ping}")).small().color(MUTED))
-                    .on_hover_text("ICMP or TCP response from the endpoint. An unanswered check provides no gameplay loss measurement.");
             };
             if ui.available_width() >= 640.0 {
                 ui.columns(2, |columns| {
@@ -2075,7 +2319,7 @@ impl Dashboard {
                     return;
                 }
                 match result {
-                    Ok(flow) => {
+                    Ok((flow, rtt)) => {
                         let time = monitor::now();
                         let endpoint = self
                             .endpoints
@@ -2110,9 +2354,20 @@ impl Dashboard {
                         }
                         self.endpoint_override = Some(endpoint.clone());
                         self.candidate = Some(endpoint);
+                        if let Some(estimate) = rtt {
+                            self.udp_flow_rtt =
+                                Some((time, estimate.median_ms, estimate.samples));
+                        }
                         self.packet_monitor_status = format!(
-                            "Capture: {}:{} · {} incoming / {} outgoing UDP packets",
-                            flow.address, flow.port, flow.incoming, flow.outgoing
+                            "Capture: {}:{} · {} incoming / {} outgoing UDP packets{}",
+                            flow.address,
+                            flow.port,
+                            flow.incoming,
+                            flow.outgoing,
+                            rtt.map_or_else(String::new, |estimate| format!(
+                                " · median UDP RTT {:.0} ms ({} pairs)",
+                                estimate.median_ms, estimate.samples
+                            ))
                         );
                         let previous = previous.as_deref().unwrap_or("unconfirmed");
                         self.add_event(
@@ -2288,16 +2543,8 @@ impl Dashboard {
                             }
                         }
                         let target = LatencyTarget::from_key(&endpoint.key(), &endpoint.transport);
-                        let direct = self.server_ping.filter(|(measured, _, time, _)| {
-                            Some(*measured) == target
-                                && (monitor::now() - *time).num_seconds() <= 20
-                        });
-                        let latency = match direct {
-                            Some((_, Some(ms), _, _)) => format_ms(Some(ms)),
-                            Some((_, None, _, _)) => "No reply".into(),
-                            None => "Waiting".into(),
-                        };
-                        ui.label(format!("PacketBoss probe · {latency}"));
+                        let (latency, source) = self.server_latency_for_map();
+                        ui.label(format!("Server RTT · {latency} ({source})"));
                     } else {
                         ui.label(RichText::new("Locating gameplay endpoint…").strong());
                     }
@@ -2406,12 +2653,18 @@ impl Dashboard {
             .candidate
             .as_ref()
             .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport));
-        let server_loss_attempts = self
+        let server_loss_attempts: Vec<_> = self
             .server_probe_history
             .iter()
-            .filter(|sample| Some(sample.target) == target && sample.time >= loss_cutoff);
-        let server_check_count = server_loss_attempts.clone().count();
+            .filter(|sample| {
+                Some(sample.target) == target
+                    && sample.time >= loss_cutoff
+                    && sample.method.counts_as_probe_miss()
+            })
+            .collect();
+        let server_check_count = server_loss_attempts.len();
         let server_missed_count = server_loss_attempts
+            .iter()
             .filter(|sample| sample.ms.is_none())
             .count();
         let server_loss = if server_check_count == 0 {
@@ -2428,17 +2681,10 @@ impl Dashboard {
             .filter(|sample| Some(sample.target) == target && sample.time >= last)
             .filter_map(|sample| sample.ms.map(|ms| (sample.time, ms)))
             .collect();
-        let server_sample = self
-            .server_ping
-            .filter(|(measured, _, time, _)| Some(*measured) == target && *time >= last);
-        let direct_ms = server_sample
-            .filter(|(_, _, time, _)| (monitor::now() - *time).num_seconds() <= 20)
-            .and_then(|(_, ms, _, _)| ms);
-        let server_value = match (target, server_sample, direct_ms) {
-            (_, _, Some(ms)) => format_ms(Some(ms)),
-            (None, _, _) => "No endpoint".to_owned(),
-            (_, Some((_, None, _, _)), _) => "No reply".to_owned(),
-            _ => "Waiting".to_owned(),
+        let (server_value, server_method) = {
+            let end = monitor::now();
+            let (value, source) = self.server_latency_primary(end);
+            (value, source.to_owned())
         };
 
         let jitter = if server_points.len() >= 2 {
@@ -2456,7 +2702,6 @@ impl Dashboard {
             .strip_suffix('%')
             .and_then(|value| value.parse::<f64>().ok())
             .is_some_and(|value| value >= 2.0);
-        let method = server_sample.map_or("ICMP first, TCP fallback", |sample| sample.3.label());
         let mut previous_public = BTreeMap::new();
         let (mut public_variation, mut public_pairs) = (0.0_f64, 0usize);
         for row in recent
@@ -2483,15 +2728,74 @@ impl Dashboard {
                 "Variation between successful pings to the same public target. Server jitter needs two direct replies and is unavailable.")
         };
         let loss_detail = format!("{server_missed_count} of {server_check_count} missed");
+        #[cfg(windows)]
+        let udp_flow = self
+            .udp_flow_rtt
+            .map(|(_, ms, samples)| format!("{ms:.0} ms · {samples} pairs"));
+        #[cfg(not(windows))]
+        let udp_flow: Option<String> = None;
+        let router_server = self
+            .router_server_ping
+            .and_then(|(_, ms, _)| ms.map(|value| format!("{value:.0} ms")));
         let cards = [
-            ("Server probe", server_value, method, MINT, "Independent direct ICMP or TCP measurement to the detected game endpoint. Game-reported latency is never substituted."),
-            ("Server probe loss · 15 s", server_loss, loss_detail.as_str(), if elevated { RED } else { MINT }, "Rolling loss for direct attempts to the detected game endpoint only. Router, ISP, public internet, and game-reported loss remain separate sources."),
-            ("Internet latency", format_ms(public_rtt), "Public ICMP median · 60 s", MINT, "Median of successful public ICMP round trips in the last 60 seconds."),
+            (
+                "Server path RTT",
+                server_value,
+                server_method.as_str(),
+                MINT,
+                "Best available latency on the game path: direct probe, game overlay, UDP flow RTT, or router ICMP to the server.",
+            ),
+            (
+                "Server probe loss · 15 s",
+                server_loss,
+                loss_detail.as_str(),
+                if elevated { RED } else { MINT },
+                "Rolling loss for measurable direct attempts only. Unmeasurable UDP servers are excluded.",
+            ),
+            (
+                "Router path · 60 s",
+                format_ms(router_rtt),
+                "ICMP to your router",
+                TEAL,
+                "Independent local-path latency. This is not the game server RTT.",
+            ),
+            (
+                "Internet latency",
+                format_ms(public_rtt),
+                "Public ICMP median · 60 s",
+                MINT,
+                "Median of successful public ICMP round trips in the last 60 seconds.",
+            ),
+        ];
+        let extra = [
+            (
+                "UDP flow RTT",
+                udp_flow.unwrap_or_else(|| "—".into()),
+                "Packet Monitor paired replies",
+                MINT,
+                "Passive RTT from Call of Duty UDP traffic when administrator capture is available.",
+            ),
+            (
+                "Router to server",
+                router_server.unwrap_or_else(|| "—".into()),
+                "ICMP from router",
+                TEAL,
+                "Ping from the router toward the detected game server IP.",
+            ),
             (jitter_label, jitter_value, jitter_detail.as_str(), MINT, jitter_help),
         ];
         let count = if ui.available_width() < 620.0 { 2 } else { 4 };
         egui::CollapsingHeader::new("Additional network metrics").show(ui, |ui| {
         for row in cards.chunks(count) {
+            ui.columns(count, |columns| {
+                for (column, (label, value, detail, color, tooltip)) in columns.iter_mut().zip(row)
+                {
+                    dashboard_ui::reading(column, label, value, *color, detail, tooltip);
+                }
+            });
+            ui.add_space(8.0);
+        }
+        for row in extra.chunks(count) {
             ui.columns(count, |columns| {
                 for (column, (label, value, detail, color, tooltip)) in columns.iter_mut().zip(row)
                 {
@@ -2932,10 +3236,38 @@ impl Dashboard {
             ui.set_min_width(ui.available_width());
             ui.heading("Data source inspector");
             ui.label(RichText::new("Collector cadence, freshness and last known state. Collection continues regardless of the selected screen.").color(MUTED));
+            let router_ping = self.router_server_ping.map(|(_, ms, time)| {
+                format!(
+                    "{} · {}",
+                    ms.map_or_else(|| "no reply".into(), |value| format!("{value:.0} ms")),
+                    age(Some(time))
+                )
+            });
+            #[cfg(windows)]
+            let udp_flow = self.udp_flow_rtt.map(|(time, ms, samples)| {
+                format!("{ms:.0} ms · {samples} pairs · {}", age(Some(time)))
+            });
+            #[cfg(not(windows))]
+            let udp_flow: Option<String> = None;
             let rows = [
                 ("Network probes", "2 s", age(latest_probe), format!("{} retained samples", self.probes.len())),
                 ("Router conntrack", "4 s", age(self.last_router_observation), self.router_status.clone()),
                 ("Direct game server", "1 s", age(latest_server), format!("{} attempts retained", self.server_probe_history.len())),
+                ("Router ICMP to server", "5 s", router_ping.clone().unwrap_or_else(|| "idle".into()), router_ping.unwrap_or_else(|| "Waiting for a detected server.".into())),
+                ("UDP flow RTT", "30 s", udp_flow.clone().unwrap_or_else(|| "no sample".into()), udp_flow.unwrap_or_else(|| {
+                    #[cfg(windows)]
+                    {
+                        if self.udp_rtt_status.is_empty() {
+                            "Run PacketBoss as administrator during Call of Duty captures.".into()
+                        } else {
+                            self.udp_rtt_status.clone()
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        "Windows only.".into()
+                    }
+                })),
                 ("Local process/socket discovery", "4 s", format!("{}s ago", self.last_local_discovery.elapsed().as_secs()), self.local_discovery_status.clone()),
             ];
             for (name, cadence, freshness, detail) in rows {
@@ -3108,6 +3440,7 @@ impl eframe::App for Dashboard {
             self.refresh_cod_overlay();
             self.check_packet_monitor();
             self.refresh_full_packet_capture();
+            self.refresh_udp_rtt_sampler();
             if self.cod_ocr_worker.is_some() {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
