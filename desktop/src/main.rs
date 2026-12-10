@@ -846,6 +846,21 @@ impl Dashboard {
                     );
                 }
             }
+            if self.endpoint_override.is_none() {
+                if let Some(preferred) = self.watch.preferred(&activity) {
+                    if let Some(previous) = self.auto_session.as_mut().and_then(|session| {
+                        session.follow_active_cod_endpoint(polled, preferred, &activity)
+                    }) {
+                        let next = preferred.key();
+                        self.session_candidates.insert(next.clone());
+                        self.add_event(
+                            "Server evidence changed".into(),
+                            Severity::Info,
+                            format!("Repeated traffic moved detection from {previous} to {next}. Recording continued."),
+                        );
+                    }
+                }
+            }
             if !self.manual_cod_match
                 && self
                     .auto_session

@@ -221,7 +221,7 @@ pub fn local_game_active(discovery: &LocalDiscovery, profile: GameProfile, port:
 }
 
 pub const QUIET_SECONDS: i64 = 60;
-pub const COD_ALERT_QUIET_SECONDS: i64 = 25;
+pub const COD_ALERT_QUIET_SECONDS: i64 = 40;
 
 #[derive(Default)]
 pub struct EndpointHold {
@@ -420,6 +420,26 @@ pub struct AutomaticSession {
 }
 
 impl AutomaticSession {
+    pub fn follow_active_cod_endpoint(
+        &mut self,
+        time: Timestamp,
+        preferred: &Endpoint,
+        activity: &[Endpoint],
+    ) -> Option<String> {
+        let previous = self.endpoint.key();
+        if self.endpoint.game != Some(GameProfile::CallOfDuty)
+            || preferred.game != Some(GameProfile::CallOfDuty)
+            || preferred.key() == previous
+            || (time - self.last_active).num_seconds() < 24
+            || activity.iter().any(|row| row.key() == previous)
+        {
+            return None;
+        }
+        self.endpoint = preferred.clone();
+        self.last_active = time;
+        Some(previous)
+    }
+
     pub fn quiet(&mut self, time: Timestamp, activity: &[Endpoint], poll_rows: &[Endpoint]) -> bool {
         let key = self.endpoint.key();
         let matching = |entry: &&Endpoint| entry.key() == key;
@@ -615,6 +635,14 @@ mod tests {
             endpoint: row.clone(),
             last_active: start,
         };
+        let mut alternate = row.clone();
+        alternate.address = "203.0.113.43".parse().unwrap();
+        let mut switching = AutomaticSession { endpoint: row.clone(), last_active: start };
+        let after = start + chrono::Duration::seconds(28);
+        assert!(switching.follow_active_cod_endpoint(after, &alternate, std::slice::from_ref(&row)).is_none());
+        assert_eq!(switching.follow_active_cod_endpoint(after, &alternate, std::slice::from_ref(&alternate)), Some(row.key()));
+        assert_eq!(switching.endpoint.key(), alternate.key());
+        assert!(!switching.quiet(after, &[], &[]));
         row.time = start + chrono::Duration::seconds(40);
         row.ttl = 26;
         assert!(!session.quiet(row.time, &[], std::slice::from_ref(&row)));
