@@ -18,6 +18,8 @@ mod router_wizard;
 mod session;
 #[cfg(windows)]
 mod startup;
+#[cfg(windows)]
+mod window_placement;
 
 use archive::Entry;
 use eframe::egui::{
@@ -91,7 +93,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "PacketBoss",
         options,
-        Box::new(|context| Ok(Box::new(Dashboard::new(&context.egui_ctx)))),
+        Box::new(|context| {
+            #[cfg(windows)]
+            window_placement::place_on_secondary(context);
+            Ok(Box::new(Dashboard::new(&context.egui_ctx)))
+        }),
     )
 }
 

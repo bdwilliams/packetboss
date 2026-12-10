@@ -1806,13 +1806,14 @@ dependencies = [
 
 [[package]]
 name = "packetboss"
-version = "3.0.0-alpha.44"
+version = "3.0.0-alpha.45"
 dependencies = [
  "chrono",
  "csv",
  "dirs",
  "dns-lookup",
  "eframe",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "windows-sys 0.59.0",

@@ -12,6 +12,10 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.45] - 2026-12-10
+
+- Open the Windows dashboard on a secondary monitor when available and fit it inside that monitor's work area.
+
 ## [3.0.0-alpha.44] - 2026-12-10
 
 - Use the latest live router poll for collector freshness while keeping the on-disk setup cache throttled.
