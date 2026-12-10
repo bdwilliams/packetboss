@@ -12,6 +12,10 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.43] - 2026-12-10
+
+- Hide the Windows console when polling local game sockets so discovery can run without interrupting gameplay.
+
 ## [3.0.0-alpha.42] - 2026-12-09
 
 - Optionally capture each recorded Call of Duty match with Packet Monitor from one elevated app launch, and archive the observed endpoint, packet counts, and longest inbound arrival gap.

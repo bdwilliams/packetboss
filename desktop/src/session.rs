@@ -50,7 +50,7 @@ fn append_windows_netstat_sockets(result: &mut LocalDiscovery) {
     if pids.is_empty() {
         return;
     }
-    let Ok(output) = std::process::Command::new("netstat").args(["-ano"]).output() else {
+    let Ok(output) = crate::monitor::quiet("netstat.exe").args(["-ano"]).output() else {
         return;
     };
     for line in String::from_utf8_lossy(&output.stdout).lines() {
