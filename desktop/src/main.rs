@@ -2086,7 +2086,7 @@ impl Dashboard {
                 None
             };
             if let Some((label, detail, color)) = state {
-                panel()
+                panel().inner_margin(egui::Margin::symmetric(10, 5))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         let offer_match = self.cod_running == Some(true)
@@ -2094,22 +2094,26 @@ impl Dashboard {
                         let available = self.settings.is_some()
                             && self.probe_engine.is_some() && self.saving.is_none();
                         let mut confirm = false;
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, color);
+                            let button_width = 126.0;
+                            let reserved = if offer_match { button_width + ui.spacing().item_spacing.x } else { 0.0 };
+                            let title_width = (ui.available_width() - reserved).max(0.0);
+                            ui.add_sized(
+                                [title_width, 26.0],
+                                egui::Label::new(
+                                    RichText::new(format!("Call of Duty · {label}")).color(color).strong(),
+                                ).truncate(),
+                            ).on_hover_text(detail);
                             if offer_match {
                                 confirm = ui.add_enabled(
                                     available,
                                     egui::Button::new(
-                                        RichText::new("I’m in a match").size(16.0).strong().color(BACKGROUND),
-                                    ).min_size(vec2(142.0, 34.0)).fill(MINT),
+                                        RichText::new("I’m in a match").strong().color(BACKGROUND),
+                                    ).min_size(vec2(button_width, 26.0)).fill(MINT),
                                 ).on_hover_text("Start recording and keep it open until you finish the session.").clicked();
                             }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                let (dot, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
-                                ui.painter().circle_filled(dot.center(), 4.0, color);
-                                ui.add(egui::Label::new(
-                                    RichText::new(format!("Call of Duty · {label}")).color(color).strong(),
-                                ).truncate());
-                            });
                         });
                         if confirm {
                             self.start();
@@ -2119,7 +2123,9 @@ impl Dashboard {
                                     "Recording began at the player's request. Waiting for router evidence to identify the server.".into());
                             }
                         }
-                        ui.label(RichText::new(detail).small().color(MUTED));
+                        if !offer_match {
+                            ui.label(RichText::new(detail).small().color(MUTED));
+                        }
                         if self.cod_ocr_enabled && self.capture.is_none() {
                             if let Some((_, phase)) = self.cod_ocr_phase.filter(|(time, _)| {
                                 (0..=5).contains(&(monitor::now() - *time).num_seconds())
