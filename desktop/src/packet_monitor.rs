@@ -30,7 +30,11 @@ pub struct Flow {
 pub fn capture(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)> {
     fs::create_dir(folder)?;
     let command = format!("--packet-monitor \"{}\"", folder.display());
-    let result = firewall::run_elevated(&command);
+    let result = if elevated() {
+        capture_elevated(folder, CAPTURE_SECONDS)
+    } else {
+        firewall::run_elevated(&command)
+    };
     if let Ok(error) = fs::read_to_string(folder.join("capture-error.txt")) {
         return Err(io::Error::other(error));
     }

@@ -226,6 +226,8 @@ struct Dashboard {
     #[cfg(windows)]
     packet_monitor_status: String,
     #[cfg(windows)]
+    startup_packet_checked: bool,
+    #[cfg(windows)]
     full_packet_capture_enabled: bool,
     #[cfg(windows)]
     full_packet_capture: Option<packet_monitor::MatchCapture>,
@@ -415,6 +417,8 @@ impl Dashboard {
             packet_monitor_request: None,
             #[cfg(windows)]
             packet_monitor_status: String::new(),
+            #[cfg(windows)]
+            startup_packet_checked: false,
             #[cfg(windows)]
             full_packet_capture_enabled,
             #[cfg(windows)]
@@ -1176,13 +1180,18 @@ impl Dashboard {
             return;
         };
         let stamp = capture.stamp.clone();
+        self.request_packet_confirmation(stamp, "Identifying Call of Duty server from this PC…");
+    }
+
+    #[cfg(windows)]
+    fn request_packet_confirmation(&mut self, stamp: String, status: &str) {
         let folder = std::env::temp_dir().join(format!(
             "PacketBoss-PktMon-{}",
             monitor::now().timestamp_nanos_opt().unwrap_or_default()
         ));
         let (sender, receiver) = mpsc::channel();
         self.packet_monitor_request = Some(receiver);
-        self.packet_monitor_status = "Identifying Call of Duty server from this PC…".into();
+        self.packet_monitor_status = status.into();
         std::thread::spawn(move || {
             let _ = sender.send((stamp, packet_monitor::capture(&folder)));
         });
@@ -2071,6 +2080,9 @@ impl Dashboard {
                             );
                         });
                         ui.label(RichText::new(detail).small().color(MUTED));
+                        if self.capture.is_none() && !self.packet_monitor_status.is_empty() {
+                            ui.label(RichText::new(&self.packet_monitor_status).small().color(MUTED));
+                        }
                         if self.capture.is_some() && self.session_game() == "Call of Duty"
                             && ui.button("Not in a game").clicked()
                         {
@@ -2638,6 +2650,26 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn check_startup_game(&mut self) {
+        if self.startup_packet_checked
+            || !self.auto_detect
+            || !self.full_packet_capture_enabled
+            || !self.packet_monitor_elevated
+            || self.cod_running != Some(true)
+            || self.external.is_some()
+            || self.saving.is_some()
+            || self.packet_monitor_request.is_some()
+            || !matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
+        {
+            return;
+        }
+        self.startup_packet_checked = true;
+        if self.capture.is_none() {
+            self.request_packet_confirmation(String::new(), "Checking for a match already in progress…");
+        }
+    }
+
+    #[cfg(windows)]
     fn check_packet_monitor(&mut self) {
         let Some(result) = self
             .packet_monitor_request
@@ -2649,8 +2681,29 @@ impl Dashboard {
         match result {
             Ok((stamp, result)) => {
                 self.packet_monitor_request = None;
+                let startup_check = stamp.is_empty();
+                if startup_check {
+                    if !self.auto_detect || self.capture.is_some() || self.external.is_some()
+                        || self.saving.is_some() || self.cod_running != Some(true)
+                        || !self.full_packet_capture_enabled
+                        || !matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
+                    {
+                        self.packet_monitor_status.clear();
+                        return;
+                    }
+                    let Ok((flow, _)) = &result else {
+                        self.packet_monitor_status = "No match confirmed by the startup traffic check.".into();
+                        return;
+                    };
+                    // A few matchmaking packets should not start a recording.
+                    if flow.port == 3074 || flow.incoming < 20 || flow.outgoing < 20 {
+                        self.packet_monitor_status = "No sustained match flow found at startup.".into();
+                        return;
+                    }
+                    self.start();
+                }
                 let Some(capture) = &self.capture else { return };
-                if capture.stamp != stamp {
+                if !startup_check && capture.stamp != stamp {
                     return;
                 }
                 match result {
@@ -2686,6 +2739,11 @@ impl Dashboard {
                         if let Some(active) = &mut self.auto_session {
                             active.endpoint = endpoint.clone();
                             active.last_active = time;
+                        } else if startup_check {
+                            self.auto_session = Some(session::AutomaticSession {
+                                endpoint: endpoint.clone(),
+                                last_active: time,
+                            });
                         }
                         self.endpoint_override = Some(endpoint.clone());
                         self.candidate = Some(endpoint);
@@ -3966,6 +4024,7 @@ impl eframe::App for Dashboard {
         {
             self.refresh_cod_overlay();
             self.check_packet_monitor();
+            self.check_startup_game();
             self.refresh_full_packet_capture();
             self.refresh_udp_rtt_sampler();
             if self.cod_ocr_worker.is_some() {

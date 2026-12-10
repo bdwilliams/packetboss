@@ -306,6 +306,11 @@ impl Dashboard {
                         ui.label(RichText::new(label).small().strong().color(color))
                             .on_hover_text("Effective permissions of this PacketBoss process.");
                     }
+                    #[cfg(windows)]
+                    if self.cod_running == Some(true) {
+                        ui.label(RichText::new("Call of Duty open").small().color(TEAL))
+                            .on_hover_text("Windows detects the game process.");
+                    }
                     let monitoring = self.probe_engine.is_some();
                     let (dot, response) =
                         ui.allocate_exact_size(vec2(16.0, 18.0), egui::Sense::hover());
