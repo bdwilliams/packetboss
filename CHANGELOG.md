@@ -12,6 +12,11 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.46] - 2026-12-10
+
+- Show game overlay freshness, per-metric capture coverage, and an OCR retry control. Clear game readings when a recording starts.
+- Make Glance mode more compact and put independent network checks next to game capture status.
+
 ## [3.0.0-alpha.45] - 2026-12-10
 
 - Open the Windows dashboard on a secondary monitor when available and fit it inside that monitor's work area.

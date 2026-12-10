@@ -105,33 +105,14 @@ pub fn glance_header(
     match_label: &str,
     duration: &str,
 ) {
-    panel()
-        .inner_margin(18)
-        .fill(Color32::from_rgb(18, 30, 46))
-        .stroke(Stroke::new(
-            2.0_f32,
-            health.color().gamma_multiply(0.65),
-        ))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(health.label())
-                            .size(52.0)
-                            .strong()
-                            .color(health.color()),
-                    );
-                    ui.label(RichText::new(detail).size(16.0).color(MUTED));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !duration.is_empty() {
-                        ui.label(RichText::new(duration).size(22.0).monospace().color(TEAL));
-                    }
-                    ui.label(RichText::new(match_label).size(22.0).strong().color(MINT));
-                });
-            });
-        });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(health.label()).size(27.0).strong().color(health.color()));
+        ui.label(RichText::new(match_label).strong().color(MUTED));
+        if !duration.is_empty() {
+            ui.label(RichText::new(duration).monospace().color(TEAL));
+        }
+    });
+    ui.label(RichText::new(detail).color(MUTED));
 }
 
 pub fn glance_spike_banner(
@@ -175,27 +156,15 @@ pub fn glance_spike_banner(
 }
 
 pub fn glance_path_row(ui: &mut egui::Ui, path: &glance::PathSnapshot) {
-    ui.horizontal(|ui| {
-        for (label, light) in [
-            ("Router", path.router),
-            ("ISP", path.isp),
-            ("Public", path.public),
-        ] {
-            panel()
-                .inner_margin(12)
-                .show(ui, |ui| {
-                    ui.set_min_width((ui.available_width() / 3.0).max(90.0));
-                    ui.vertical_centered(|ui| {
-                        let (dot, _) =
-                            ui.allocate_exact_size(vec2(14.0, 18.0), egui::Sense::hover());
-                        ui.painter()
-                            .circle_filled(dot.center(), 6.0, light.color());
-                        ui.label(RichText::new(light.label()).size(20.0).strong().color(light.color()));
-                        ui.label(RichText::new(label).color(MUTED));
-                    });
-                });
-            ui.add_space(6.0);
-        }
+    panel().inner_margin(9).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            for (label, light) in [("Router", path.router), ("ISP", path.isp), ("Public", path.public)] {
+                let (dot, _) = ui.allocate_exact_size(vec2(12.0, 16.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, light.color());
+                ui.label(RichText::new(format!("{label} · {}", light.label())).color(light.color()));
+            }
+        });
     });
 }
 
@@ -205,7 +174,7 @@ pub fn glance_metric(ui: &mut egui::Ui, value: &str, label: &str, color: Color32
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(value).size(44.0).strong().color(color));
+                ui.label(RichText::new(value).size(36.0).strong().color(color));
                 ui.label(RichText::new(label).size(15.0).color(MUTED));
             });
         });

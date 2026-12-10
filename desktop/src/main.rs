@@ -243,6 +243,8 @@ struct Dashboard {
     #[cfg(windows)]
     cod_ocr_latest: cod_overlay::Latest,
     #[cfg(windows)]
+    cod_ocr_counts: [usize; 3],
+    #[cfg(windows)]
     cod_ocr_loss: Option<Timestamp>,
     #[cfg(windows)]
     cod_ocr_status: String,
@@ -426,6 +428,8 @@ impl Dashboard {
             cod_ocr_worker: None,
             #[cfg(windows)]
             cod_ocr_latest: cod_overlay::Latest::default(),
+            #[cfg(windows)]
+            cod_ocr_counts: [0; 3],
             #[cfg(windows)]
             cod_ocr_loss: None,
             #[cfg(windows)]
@@ -1298,7 +1302,12 @@ impl Dashboard {
                     self.auto_poll = None;
                     self.capture = Some(capture);
                     #[cfg(windows)]
-                    self.packet_monitor_status.clear();
+                    {
+                        self.packet_monitor_status.clear();
+                        self.cod_ocr_latest = cod_overlay::Latest::default();
+                        self.cod_ocr_loss = None;
+                        self.cod_ocr_counts = [0; 3];
+                    }
                     self.events.clear();
                     self.notes.clear();
                     self.session_candidates.clear();
@@ -2165,6 +2174,9 @@ impl Dashboard {
     fn record_cod_overlay(&mut self, sample: cod_overlay::Sample) {
         self.cod_ocr_latest.update(sample);
         if let Some(capture) = &self.capture {
+            self.cod_ocr_counts[0] += 1;
+            self.cod_ocr_counts[1] += usize::from(sample.latency.is_some());
+            self.cod_ocr_counts[2] += usize::from(sample.loss.is_some());
             let endpoint = self
                 .candidate
                 .as_ref()
@@ -2746,6 +2758,35 @@ impl Dashboard {
         ("Recording", TEAL)
     }
 
+    #[cfg(windows)]
+    fn game_capture_health(&mut self, ui: &mut egui::Ui) {
+        if self.session_game() != "Call of Duty" { return; }
+        ui.horizontal_wrapped(|ui| {
+            let [frames, ping, loss] = self.cod_ocr_counts;
+            if !self.cod_ocr_enabled {
+                ui.label(RichText::new("Game overlay capture is off · enable it in Settings").small().color(MUTED));
+                return;
+            }
+            let now = monitor::now();
+            let fresh_ping = self.cod_ocr_latest.latency(now).is_some();
+            let fresh_loss = self.cod_ocr_latest.loss(now).is_some();
+            let status = match (fresh_ping, fresh_loss) {
+                (true, true) => "Game overlay · live",
+                (true, false) => "Game overlay · packet loss unreadable",
+                (false, true) => "Game overlay · ping unreadable",
+                (false, false) => "Game overlay · no fresh reading",
+            };
+            ui.label(RichText::new(status).small().color(if fresh_ping && fresh_loss { MINT } else { AMBER }))
+                .on_hover_text(&self.cod_ocr_status);
+            ui.label(RichText::new(format!("Capture coverage · Ping {ping}/{frames} · Loss {loss}/{frames}"))
+                .small().color(MUTED));
+            if (!fresh_ping || !fresh_loss) && ui.small_button("Retry OCR").clicked() {
+                self.cod_ocr_worker = None;
+                self.cod_ocr_failed = false;
+            }
+        });
+    }
+
     fn glance_live_dashboard(&mut self, ui: &mut egui::Ui) {
         let now = monitor::now();
         if self
@@ -2812,7 +2853,9 @@ impl Dashboard {
             dashboard_ui::glance_metric(&mut columns[1], &latency_text, "Game latency", INK);
         });
         ui.add_space(10.0);
-        ui.label(RichText::new("Path probes · last 15 s").strong().color(MUTED));
+        #[cfg(windows)]
+        self.game_capture_health(ui);
+        ui.label(RichText::new("Independent checks · last 15 s").strong().color(MUTED));
         dashboard_ui::glance_path_row(ui, &path);
         ui.add_space(10.0);
         let end = game_loss.map_or(now, |(time, _)| time);
@@ -2822,15 +2865,12 @@ impl Dashboard {
             .as_ref()
             .map(Endpoint::key)
             .unwrap_or_else(|| "Waiting for server".into());
-        panel().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(server_rtt).size(34.0).strong().color(MINT));
-                ui.label(RichText::new(format!("· {server_source}")).color(MUTED));
-            });
-            ui.label(RichText::new(server_key).monospace().size(18.0).color(INK));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(server_key).monospace().color(MUTED));
+            ui.label(RichText::new(server_rtt).strong());
+            ui.label(RichText::new(server_source).small().color(MUTED));
         });
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         let signals: Vec<_> = self
             .notes
             .iter()
@@ -2870,7 +2910,10 @@ impl Dashboard {
         dashboard_ui::page_heading(ui, &format!("{} · Live session", self.session_game()));
         self.connection_comparison(ui);
         #[cfg(windows)]
-        self.packet_monitor_controls(ui);
+        {
+            self.game_capture_health(ui);
+            self.packet_monitor_controls(ui);
+        }
         ui.add_space(12.0);
         self.telemetry(ui);
         egui::CollapsingHeader::new("Server map").show(ui, |ui| self.live_server_map(ui));
