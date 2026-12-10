@@ -2011,8 +2011,8 @@ impl Dashboard {
                     ))
                 } else {
                     Some((
-                        "Likely in match",
-                        "Repeated activity from a possible game server.",
+                        "Game server detected",
+                        "Server traffic can start before gameplay. Confirm the match if needed.",
                         MINT,
                     ))
                 }
@@ -2755,7 +2755,7 @@ impl Dashboard {
             return ("Match uncertain", AMBER);
         }
         if self.auto_session.is_some() {
-            return ("In match", MINT);
+            return ("Server detected", TEAL);
         }
         if self.candidate.is_none() {
             return ("Finding server", AMBER);

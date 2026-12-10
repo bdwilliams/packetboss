@@ -422,10 +422,15 @@ pub struct AutomaticSession {
 impl AutomaticSession {
     pub fn quiet(&mut self, time: Timestamp, activity: &[Endpoint], poll_rows: &[Endpoint]) -> bool {
         let key = self.endpoint.key();
-        if let Some(endpoint) = activity
-            .iter()
-            .chain(poll_rows.iter())
-            .find(|entry| entry.key() == key)
+        let matching = |entry: &&Endpoint| entry.key() == key;
+        let endpoint = activity.iter().find(matching).or_else(|| {
+            if self.endpoint.game == Some(GameProfile::CallOfDuty) {
+                None
+            } else {
+                poll_rows.iter().find(matching)
+            }
+        });
+        if let Some(endpoint) = endpoint
         {
             self.endpoint = endpoint.clone();
             self.last_active = time;
@@ -590,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn session_stays_open_while_router_keeps_reporting_the_endpoint() {
+    fn call_of_duty_session_ends_even_if_stale_endpoint_remains_visible() {
         let start = crate::monitor::now();
         let mut row = Endpoint {
             game: Some(crate::monitor::GameProfile::CallOfDuty),
@@ -615,8 +620,8 @@ mod tests {
         assert!(!session.quiet(row.time, &[], std::slice::from_ref(&row)));
         row.time = start + chrono::Duration::seconds(80);
         row.ttl = 22;
-        assert!(!session.quiet(row.time, &[], std::slice::from_ref(&row)));
-        assert!(session.quiet(row.time + chrono::Duration::seconds(61), &[], &[]));
+        assert!(session.quiet(row.time, &[], std::slice::from_ref(&row)));
+        assert!(!session.quiet(row.time, std::slice::from_ref(&row), &[]));
     }
 
     #[test]
