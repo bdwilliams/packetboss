@@ -165,6 +165,19 @@ pub fn glance_path_row(ui: &mut egui::Ui, path: &glance::PathSnapshot) {
                 ui.label(RichText::new(format!("{label} · {}", light.label())).color(light.color()));
             }
         });
+        if matches!(path.isp, glance::PathLight::Degraded | glance::PathLight::Down) {
+            let describe = |(misses, total)| {
+                if total == 0 { "no samples".into() } else { format!("{misses}/{total} missed") }
+            };
+            ui.label(RichText::new(format!(
+                "ISP checks · First hop {} · Upstream {}",
+                describe(path.isp_hops[0]),
+                describe(path.isp_hops[1]),
+            )).small().color(AMBER));
+            if path.public == glance::PathLight::Ok {
+                ui.label(RichText::new("Public targets replied. The ISP hop may be limiting its own replies.").small().color(MUTED));
+            }
+        }
     });
 }
 

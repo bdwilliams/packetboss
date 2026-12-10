@@ -59,6 +59,7 @@ pub struct PathSnapshot {
     pub router: PathLight,
     pub isp: PathLight,
     pub public: PathLight,
+    pub isp_hops: [(usize, usize); 2],
 }
 
 pub fn path_light(missed: usize, total: usize) -> PathLight {
@@ -76,15 +77,16 @@ pub fn path_light(missed: usize, total: usize) -> PathLight {
 
 pub fn path_snapshot(probes: &[Probe], end: monitor::Timestamp, seconds: i64) -> PathSnapshot {
     let start = end - chrono::Duration::seconds(seconds);
-    let mut counts = [(0usize, 0usize); 3];
+    let mut counts = [(0usize, 0usize); 4];
     for probe in probes
         .iter()
         .filter(|probe| probe.time >= start && probe.time <= end)
     {
         let index = match probe.target.as_str() {
             "Router" => 0,
-            "ISPFirstHop" | "ISPUpstream" => 1,
-            _ if monitor::public(probe) => 2,
+            "ISPFirstHop" => 1,
+            "ISPUpstream" => 2,
+            _ if monitor::public(probe) => 3,
             _ => continue,
         };
         counts[index].1 += 1;
@@ -92,8 +94,9 @@ pub fn path_snapshot(probes: &[Probe], end: monitor::Timestamp, seconds: i64) ->
     }
     PathSnapshot {
         router: path_light(counts[0].0, counts[0].1),
-        isp: path_light(counts[1].0, counts[1].1),
-        public: path_light(counts[2].0, counts[2].1),
+        isp: path_light(counts[1].0 + counts[2].0, counts[1].1 + counts[2].1),
+        public: path_light(counts[3].0, counts[3].1),
+        isp_hops: [counts[1], counts[2]],
     }
 }
 
@@ -185,6 +188,7 @@ mod tests {
             router: PathLight::Down,
             isp: PathLight::Ok,
             public: PathLight::Down,
+            isp_hops: [(0, 0); 2],
         };
         let (health, _) = compute_health(&path, false, true, None, false, None);
         assert_eq!(health, GlanceHealth::Spike);
@@ -196,6 +200,7 @@ mod tests {
             router: PathLight::Ok,
             isp: PathLight::Unknown,
             public: PathLight::Ok,
+            isp_hops: [(0, 0); 2],
         };
         let (health, _) = compute_health(&path, false, false, None, false, None);
         assert_eq!(health, GlanceHealth::Watch);
