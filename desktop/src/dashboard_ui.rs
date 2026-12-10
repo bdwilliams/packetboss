@@ -371,13 +371,14 @@ impl Dashboard {
 
     pub(super) fn readiness(&self, ui: &mut egui::Ui) {
         let now = monitor::now();
-        let probes_ready = self.probes.iter().any(|probe| {
-            (0..=10).contains(&(now - probe.time).num_seconds())
-        });
+        let probes_ready = self
+            .probes
+            .iter()
+            .any(|probe| (0..=10).contains(&(now - probe.time).num_seconds()));
         let router_ready = self.router_online == Some(true)
-            && self.router_last_verified.is_some_and(|time| {
-                (0..=15).contains(&(now - time).num_seconds())
-            });
+            && self
+                .router_last_verified
+                .is_some_and(|time| (0..=15).contains(&(now - time).num_seconds()));
         let ready = |enabled| {
             if enabled {
                 ("Ready", MINT)
@@ -504,20 +505,39 @@ impl Dashboard {
         let scanning = self.auto_detect && self.settings.is_some() && self.saving.is_none();
         let width = ui.available_width();
         let standby_copy = |ui: &mut egui::Ui| hero(ui, state, title, detail);
+        standby_copy(ui);
+        ui.add_space(12.0);
+        let scanner = |ui: &mut egui::Ui| {
+            panel().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    radar(ui, ui.available_width().min(190.0), scanning);
+                    ui.label(if scanning {
+                        "Automatic detection on"
+                    } else {
+                        "Automatic detection idle"
+                    });
+                });
+            });
+        };
+        let collectors = |ui: &mut egui::Ui| {
+            ui.heading("Collector readiness");
+            self.readiness(ui);
+            #[cfg(windows)]
+            ui.label(format!("Game OCR · {}", self.cod_ocr_status));
+            ui.label("Server probes · Waiting for endpoint");
+            ui.collapsing("Collector details", |ui| self.diagnostics_inspector(ui));
+        };
         if width >= 660.0 {
-            ui.horizontal(|ui| {
-                radar(ui, (width * 0.30).min(280.0), scanning);
-                ui.add_space(14.0);
-                ui.vertical(standby_copy);
+            ui.columns(2, |columns| {
+                scanner(&mut columns[0]);
+                collectors(&mut columns[1]);
             });
         } else {
-            standby_copy(ui);
-            radar(ui, 132.0, scanning);
+            scanner(ui);
+            collectors(ui);
         }
 
-        ui.add_space(20.0);
-        self.readiness(ui);
-        ui.collapsing("Collector details", |ui| self.diagnostics_inspector(ui));
         if !self.router_status.is_empty() && !self.router_status.starts_with("Watching router") {
             ui.label(RichText::new(&self.router_status).color(MUTED));
         }

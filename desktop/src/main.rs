@@ -1847,9 +1847,10 @@ impl Dashboard {
             .candidate
             .as_ref()
             .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport));
-        let direct = self.server_probe_history.iter().rev().find(|sample| {
-            Some(sample.target) == target && (start..=end).contains(&sample.time)
-        });
+        let direct =
+            self.server_probe_history.iter().rev().find(|sample| {
+                Some(sample.target) == target && (start..=end).contains(&sample.time)
+            });
         let direct_ping = match direct {
             Some(sample) if sample.ms.is_some() => {
                 format!("{} · {}", format_ms(sample.ms), sample.method.label())
@@ -1858,7 +1859,9 @@ impl Dashboard {
             None if target.is_none() => "Server unconfirmed".into(),
             None => "Waiting for a fresh result".into(),
         };
-        let (missed, attempts) = self.server_probe_history.iter()
+        let (missed, attempts) = self
+            .server_probe_history
+            .iter()
             .filter(|sample| Some(sample.target) == target && (start..=end).contains(&sample.time))
             .fold((0, 0), |(missed, total), sample| {
                 (missed + usize::from(sample.ms.is_none()), total + 1)
@@ -1872,49 +1875,36 @@ impl Dashboard {
                 ("Game reports 0% loss · some server probes missed", AMBER)
             }
             Some((_, 0.0)) => ("Game reports 0% loss · server probes replied", MINT),
-            Some(_) if missed > 0 => {
-                ("Game reports loss · some server probes also missed", AMBER)
-            }
-            Some(_) if attempts > 0 => {
-                ("Game reports loss · server probes replied", AMBER)
-            }
+            Some(_) if missed > 0 => ("Game reports loss · some server probes also missed", AMBER),
+            Some(_) if attempts > 0 => ("Game reports loss · server probes replied", AMBER),
             Some(_) => ("Game reports loss · waiting for server probes", AMBER),
         };
         panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.heading("Connection health");
-            if let Some(event) = self
-                .events
-                .iter()
-                .rev()
-                .find(|event| event.severity != Severity::Info)
-            {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!(
-                            "Latest alert · {} · {}",
-                            event.time.format("%H:%M:%S"),
-                            event.summary
-                        ))
-                        .small()
-                        .color(AMBER),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(&event.detail);
-            }
+            let metric = |ui: &mut egui::Ui, value: String, label, color| {
+                ui.label(RichText::new(value).size(32.0).strong().color(color));
+                ui.label(RichText::new(label).color(MUTED));
+            };
             let game = |ui: &mut egui::Ui| {
                 ui.strong("Game reports");
-                ui.label(RichText::new(format!(
-                    "Ping · {}",
-                    self.overlay_latency()
-                        .map_or_else(|| "Unavailable".into(), |ms| format_ms(Some(ms)))
-                )).size(20.0));
-                ui.label(format!(
-                    "Packet loss · {}",
-                    game_loss
-                        .map_or_else(|| "Unavailable".into(), |(_, loss)| format!("{loss:.1}%"))
-                ));
+                ui.columns(2, |columns| {
+                    metric(
+                        &mut columns[0],
+                        format_ms(self.overlay_latency()),
+                        "Latency",
+                        INK,
+                    );
+                    metric(
+                        &mut columns[1],
+                        game_loss.map_or_else(|| "—".into(), |(_, loss)| format!("{loss:.1}%")),
+                        "Packet loss",
+                        if game_loss.is_some_and(|(_, loss)| loss > 0.0) {
+                            AMBER
+                        } else {
+                            INK
+                        },
+                    );
+                });
                 #[cfg(windows)]
                 if self.session_game() == "Call of Duty" && !self.cod_ocr_enabled {
                     ui.label(
@@ -1928,12 +1918,44 @@ impl Dashboard {
             };
             let probes = |ui: &mut egui::Ui| {
                 ui.strong("PacketBoss measures");
-                ui.label(RichText::new(format!("Server ping · {direct_ping}")).size(20.0));
-                if attempts == 0 {
-                    ui.label("Server probe loss · no samples");
-                } else {
-                    ui.label(format!("Server probe loss · {:.0}% ({missed}/{attempts} missed)", 100.0 * missed as f64 / attempts as f64));
-                }
+                ui.columns(2, |columns| {
+                    metric(
+                        &mut columns[0],
+                        format_ms(direct.and_then(|sample| sample.ms)),
+                        "Server ping",
+                        MINT,
+                    );
+                    metric(
+                        &mut columns[1],
+                        if attempts == 0 {
+                            "—".into()
+                        } else {
+                            format!("{missed}/{attempts}")
+                        },
+                        "Server probes missed",
+                        ROUTER_BLUE,
+                    );
+                });
+                ui.label(RichText::new(direct_ping.as_str()).small().color(MUTED));
+            };
+            if ui.available_width() >= 640.0 {
+                ui.columns(2, |columns| {
+                    panel().show(&mut columns[0], game);
+                    panel().show(&mut columns[1], probes);
+                });
+            } else {
+                panel().show(ui, game);
+                ui.add_space(8.0);
+                panel().show(ui, probes);
+            }
+            ui.add_space(8.0);
+            panel().stroke(Stroke::new(1.0_f32, color)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(summary).size(18.0).color(color).strong());
+                });
+            });
+            ui.collapsing("Network probe details", |ui| {
                 for (name, (missed, total)) in ["Router", "ISP hops", "Public targets"]
                     .into_iter()
                     .zip(checks)
@@ -1945,19 +1967,7 @@ impl Dashboard {
                     };
                     ui.label(format!("{name} · {status}"));
                 }
-            };
-            if ui.available_width() >= 390.0 {
-                ui.columns(2, |columns| {
-                    panel().show(&mut columns[0], game);
-                    panel().show(&mut columns[1], probes);
-                });
-            } else {
-                game(ui);
-                ui.add_space(8.0);
-                probes(ui);
-            }
-            ui.separator();
-            ui.label(RichText::new(summary).color(color).strong());
+            });
             let window = if game_loss.is_some() {
                 format!(
                     "Network checks cover the 15 seconds ending at the game loss reading ({}).",
@@ -1971,18 +1981,11 @@ impl Dashboard {
     }
 
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
+        ui.heading(RichText::new(format!("{} · Live session", self.session_game())).size(30.0));
         self.connection_comparison(ui);
         ui.add_space(12.0);
-        let compact = ui.available_width() < 650.0 || ui.ctx().screen_rect().height() < 760.0;
-        if compact {
-            egui::CollapsingHeader::new("Charts and probe details")
-                .show(ui, |ui| self.telemetry(ui));
-            egui::CollapsingHeader::new("Server map").show(ui, |ui| self.live_server_map(ui));
-        } else {
-            self.live_server_map(ui);
-            ui.add_space(12.0);
-            self.telemetry(ui);
-        }
+        self.telemetry(ui);
+        egui::CollapsingHeader::new("Server map").show(ui, |ui| self.live_server_map(ui));
         ui.add_space(20.0);
         egui::CollapsingHeader::new("Current server and endpoint details").show(ui, |ui| {
             self.session_header(ui);
@@ -2189,22 +2192,26 @@ impl Dashboard {
             .candidate
             .as_ref()
             .and_then(|endpoint| LatencyTarget::from_key(&endpoint.key(), &endpoint.transport));
-        let server_loss_attempts = self.server_probe_history.iter().filter(|sample| {
-            Some(sample.target) == target && sample.time >= loss_cutoff
-        });
+        let server_loss_attempts = self
+            .server_probe_history
+            .iter()
+            .filter(|sample| Some(sample.target) == target && sample.time >= loss_cutoff);
         let server_check_count = server_loss_attempts.clone().count();
-        let server_missed_count = server_loss_attempts.filter(|sample| sample.ms.is_none()).count();
+        let server_missed_count = server_loss_attempts
+            .filter(|sample| sample.ms.is_none())
+            .count();
         let server_loss = if server_check_count == 0 {
             "—".into()
         } else {
-            format!("{:.1}%", 100.0 * server_missed_count as f64 / server_check_count as f64)
+            format!(
+                "{:.1}%",
+                100.0 * server_missed_count as f64 / server_check_count as f64
+            )
         };
         let server_points: Vec<_> = self
             .server_probe_history
             .iter()
-            .filter(|sample| {
-                Some(sample.target) == target && sample.time >= last
-            })
+            .filter(|sample| Some(sample.target) == target && sample.time >= last)
             .filter_map(|sample| sample.ms.map(|ms| (sample.time, ms)))
             .collect();
         let server_sample = self
@@ -2269,6 +2276,7 @@ impl Dashboard {
             (jitter_label, jitter_value, jitter_detail.as_str(), MINT, jitter_help),
         ];
         let count = if ui.available_width() < 620.0 { 2 } else { 4 };
+        egui::CollapsingHeader::new("Additional network metrics").show(ui, |ui| {
         for row in cards.chunks(count) {
             ui.columns(count, |columns| {
                 for (column, (label, value, detail, color, tooltip)) in columns.iter_mut().zip(row)
@@ -2291,6 +2299,7 @@ impl Dashboard {
         );
         ui.collapsing("Internet probe targets", |ui| {
             dashboard_ui::internet_probe_readings(ui, &self.probes, last)
+        });
         });
         ui.add_space(8.0);
         let observations: Vec<_> = self
