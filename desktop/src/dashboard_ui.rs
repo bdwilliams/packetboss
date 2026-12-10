@@ -1,125 +1,39 @@
 use super::{
-    format_ms, median, monitor, panel, Dashboard, Severity, View, AMBER, BACKGROUND, BORDER, MINT,
-    MUTED, PANEL,
+    format_ms, median, monitor, panel, Dashboard, View, AMBER, BACKGROUND, BORDER, MINT, MUTED,
+    PANEL,
 };
 use eframe::egui::{self, vec2, Color32, RichText, Stroke};
 
-#[derive(Clone, Copy)]
-enum Icon {
-    Home,
-    Pulse,
-    History,
-    Bell,
-    Map,
-    Settings,
-    Router,
-    Game,
-}
-
-fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon, color: Color32) {
-    let stroke = Stroke::new(1.65_f32, color);
-    let point = |(x, y)| center + vec2(x, y);
-    let line = |points: &[(f32, f32)]| {
-        painter.add(egui::Shape::line(
-            points.iter().copied().map(point).collect(),
+pub(super) fn page_heading(ui: &mut egui::Ui, title: &str) {
+    ui.horizontal_wrapped(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(25.0, 28.0), egui::Sense::hover());
+        let point = |x, y| rect.center() + vec2(x, y);
+        let stroke = Stroke::new(1.8_f32, MINT);
+        ui.painter().add(egui::Shape::closed_line(
+            [
+                (-4.0, -7.0),
+                (4.0, -7.0),
+                (8.0, -4.0),
+                (10.0, 5.0),
+                (7.0, 7.0),
+                (3.0, 3.0),
+                (-3.0, 3.0),
+                (-7.0, 7.0),
+                (-10.0, 5.0),
+                (-8.0, -4.0),
+            ]
+            .into_iter()
+            .map(|(x, y)| point(x, y))
+            .collect(),
             stroke,
         ));
-    };
-    let ring = |x, y, radius| {
-        painter.circle_stroke(point((x, y)), radius, stroke);
-    };
-    match icon {
-        Icon::Home => {
-            line(&[(-8.0, -1.0), (0.0, -8.0), (8.0, -1.0)]);
-            line(&[
-                (-6.0, -2.0),
-                (-6.0, 7.0),
-                (-2.0, 7.0),
-                (-2.0, 2.0),
-                (2.0, 2.0),
-                (2.0, 7.0),
-                (6.0, 7.0),
-                (6.0, -2.0),
-            ]);
-        }
-        Icon::Pulse => line(&[
-            (-9.0, 0.0),
-            (-5.0, 0.0),
-            (-2.0, -7.0),
-            (2.0, 7.0),
-            (5.0, 0.0),
-            (9.0, 0.0),
-        ]),
-        Icon::History => {
-            ring(0.0, 0.0, 7.0);
-            line(&[(0.0, -4.0), (0.0, 0.0), (3.0, 2.0)]);
-        }
-        Icon::Bell => {
-            line(&[
-                (-7.0, 4.0),
-                (-5.0, 1.0),
-                (-5.0, -3.0),
-                (-3.0, -6.0),
-                (0.0, -7.0),
-                (3.0, -6.0),
-                (5.0, -3.0),
-                (5.0, 1.0),
-                (7.0, 4.0),
-                (-7.0, 4.0),
-            ]);
-            line(&[(-2.0, 7.0), (2.0, 7.0)]);
-        }
-        Icon::Map => {
-            line(&[
-                (-8.0, -5.0),
-                (-3.0, -7.0),
-                (3.0, -4.0),
-                (8.0, -6.0),
-                (8.0, 6.0),
-                (3.0, 8.0),
-                (-3.0, 5.0),
-                (-8.0, 7.0),
-                (-8.0, -5.0),
-            ]);
-            line(&[(-3.0, -7.0), (-3.0, 5.0)]);
-            line(&[(3.0, -4.0), (3.0, 8.0)]);
-        }
-        Icon::Settings => {
-            for (y, x) in [(-5.0, -2.0), (0.0, 3.0), (5.0, 0.0)] {
-                line(&[(-8.0, y), (8.0, y)]);
-                painter.circle_filled(point((x, y)), 2.5, color);
-            }
-        }
-        Icon::Router => {
-            line(&[
-                (-8.0, 1.0),
-                (8.0, 1.0),
-                (8.0, 6.0),
-                (-8.0, 6.0),
-                (-8.0, 1.0),
-            ]);
-            line(&[(-5.0, -4.0), (0.0, -7.0), (5.0, -4.0)]);
-            painter.circle_filled(point((-5.0, 3.5)), 1.0, color);
-        }
-        Icon::Game => {
-            line(&[
-                (-3.0, -5.0),
-                (3.0, -5.0),
-                (6.0, -3.0),
-                (8.0, 5.0),
-                (5.0, 6.0),
-                (2.0, 3.0),
-                (-2.0, 3.0),
-                (-5.0, 6.0),
-                (-8.0, 5.0),
-                (-6.0, -3.0),
-                (-3.0, -5.0),
-            ]);
-            line(&[(-6.0, -1.0), (-2.0, -1.0)]);
-            line(&[(-4.0, -3.0), (-4.0, 1.0)]);
-            painter.circle_filled(point((4.0, -1.0)), 1.15, color);
-        }
-    }
+        ui.painter()
+            .line_segment([point(-7.0, -1.0), point(-3.0, -1.0)], stroke);
+        ui.painter()
+            .line_segment([point(-5.0, -3.0), point(-5.0, 1.0)], stroke);
+        ui.painter().circle_filled(point(5.0, -1.0), 1.5, MINT);
+        ui.label(RichText::new(title).size(30.0).strong());
+    });
 }
 
 pub fn hero(ui: &mut egui::Ui, state: &str, title: &str, detail: &str) {
@@ -253,123 +167,61 @@ fn radar(ui: &mut egui::Ui, size: f32, scanning: bool) {
 }
 
 impl Dashboard {
-    pub(super) fn sidebar(&mut self, ctx: &egui::Context) {
-        let wide = ctx.screen_rect().width() >= 930.0;
-        let width = if wide { 176.0 } else { 122.0 };
-        let live = self.capture.is_some() || self.external.is_some();
-        egui::SidePanel::left("navigation")
-            .exact_width(width)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(10))
+    pub(super) fn navigation(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("navigation")
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(egui::Margin::symmetric(12, 7)),
+            )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if wide {
-                        if let Some(icon) = &self.icon {
-                            ui.image((icon.id(), vec2(24.0, 24.0)));
-                        }
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(icon) = &self.icon {
+                        ui.image((icon.id(), vec2(24.0, 24.0)));
                     }
-                    ui.label(
-                        RichText::new("PacketBoss")
-                            .size(if wide { 21.0 } else { 17.0 })
-                            .strong(),
-                    );
-                });
-                if wide {
-                    ui.label(RichText::new("Game network monitor").color(MUTED));
-                }
-                ui.add_space(24.0);
-                let issues = self
-                    .notes
-                    .iter()
-                    .filter(|event| event.severity != Severity::Info)
-                    .count();
-                let events = if issues == 0 {
-                    "Events".into()
-                } else {
-                    format!("Events  ({issues})")
-                };
-                for (view, label, icon) in [
-                    (
-                        View::Live,
-                        if live { "Live Session" } else { "Dashboard" },
-                        if live { Icon::Pulse } else { Icon::Home },
-                    ),
-                    (View::History, "Sessions", Icon::History),
-                    (View::Events, &events, Icon::Bell),
-                    (View::Map, "Archive Map", Icon::Map),
-                    (View::Settings, "Settings", Icon::Settings),
-                ] {
-                    let selected = self.view == view;
-                    ui.push_id(label, |ui| {
-                        let (rect, response) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), 42.0),
-                            egui::Sense::click(),
-                        );
-                        let painter = ui.painter_at(rect);
-                        let color = if selected { MINT } else { MUTED };
-                        if selected || response.hovered() || response.has_focus() {
-                            painter.rect_filled(
-                                rect,
-                                8,
-                                if selected {
-                                    Color32::from_rgb(19, 66, 67)
-                                } else {
-                                    BORDER.gamma_multiply(0.45)
-                                },
-                            );
-                        }
-                        let inset = if wide { 10.0 } else { 6.0 };
-                        paint_icon(
-                            &painter,
-                            egui::pos2(rect.left() + inset + 9.0, rect.center().y),
-                            icon,
-                            color,
-                        );
-                        painter.text(
-                            egui::pos2(rect.left() + inset + 27.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            label,
-                            egui::FontId::proportional(if wide { 15.0 } else { 12.0 }),
-                            color,
-                        );
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::SelectableLabel,
-                                true,
-                                selected,
-                                label,
+                    ui.label(RichText::new("PacketBoss").size(20.0).strong());
+                    ui.add_space(8.0);
+                    for (view, text) in [
+                        (View::Live, "Live"),
+                        (View::History, "Sessions"),
+                        (View::Events, "Events"),
+                        (View::Map, "Map"),
+                        (View::Settings, "Settings"),
+                    ] {
+                        if ui
+                            .selectable_label(
+                                self.view == view && self.selected_server.is_none(),
+                                text,
                             )
-                        });
-                        if response.clicked() {
+                            .clicked()
+                        {
                             self.selected_server = None;
                             self.view = view;
                         }
+                    }
+                    let monitoring = self.probe_engine.is_some();
+                    let (dot, response) =
+                        ui.allocate_exact_size(vec2(16.0, 18.0), egui::Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        4.0,
+                        if monitoring { MINT } else { AMBER },
+                    );
+                    let status = if monitoring {
+                        "Network monitoring active"
+                    } else {
+                        "Monitoring setup required"
+                    };
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, status)
                     });
-                }
-                let bottom = ui.max_rect().bottom() - 22.0;
-                if ui.cursor().top() < bottom {
-                    ui.add_space(bottom - ui.cursor().top());
-                }
-                let monitoring = self.probe_engine.is_some();
-                let (dot, response) =
-                    ui.allocate_exact_size(vec2(20.0, 16.0), egui::Sense::hover());
-                ui.painter().circle_filled(
-                    dot.center(),
-                    5.0,
-                    if monitoring { MINT } else { AMBER },
-                );
-                let text = if monitoring {
-                    "Network monitoring active"
-                } else {
-                    "Monitoring setup required"
-                };
-                response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
-                response.on_hover_text(text);
+                    response.on_hover_text(status);
+                });
             });
     }
 
-    pub(super) fn readiness(&self, ui: &mut egui::Ui) {
+    pub(super) fn readiness(&self, ui: &mut egui::Ui, standby: bool) {
         let now = monitor::now();
         let probes_ready = self
             .probes
@@ -385,13 +237,6 @@ impl Dashboard {
             } else {
                 ("Waiting", MUTED)
             }
-        };
-        let detection = if !self.auto_detect {
-            ("Manual", MUTED)
-        } else if router_ready {
-            ("Ready", MINT)
-        } else {
-            ("Waiting for router", AMBER)
         };
         let router = match (
             self.settings.is_some(),
@@ -422,36 +267,52 @@ impl Dashboard {
         };
         panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            ui.heading("Collector readiness");
+            #[cfg(windows)]
+            let ocr = if !self.cod_ocr_enabled {
+                "Off in Settings"
+            } else if self.cod_ocr_failed {
+                "Check setup"
+            } else if self.cod_ocr_worker.is_some() {
+                "Reading overlay"
+            } else {
+                "Waiting for game"
+            };
+            #[cfg(not(windows))]
+            let ocr = "Unavailable on this platform";
+            let server = if self.candidate.is_none() {
+                ("Waiting for endpoint", MUTED)
+            } else if self.server_ping.is_some_and(|(_, ms, time, _)| {
+                ms.is_some() && (0..=20).contains(&(now - time).num_seconds())
+            }) {
+                ("Reply received", MINT)
+            } else {
+                ("Awaiting reply", MUTED)
+            };
             let rows = [
-                ("Network monitoring", Icon::Pulse, ready(probes_ready)),
-                ("Router connection", Icon::Router, router),
-                ("Game detection", Icon::Game, detection),
-                (
-                    "Event monitoring",
-                    Icon::Bell,
-                    ready(self.probe_engine.is_some()),
-                ),
+                ("Network probes", ready(probes_ready)),
+                ("Router connection", router),
+                ("Game OCR", (ocr, MUTED)),
+                ("Server probes", server),
             ];
-            for (index, (label, icon, (value, color))) in rows.into_iter().enumerate() {
-                if index > 0 {
-                    ui.separator();
-                }
-                ui.add_space(4.0);
-                let response = ui
-                    .horizontal(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::hover());
-                        paint_icon(ui.painter(), rect.center(), icon, MINT);
-                        ui.label(RichText::new(label).strong().size(16.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            status(ui, value, color)
-                        });
-                    })
-                    .response;
-                ui.add_space(4.0);
-                if index == 1 && !router_detail.is_empty() {
-                    response.on_hover_text(&router_detail);
-                }
+            for (label, (value, color)) in rows {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(vec2(18.0, 22.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 5.0, color);
+                    ui.strong(label);
+                    ui.label(RichText::new(value).color(color));
+                })
+                .response
+                .on_hover_text(if label == "Router connection" {
+                    &router_detail
+                } else {
+                    value
+                });
+            }
+            if standby {
+                ui.separator();
+                ui.collapsing("Collector details", |ui| self.diagnostics_inspector(ui));
             }
         });
     }
@@ -477,57 +338,37 @@ impl Dashboard {
     }
 
     pub(super) fn standby_dashboard(&mut self, ui: &mut egui::Ui) {
-        let (state, title, detail) = if self.saving.is_some() {
-            (
-                "ARCHIVING",
-                "Saving session",
-                "Recording resumes when another game is detected.",
-            )
+        let title = if self.saving.is_some() {
+            "Saving session"
         } else if self.settings.is_none() {
-            (
-                "SETUP",
-                "Set up monitoring",
-                "Check the workspace and monitor settings.",
-            )
+            "Set up monitoring"
         } else if self.auto_detect {
-            (
-                "STANDBY",
-                "Waiting for a game",
-                "Automatically monitoring for game sessions.",
-            )
+            "Waiting for a game"
         } else {
-            (
-                "STANDBY",
-                "Network monitoring",
-                "Start a manual capture or enable automatic detection.",
-            )
+            "Network monitoring"
         };
         let scanning = self.auto_detect && self.settings.is_some() && self.saving.is_none();
         let width = ui.available_width();
-        let standby_copy = |ui: &mut egui::Ui| hero(ui, state, title, detail);
-        standby_copy(ui);
-        ui.add_space(12.0);
+        page_heading(ui, title);
+        ui.add_space(8.0);
         let scanner = |ui: &mut egui::Ui| {
             panel().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.vertical_centered(|ui| {
                     radar(ui, ui.available_width().min(190.0), scanning);
-                    ui.label(if scanning {
-                        "Automatic detection on"
-                    } else {
-                        "Automatic detection idle"
-                    });
+                    ui.label(
+                        RichText::new(if scanning {
+                            "Automatic detection on"
+                        } else {
+                            "Automatic detection idle"
+                        })
+                        .strong()
+                        .color(if scanning { MINT } else { MUTED }),
+                    );
                 });
             });
         };
-        let collectors = |ui: &mut egui::Ui| {
-            ui.heading("Collector readiness");
-            self.readiness(ui);
-            #[cfg(windows)]
-            ui.label(format!("Game OCR · {}", self.cod_ocr_status));
-            ui.label("Server probes · Waiting for endpoint");
-            ui.collapsing("Collector details", |ui| self.diagnostics_inspector(ui));
-        };
+        let collectors = |ui: &mut egui::Ui| self.readiness(ui, true);
         if width >= 660.0 {
             ui.columns(2, |columns| {
                 scanner(&mut columns[0]);

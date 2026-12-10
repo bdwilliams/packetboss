@@ -1909,7 +1909,7 @@ impl Dashboard {
                 panel().show(ui, probes);
             }
             ui.add_space(8.0);
-            panel().stroke(Stroke::new(1.0_f32, color)).show(ui, |ui| {
+            panel().fill(if color == AMBER { Color32::from_rgb(56, 40, 19) } else { PANEL }).stroke(Stroke::new(1.0_f32, color)).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new(summary).size(18.0).color(color).strong());
@@ -1930,7 +1930,7 @@ impl Dashboard {
     }
 
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new(format!("{} · Live session", self.session_game())).size(30.0));
+        dashboard_ui::page_heading(ui, &format!("{} · Live session", self.session_game()));
         self.connection_comparison(ui);
         ui.add_space(12.0);
         self.telemetry(ui);
@@ -2264,11 +2264,7 @@ impl Dashboard {
             panel().inner_margin(16).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("Connection quality · 60 s")
-                            .strong()
-                            .size(18.0),
-                    );
+                    ui.label(RichText::new("Last 60 seconds").strong().size(18.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.selectable_value(&mut app.show_transport, Method::Tcp, "TCP");
                         ui.selectable_value(&mut app.show_transport, Method::Icmp, "ICMP");
@@ -2313,7 +2309,7 @@ impl Dashboard {
                 });
             })
         };
-        if ui.available_width() >= 800.0 {
+        if ui.available_width() >= 680.0 {
             ui.columns(2, |columns| {
                 charts(self, &mut columns[0]);
                 self.timeline(&mut columns[1], 245.0);
@@ -2330,7 +2326,7 @@ impl Dashboard {
             ui.set_min_width(ui.available_width());
             ui.set_min_height(height);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Event alerts").size(22.0).strong());
+                ui.label(RichText::new("Recent events").size(22.0).strong());
                 let issues = self
                     .notes
                     .iter()
@@ -2858,7 +2854,7 @@ impl eframe::App for Dashboard {
         if ctx.input(|input| input.viewport().minimized == Some(true)) {
             return;
         }
-        self.sidebar(ctx);
+        self.navigation(ctx);
         egui::TopBottomPanel::bottom("controls")
             .frame(Frame::new().fill(PANEL).inner_margin(12))
             .show(ctx, |ui| {
@@ -2925,7 +2921,7 @@ impl eframe::App for Dashboard {
                         View::Events => self.timeline(ui, ui.available_height().max(320.0)),
                         View::Settings => {
                             ui.heading("Settings");
-                            self.readiness(ui);
+                            self.readiness(ui, false);
                             ui.add_space(12.0);
                             self.diagnostics_inspector(ui);
                             ui.add_space(12.0);
