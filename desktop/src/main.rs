@@ -2232,12 +2232,19 @@ impl Dashboard {
                 .on_hover_text(
                     "When ICMP to the game server is blocked, PacketBoss prefers game overlay, UDP flow RTT, then router ICMP to the server.",
                 );
-                if let Some(value) = udp_flow {
-                    ui.label(RichText::new(format!("UDP flow RTT · {value}")).small().color(MUTED));
-                }
-                #[cfg(windows)]
-                if udp_flow.is_none() && !self.udp_rtt_status.is_empty() {
-                    ui.label(RichText::new(&self.udp_rtt_status).small().color(MUTED));
+                match udp_flow.as_ref() {
+                    Some(value) => {
+                        ui.label(
+                            RichText::new(format!("UDP flow RTT · {value}"))
+                                .small()
+                                .color(MUTED),
+                        );
+                    }
+                    #[cfg(windows)]
+                    None if !self.udp_rtt_status.is_empty() => {
+                        ui.label(RichText::new(&self.udp_rtt_status).small().color(MUTED));
+                    }
+                    _ => {}
                 }
                 if let Some(value) = router_to_server.clone() {
                     ui.label(
