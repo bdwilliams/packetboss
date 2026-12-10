@@ -190,7 +190,9 @@ pub fn capture_endpoints(root: &Path, stamp: &str, recent: bool) -> Vec<Endpoint
                 transport: row.get(7).unwrap_or("udp").into(),
                 ttl: row.get(4).and_then(|value| value.parse().ok()).unwrap_or(0),
                 assured,
-                packets: None,
+                local_port: row.get(9).and_then(|value| value.parse().ok()),
+                packets: row.get(10).and_then(|value| value.parse().ok()),
+                reply_packets: row.get(11).and_then(|value| value.parse().ok()),
                 bytes: None,
             })
         })

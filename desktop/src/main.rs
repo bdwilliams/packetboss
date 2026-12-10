@@ -1663,8 +1663,9 @@ impl Dashboard {
         let evidence = network_check_labels(&self.probes, sample.time)
             .map(|(name, value)| format!("{name} {value}"))
             .join(", ");
+        let traffic = passive_traffic(&self.endpoints, self.candidate.as_ref(), sample.time);
         let detail = format!(
-            "Call of Duty reported {loss:.1}% loss and {latency} latency at {}. Independent checks in the preceding 15 seconds: {evidence}.",
+            "Call of Duty reported {loss:.1}% loss and {latency} latency at {}. Independent checks in the preceding 15 seconds: {evidence}. Passive router counters: {traffic}.",
             sample.time.format("%H:%M:%S"),
         );
         self.add_event(
@@ -1923,6 +1924,8 @@ impl Dashboard {
                 "Network checks cover the latest 15 seconds.".into()
             };
             ui.label(RichText::new(window).small().color(MUTED));
+            ui.label(format!("Passive game traffic · {}", passive_traffic(&self.endpoints, self.candidate.as_ref(), end)))
+                .on_hover_text("Packet counter changes seen by the router for one flow. Offloading may hide traffic. Counters do not measure latency or packet loss.");
         });
     }
 
@@ -2941,6 +2944,41 @@ fn panel() -> Frame {
         .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(9)
         .inner_margin(12)
+}
+
+fn passive_traffic(observations: &[Endpoint], target: Option<&Endpoint>, end: Timestamp) -> String {
+    let Some(target) = target else {
+        return "Server unconfirmed".into();
+    };
+    let mut rows = observations.iter().rev().filter(|row| {
+        row.address == target.address
+            && row.port == target.port
+            && row.transport == target.transport
+            && row.local_port == target.local_port
+            && (0..=15).contains(&(end - row.time).num_seconds())
+    });
+    let Some(latest) = rows.next() else {
+        return "No fresh router observation".into();
+    };
+    let Some(outbound) = latest.packets else {
+        return "Router packet counters unavailable".into();
+    };
+    let Some(previous) = rows.find(|row| row.time < latest.time) else {
+        return "Waiting for a second router sample".into();
+    };
+    let Some(delta_out) = previous.packets.and_then(|old| outbound.checked_sub(old)) else {
+        return "Outbound counter reset or unavailable".into();
+    };
+    let delta_in = latest
+        .reply_packets
+        .zip(previous.reply_packets)
+        .and_then(|(new, old)| new.checked_sub(old))
+        .map_or_else(
+            || "inbound unavailable".into(),
+            |count| format!("{count} in"),
+        );
+    let elapsed = (latest.time - previous.time).num_milliseconds() as f64 / 1000.0;
+    format!("{delta_out} out · {delta_in} in {elapsed:.1} s")
 }
 
 fn network_check_counts(probes: &[Probe], end: Timestamp) -> [(usize, usize); 3] {

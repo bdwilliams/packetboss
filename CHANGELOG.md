@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.39] - 2026-12-09
+
+- Compare game readings with router, ISP, and public probes. Keep direct server response separate from the packet-loss comparison.
+- Show and archive passive router packet counters when available. Include path-specific probe counts and passive observations in game-reported loss events.
+
 ## [3.0.0-alpha.38] - 2026-12-09
 
 - Retry small Call of Duty packet-loss values with a high-contrast OCR crop and record unreadable samples as gaps.

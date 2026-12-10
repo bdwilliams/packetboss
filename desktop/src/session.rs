@@ -149,8 +149,14 @@ impl GameWatch {
                     return None;
                 };
                 let counters_advanced = self.counters.get(key).is_some_and(|previous| {
-                    endpoint.packets.zip(previous.0).is_some_and(|(next, old)| next > old)
-                        || endpoint.bytes.zip(previous.1).is_some_and(|(next, old)| next > old)
+                    endpoint
+                        .packets
+                        .zip(previous.0)
+                        .is_some_and(|(next, old)| next > old)
+                        || endpoint
+                            .bytes
+                            .zip(previous.1)
+                            .is_some_and(|(next, old)| next > old)
                 });
                 let confirmed_new = self.new_flows.remove(key).is_some()
                     && endpoint.game != Some(crate::monitor::GameProfile::CallOfDuty);
@@ -162,9 +168,11 @@ impl GameWatch {
                     .then(|| endpoint.clone())
             })
             .collect();
-        self.counters.extend(current.iter().map(|(key, (_, endpoint))| {
-            (key.clone(), (endpoint.packets, endpoint.bytes))
-        }));
+        self.counters.extend(
+            current
+                .iter()
+                .map(|(key, (_, endpoint))| (key.clone(), (endpoint.packets, endpoint.bytes))),
+        );
         for endpoint in &active {
             self.renewals
                 .entry(endpoint.key())
@@ -239,7 +247,9 @@ mod tests {
             transport: "udp".into(),
             ttl: 30,
             assured: true,
+            local_port: None,
             packets: None,
+            reply_packets: None,
             bytes: None,
         };
         watch.observe(row.time, std::slice::from_ref(&row));
@@ -269,7 +279,9 @@ mod tests {
             transport: "udp".into(),
             ttl: 30,
             assured: true,
+            local_port: None,
             packets: None,
+            reply_packets: None,
             bytes: None,
         };
         assert!(detector
@@ -300,10 +312,14 @@ mod tests {
             transport: "udp".into(),
             ttl: 30,
             assured: true,
+            local_port: None,
             packets: Some(10),
+            reply_packets: None,
             bytes: Some(1_000),
         };
-        assert!(watch.observe(row.time, std::slice::from_ref(&row)).is_empty());
+        assert!(watch
+            .observe(row.time, std::slice::from_ref(&row))
+            .is_empty());
         row.time += chrono::Duration::seconds(4);
         row.ttl = 26;
         row.packets = Some(12);
@@ -321,7 +337,9 @@ mod tests {
             transport: "udp".into(),
             ttl: 60,
             assured: false,
+            local_port: None,
             packets: None,
+            reply_packets: None,
             bytes: None,
         };
         let mut watch = GameWatch::default();
@@ -354,7 +372,9 @@ mod tests {
             transport: "udp".into(),
             ttl: 30,
             assured: false,
+            local_port: None,
             packets: None,
+            reply_packets: None,
             bytes: None,
         };
         let mut other = Endpoint {
