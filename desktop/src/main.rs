@@ -197,6 +197,12 @@ struct Dashboard {
     packet_monitor_request: Option<mpsc::Receiver<(String, io::Result<packet_monitor::Flow>)>>,
     #[cfg(windows)]
     packet_monitor_status: String,
+    #[cfg(windows)]
+    full_packet_capture_enabled: bool,
+    #[cfg(windows)]
+    full_packet_capture: Option<packet_monitor::MatchCapture>,
+    #[cfg(windows)]
+    packet_monitor_elevated: bool,
     session_candidates: BTreeSet<String>,
     auto_detect: bool,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
@@ -333,6 +339,13 @@ impl Dashboard {
             .as_ref()
             .and_then(|root| fs::read_to_string(root.join("work/packetboss-cod-ocr.txt")).ok())
             .is_some_and(|value| value.trim() == "true");
+        #[cfg(windows)]
+        let full_packet_capture_enabled = workspace
+            .as_ref()
+            .and_then(|root| {
+                fs::read_to_string(root.join("work/packetboss-full-packet-capture.txt")).ok()
+            })
+            .is_some_and(|value| value.trim() == "true");
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -364,6 +377,12 @@ impl Dashboard {
             packet_monitor_request: None,
             #[cfg(windows)]
             packet_monitor_status: String::new(),
+            #[cfg(windows)]
+            full_packet_capture_enabled,
+            #[cfg(windows)]
+            full_packet_capture: None,
+            #[cfg(windows)]
+            packet_monitor_elevated: packet_monitor::elevated(),
             session_candidates: BTreeSet::new(),
             auto_detect: true,
             auto_poll: None,
@@ -1015,6 +1034,9 @@ impl Dashboard {
         self.candidate = None;
         self.endpoint_override = None;
         let events = std::mem::take(&mut self.events);
+        let ended = monitor::now();
+        #[cfg(windows)]
+        let full_packet_capture = self.full_packet_capture.take();
         self.auto_session = None;
         let clear = self.clear;
         let candidate = if self.session_candidates.len() == 1 {
@@ -1025,16 +1047,38 @@ impl Dashboard {
         let (tx, rx) = mpsc::channel();
         self.saving = Some(rx);
         std::thread::spawn(move || {
-            let result = archive::save(
-                &root,
-                capture,
-                monitor::now(),
-                events,
-                clear,
-                candidate,
-                game,
-            )
-            .map(|entry| (entry, archive::update_legacy_dashboard(&root)));
+            #[cfg(windows)]
+            let events = if let Some(packet_capture) = full_packet_capture {
+                let mut events = events;
+                let event = match packet_capture.finish() {
+                    Ok(flow) => Event {
+                        time: ended,
+                        summary: "Full-match Packet Monitor summary".into(),
+                        endpoint: Some(format!("{}:{}", flow.address, flow.port)),
+                        severity: Severity::Info,
+                        detail: format!(
+                            "{} inbound / {} outbound UDP packets in the retained capture. Longest inbound arrival gap: {}. Capture files are in PacketBoss Packet Monitor - {}.",
+                            flow.incoming, flow.outgoing,
+                            flow.longest_inbound_gap_ms.map_or_else(|| "unavailable".into(), |gap| format!("{gap:.0} ms")),
+                            capture.stamp,
+                        ),
+                    },
+                    Err(error) => Event {
+                        time: ended,
+                        summary: "Full-match Packet Monitor unavailable".into(),
+                        endpoint: None,
+                        severity: Severity::Info,
+                        detail: error.to_string(),
+                    },
+                };
+                let _ = capture.record_event(&event);
+                events.push(event);
+                events
+            } else {
+                events
+            };
+            let result = archive::save(&root, capture, ended, events, clear, candidate, game)
+                .map(|entry| (entry, archive::update_legacy_dashboard(&root)));
             let _ = tx.send(result);
         });
     }
@@ -1718,6 +1762,21 @@ impl Dashboard {
     fn setup_controls(&mut self, ui: &mut egui::Ui) {
         #[cfg(windows)]
         {
+            if ui.checkbox(&mut self.full_packet_capture_enabled, "Capture Call of Duty matches with Packet Monitor")
+                .on_hover_text("Saves a bounded 128 MB circular packet trace per recording. Launch PacketBoss as administrator once for automatic capture across matches.")
+                .changed() {
+                if let Some(root) = &self.workspace {
+                    if let Err(error) = fs::write(root.join("work/packetboss-full-packet-capture.txt"), self.full_packet_capture_enabled.to_string()) {
+                        self.message = format!("Could not save Packet Monitor preference: {error}");
+                    }
+                }
+            }
+            if self.full_packet_capture_enabled && !self.packet_monitor_elevated {
+                ui.label(RichText::new("For full-match capture, close PacketBoss and reopen it using Run as administrator.").small().color(AMBER));
+            }
+        }
+        #[cfg(windows)]
+        {
             let mut enabled = self.start_with_windows.as_ref().copied().unwrap_or(false);
             if ui
                 .checkbox(&mut enabled, "Start with Windows")
@@ -2022,12 +2081,38 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn refresh_full_packet_capture(&mut self) {
+        if let Some(capture) = &self.full_packet_capture {
+            if let Some(result) = capture.ready() {
+                self.packet_monitor_status = match result {
+                    Ok(()) => "Packet Monitor recording this match".into(),
+                    Err(error) => format!("Packet Monitor could not start: {error}"),
+                };
+            }
+            return;
+        }
+        if self.full_packet_capture_enabled
+            && self.packet_monitor_elevated
+            && self.packet_monitor_request.is_none()
+            && self.session_game() == "Call of Duty"
+        {
+            if let Some(capture) = &self.capture {
+                let folder = capture
+                    .output
+                    .join(format!("PacketBoss Packet Monitor - {}", capture.stamp));
+                self.full_packet_capture = Some(packet_monitor::MatchCapture::start(folder));
+                self.packet_monitor_status = "Starting full-match Packet Monitor…".into();
+            }
+        }
+    }
+
+    #[cfg(windows)]
     fn packet_monitor_controls(&mut self, ui: &mut egui::Ui) {
         if self.session_game() != "Call of Duty" {
             return;
         }
         if let Some(capture) = &self.capture {
-            if ui.add_enabled(self.packet_monitor_request.is_none(), egui::Button::new("Confirm server with Packet Monitor"))
+            if ui.add_enabled(self.packet_monitor_request.is_none() && self.full_packet_capture.is_none(), egui::Button::new("Confirm server with Packet Monitor"))
                 .on_hover_text("Captures 20 seconds of Call of Duty UDP traffic on port 3074. Windows asks for administrator approval.")
                 .clicked()
             {
@@ -2967,6 +3052,7 @@ impl eframe::App for Dashboard {
         {
             self.refresh_cod_overlay();
             self.check_packet_monitor();
+            self.refresh_full_packet_capture();
             if self.cod_ocr_worker.is_some() {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }

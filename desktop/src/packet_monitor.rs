@@ -1,5 +1,13 @@
 use crate::{firewall, monitor};
-use std::{collections::BTreeMap, fs, io, net::Ipv4Addr, path::Path, thread, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 const PORT: u16 = 3074;
 const CAPTURE_SECONDS: u64 = 20;
@@ -9,6 +17,7 @@ pub struct Flow {
     pub port: u16,
     pub incoming: usize,
     pub outgoing: usize,
+    pub longest_inbound_gap_ms: Option<f64>,
 }
 
 pub fn capture(folder: &Path) -> io::Result<Flow> {
@@ -68,7 +77,7 @@ fn pktmon(args: &[&str]) -> io::Result<String> {
     Ok(stdout.into_owned())
 }
 
-fn capture_elevated(folder: &Path) -> io::Result<()> {
+fn start_trace(folder: &Path, capacity_mb: &str) -> io::Result<()> {
     let status = pktmon(&["status"])?.to_ascii_lowercase();
     if !status.contains("not running")
         && !status.contains("stopped")
@@ -87,11 +96,7 @@ fn capture_elevated(folder: &Path) -> io::Result<()> {
         ));
     }
     let trace = folder.join("match.etl");
-    let capture = folder.join("match.pcapng");
     let trace = trace
-        .to_str()
-        .ok_or_else(|| io::Error::other("Invalid capture path"))?;
-    let capture = capture
         .to_str()
         .ok_or_else(|| io::Error::other("Invalid capture path"))?;
     pktmon(&[
@@ -103,28 +108,97 @@ fn capture_elevated(folder: &Path) -> io::Result<()> {
         "-p",
         &PORT.to_string(),
     ])?;
-    let outcome = (|| {
-        pktmon(&[
-            "start",
-            "--capture",
-            "--comp",
-            "nics",
-            "--type",
-            "flow",
-            "--pkt-size",
-            "64",
-            "--file-size",
-            "16",
-            "--file-name",
-            trace,
-        ])?;
-        thread::sleep(Duration::from_secs(CAPTURE_SECONDS));
-        pktmon(&["stop"])?;
-        pktmon(&["etl2pcap", trace, "--out", capture])?;
-        Ok(())
-    })();
-    let cleanup = pktmon(&["filter", "remove"]);
-    outcome.and(cleanup.map(|_| ()))
+    let result = pktmon(&[
+        "start",
+        "--capture",
+        "--comp",
+        "nics",
+        "--type",
+        "flow",
+        "--pkt-size",
+        "64",
+        "--file-size",
+        capacity_mb,
+        "--log-mode",
+        "circular",
+        "--file-name",
+        trace,
+    ]);
+    if result.is_err() {
+        let _ = pktmon(&["filter", "remove"]);
+    }
+    result.map(|_| ())
+}
+
+fn finish_trace(folder: &Path) -> io::Result<()> {
+    pktmon(&["stop"])?;
+    pktmon(&["filter", "remove"])?;
+    let trace = folder.join("match.etl");
+    let capture = folder.join("match.pcapng");
+    let trace = trace
+        .to_str()
+        .ok_or_else(|| io::Error::other("Invalid capture path"))?;
+    let capture = capture
+        .to_str()
+        .ok_or_else(|| io::Error::other("Invalid capture path"))?;
+    pktmon(&["etl2pcap", trace, "--out", capture]).map(|_| ())
+}
+
+fn capture_elevated(folder: &Path) -> io::Result<()> {
+    start_trace(folder, "16")?;
+    thread::sleep(Duration::from_secs(CAPTURE_SECONDS));
+    finish_trace(folder)
+}
+
+pub fn elevated() -> bool {
+    // Uses the current effective Windows token.
+    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
+pub struct MatchCapture {
+    stop: mpsc::Sender<()>,
+    ready: mpsc::Receiver<Result<(), String>>,
+    result: mpsc::Receiver<io::Result<Flow>>,
+}
+
+impl MatchCapture {
+    pub fn start(folder: PathBuf) -> Self {
+        let (stop, wait_stop) = mpsc::channel();
+        let (ready_tx, ready) = mpsc::channel();
+        let (result_tx, result) = mpsc::channel();
+        thread::spawn(move || {
+            let outcome = (|| {
+                let attempt = fs::create_dir(&folder).and_then(|()| start_trace(&folder, "128"));
+                let _ = ready_tx.send(
+                    attempt
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(|error| error.to_string()),
+                );
+                attempt?;
+                let _ = wait_stop.recv();
+                finish_trace(&folder)?;
+                strongest_flow(&fs::read(folder.join("match.pcapng"))?).ok_or_else(|| {
+                    io::Error::other("No single two-way Call of Duty flow dominated the capture.")
+                })
+            })();
+            let _ = result_tx.send(outcome);
+        });
+        Self {
+            stop,
+            ready,
+            result,
+        }
+    }
+
+    pub fn ready(&self) -> Option<Result<(), String>> {
+        self.ready.try_recv().ok()
+    }
+
+    pub fn finish(self) -> io::Result<Flow> {
+        let _ = self.stop.send(());
+        self.result.recv().map_err(io::Error::other)?
+    }
 }
 
 fn read_u32(data: &[u8], index: usize) -> Option<u32> {
@@ -163,6 +237,7 @@ fn endpoint(frame: &[u8]) -> Option<(Ipv4Addr, u16, bool)> {
 fn strongest_flow(data: &[u8]) -> Option<Flow> {
     let mut flows = BTreeMap::<_, (usize, usize)>::new();
     let mut interfaces = Vec::new();
+    let mut arrival_times = BTreeMap::<_, Vec<f64>>::new();
     let mut remaining = data;
     while remaining.len() >= 12 {
         let kind = read_u32(remaining, 0)?;
@@ -176,16 +251,50 @@ fn strongest_flow(data: &[u8]) -> Option<Flow> {
         }
         match kind {
             0x0a0d0d0a if read_u32(block, 8)? == 0x1a2b3c4d => interfaces.clear(),
-            1 => interfaces.push(block.get(8..10)? == [1, 0]),
-            6 if interfaces.get(read_u32(block, 8)? as usize) == Some(&true) => {
-                let size = read_u32(block, 20)? as usize;
-                if let Some((address, port, incoming)) = block.get(28..28 + size).and_then(endpoint)
-                {
-                    let counts = flows.entry((address, port)).or_default();
-                    if incoming {
-                        counts.0 += 1
-                    } else {
-                        counts.1 += 1
+            1 => {
+                let mut scale = 1_000_000.0_f64;
+                let mut offset = 16;
+                while offset + 4 <= len - 4 {
+                    let option = u16::from_le_bytes(block[offset..offset + 2].try_into().ok()?);
+                    let size =
+                        u16::from_le_bytes(block[offset + 2..offset + 4].try_into().ok()?) as usize;
+                    if option == 0 {
+                        break;
+                    }
+                    if option == 9 && size == 1 {
+                        let power = *block.get(offset + 4)?;
+                        scale = if power & 128 == 0 {
+                            10.0_f64.powi(i32::from(power))
+                        } else {
+                            2.0_f64.powi(i32::from(power & 127))
+                        };
+                    }
+                    offset += 4 + size.next_multiple_of(4);
+                }
+                interfaces.push((block.get(8..10)? == [1, 0]).then_some(scale));
+            }
+            6 => {
+                let scale = interfaces
+                    .get(read_u32(block, 8)? as usize)
+                    .copied()
+                    .flatten();
+                if let Some(scale) = scale {
+                    let size = read_u32(block, 20)? as usize;
+                    if let Some((address, port, incoming)) =
+                        block.get(28..28 + size).and_then(endpoint)
+                    {
+                        let counts = flows.entry((address, port)).or_default();
+                        if incoming {
+                            counts.0 += 1;
+                            let timestamp = (u64::from(read_u32(block, 12)?) << 32)
+                                | u64::from(read_u32(block, 16)?);
+                            arrival_times
+                                .entry((address, port))
+                                .or_default()
+                                .push(timestamp as f64 * 1_000.0 / scale);
+                        } else {
+                            counts.1 += 1
+                        }
                     }
                 }
             }
@@ -193,7 +302,15 @@ fn strongest_flow(data: &[u8]) -> Option<Flow> {
         }
         remaining = &remaining[len..];
     }
-    dominant(flows)
+    let mut flow = dominant(flows)?;
+    if let Some(mut times) = arrival_times.remove(&(flow.address, flow.port)) {
+        times.sort_by(f64::total_cmp);
+        flow.longest_inbound_gap_ms = times
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .max_by(f64::total_cmp);
+    }
+    Some(flow)
 }
 
 fn dominant(flows: BTreeMap<(Ipv4Addr, u16), (usize, usize)>) -> Option<Flow> {
@@ -213,6 +330,7 @@ fn dominant(flows: BTreeMap<(Ipv4Addr, u16), (usize, usize)>) -> Option<Flow> {
         port,
         incoming,
         outgoing,
+        longest_inbound_gap_ms: None,
     })
 }
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0-alpha.42] - 2026-12-09
+
+- Optionally capture each recorded Call of Duty match with Packet Monitor from one elevated app launch, and archive the observed endpoint, packet counts, and longest inbound arrival gap.
+
 ## [3.0.0-alpha.41] - 2026-12-09
 
 - Add an on-demand Windows Packet Monitor capture to verify the dominant two-way Call of Duty UDP endpoint during a recording.
