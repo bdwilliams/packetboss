@@ -1164,6 +1164,11 @@ impl Dashboard {
     }
 
     fn try_pc_only_auto_start(&mut self, time: Timestamp) {
+        if matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty) {
+            self.pc_game_streak = 0;
+            self.pc_detection_status = "Call of Duty is open · no match endpoint confirmed".into();
+            return;
+        }
         if self.pc_game_streak < 2
             || !session::local_game_active(
                 &self.local_discovery,
@@ -2019,7 +2024,7 @@ impl Dashboard {
                     if self.auto_suppressed.is_some() {
                         "Waiting for fresh game activity"
                     } else {
-                        "Lobby or match not yet detected"
+                        "No match detected"
                     },
                     "Network monitoring continues. Confirm the match if you are already playing.",
                     TEAL,
