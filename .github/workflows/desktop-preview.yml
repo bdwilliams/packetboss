@@ -24,8 +24,6 @@ jobs:
         include:
           - runner: windows-2022
             platform: windows-x64
-          - runner: macos-15
-            platform: macos-arm64
           - runner: macos-15-intel
             platform: macos-x64
           - runner: ubuntu-22.04
@@ -51,6 +49,11 @@ jobs:
         run: cargo test --locked
       - name: Build
         run: cargo build --locked --release
+      - name: Build macOS arm64 release
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
       - name: Read package version
         id: metadata
         shell: pwsh
@@ -75,37 +78,64 @@ jobs:
           PACKAGE: ${{ runner.temp }}/package
           VERSION: ${{ steps.metadata.outputs.version }}
         run: tar -C target/release -czf "$PACKAGE/PacketBoss-$VERSION-linux-x64.tar.gz" packetboss
-      - name: Package macOS application
+      - name: Package macOS applications
         if: runner.os == 'macOS'
         env:
           PACKAGE: ${{ runner.temp }}/package
           VERSION: ${{ steps.metadata.outputs.version }}
-          PLATFORM: ${{ matrix.platform }}
         run: |
-          app="$RUNNER_TEMP/PacketBoss.app"
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          install -m 755 target/release/packetboss "$app/Contents/MacOS/packetboss"
-          cp assets/packetboss.icns "$app/Contents/Resources/packetboss.icns"
-          /usr/bin/plutil -create xml1 "$app/Contents/Info.plist"
-          /usr/bin/plutil -insert CFBundleExecutable -string packetboss "$app/Contents/Info.plist"
-          /usr/bin/plutil -insert CFBundleIdentifier -string app.packetboss.desktop "$app/Contents/Info.plist"
-          /usr/bin/plutil -insert CFBundleName -string PacketBoss "$app/Contents/Info.plist"
-          /usr/bin/plutil -insert CFBundleIconFile -string packetboss.icns "$app/Contents/Info.plist"
-          /usr/bin/plutil -insert CFBundlePackageType -string APPL "$app/Contents/Info.plist"
-          /usr/bin/plutil -insert CFBundleShortVersionString -string "${VERSION%%-*}" "$app/Contents/Info.plist"
-          /usr/bin/ditto -c -k --keepParent "$app" "$PACKAGE/PacketBoss-$VERSION-$PLATFORM.zip"
+          package_macos_app() {
+            local binary="$1"
+            local platform="$2"
+            local app="$RUNNER_TEMP/PacketBoss-$platform.app"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+            install -m 755 "$binary" "$app/Contents/MacOS/packetboss"
+            cp assets/packetboss.icns "$app/Contents/Resources/packetboss.icns"
+            /usr/bin/plutil -create xml1 "$app/Contents/Info.plist"
+            /usr/bin/plutil -insert CFBundleExecutable -string packetboss "$app/Contents/Info.plist"
+            /usr/bin/plutil -insert CFBundleIdentifier -string app.packetboss.desktop "$app/Contents/Info.plist"
+            /usr/bin/plutil -insert CFBundleName -string PacketBoss "$app/Contents/Info.plist"
+            /usr/bin/plutil -insert CFBundleIconFile -string packetboss.icns "$app/Contents/Info.plist"
+            /usr/bin/plutil -insert CFBundlePackageType -string APPL "$app/Contents/Info.plist"
+            /usr/bin/plutil -insert CFBundleShortVersionString -string "${VERSION%%-*}" "$app/Contents/Info.plist"
+            /usr/bin/ditto -c -k --keepParent "$app" "$PACKAGE/PacketBoss-$VERSION-$platform.zip"
+          }
+          package_macos_app target/release/packetboss macos-x64
+          package_macos_app target/aarch64-apple-darwin/release/packetboss macos-arm64
       - name: Generate checksum
         shell: pwsh
         run: |
-          $asset = Get-ChildItem -File "${{ runner.temp }}/package"
-          if (@($asset).Count -ne 1) { throw 'Expected exactly one package.' }
-          $hash = (Get-FileHash $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $($asset.Name)" | Set-Content "$($asset.FullName).sha256" -Encoding ascii
+          $assets = @(Get-ChildItem -File "${{ runner.temp }}/package" | Where-Object { $_.Extension -ne '.sha256' })
+          $expected = if ('${{ runner.os }}' -eq 'macOS') { 2 } else { 1 }
+          if ($assets.Count -ne $expected) { throw "Expected $expected package(s)." }
+          foreach ($asset in $assets) {
+            $hash = (Get-FileHash $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($asset.Name)" | Set-Content "$($asset.FullName).sha256" -Encoding ascii
+          }
       - name: Upload preview package
+        if: runner.os != 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: packetboss-${{ matrix.platform }}
           path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
+      - name: Upload macOS x64 preview package
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: packetboss-macos-x64
+          path: |
+            ${{ runner.temp }}/package/*macos-x64.zip
+            ${{ runner.temp }}/package/*macos-x64.zip.sha256
+          if-no-files-found: error
+      - name: Upload macOS arm64 preview package
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: packetboss-macos-arm64
+          path: |
+            ${{ runner.temp }}/package/*macos-arm64.zip
+            ${{ runner.temp }}/package/*macos-arm64.zip.sha256
           if-no-files-found: error
 
   draft:
