@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Keep match recordings open while the router still reports the tracked endpoint, even when conntrack counters are quiet.
+- Require Call of Duty to be running before auto-recording on Windows.
+- Treat inbound router packet and byte growth as match activity and parse bidirectional byte counters.
+- Report UDP game-server probes without ICMP as unmeasurable instead of counting them as probe loss.
+
 ## [3.0.0-alpha.42] - 2026-12-09
 
 - Optionally capture each recorded Call of Duty match with Packet Monitor from one elevated app launch, and archive the observed endpoint, packet counts, and longest inbound arrival gap.

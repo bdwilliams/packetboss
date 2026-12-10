@@ -98,7 +98,7 @@ impl EndpointHold {
 #[derive(Default)]
 pub struct GameWatch {
     previous: BTreeMap<String, (Timestamp, Timestamp)>,
-    counters: BTreeMap<String, (Option<u64>, Option<u64>)>,
+    counters: BTreeMap<String, (Option<u64>, Option<u64>, Option<u64>, Option<u64>)>,
     last_poll: Option<Timestamp>,
     renewals: BTreeMap<String, VecDeque<Timestamp>>,
     new_flows: BTreeMap<String, Timestamp>,
@@ -148,16 +148,26 @@ impl GameWatch {
                     }
                     return None;
                 };
-                let counters_advanced = self.counters.get(key).is_some_and(|previous| {
-                    endpoint
-                        .packets
-                        .zip(previous.0)
-                        .is_some_and(|(next, old)| next > old)
-                        || endpoint
-                            .bytes
-                            .zip(previous.1)
+                let counters_advanced = self.counters.get(key).is_some_and(
+                    |(prev_packets, prev_bytes, prev_reply_packets, prev_reply_bytes)| {
+                        endpoint
+                            .packets
+                            .zip(*prev_packets)
                             .is_some_and(|(next, old)| next > old)
-                });
+                            || endpoint
+                                .bytes
+                                .zip(*prev_bytes)
+                                .is_some_and(|(next, old)| next > old)
+                            || endpoint
+                                .reply_packets
+                                .zip(*prev_reply_packets)
+                                .is_some_and(|(next, old)| next > old)
+                            || endpoint
+                                .reply_bytes
+                                .zip(*prev_reply_bytes)
+                                .is_some_and(|(next, old)| next > old)
+                    },
+                );
                 let confirmed_new = self.new_flows.remove(key).is_some()
                     && endpoint.game != Some(crate::monitor::GameProfile::CallOfDuty);
                 // A UDP entry that only counts down can survive well beyond the match.
@@ -168,11 +178,17 @@ impl GameWatch {
                     .then(|| endpoint.clone())
             })
             .collect();
-        self.counters.extend(
-            current
-                .iter()
-                .map(|(key, (_, endpoint))| (key.clone(), (endpoint.packets, endpoint.bytes))),
-        );
+        self.counters.extend(current.iter().map(|(key, (_, endpoint))| {
+            (
+                key.clone(),
+                (
+                    endpoint.packets,
+                    endpoint.bytes,
+                    endpoint.reply_packets,
+                    endpoint.reply_bytes,
+                ),
+            )
+        }));
         for endpoint in &active {
             self.renewals
                 .entry(endpoint.key())
@@ -219,10 +235,12 @@ pub struct AutomaticSession {
 }
 
 impl AutomaticSession {
-    pub fn quiet(&mut self, time: Timestamp, activity: &[Endpoint]) -> bool {
+    pub fn quiet(&mut self, time: Timestamp, activity: &[Endpoint], poll_rows: &[Endpoint]) -> bool {
+        let key = self.endpoint.key();
         if let Some(endpoint) = activity
             .iter()
-            .find(|entry| entry.key() == self.endpoint.key())
+            .chain(poll_rows.iter())
+            .find(|entry| entry.key() == key)
         {
             self.endpoint = endpoint.clone();
             self.last_active = time;
@@ -251,6 +269,7 @@ mod tests {
             packets: None,
             reply_packets: None,
             bytes: None,
+            reply_bytes: None,
         };
         watch.observe(row.time, std::slice::from_ref(&row));
         row.time += chrono::Duration::seconds(4);
@@ -283,6 +302,7 @@ mod tests {
             packets: None,
             reply_packets: None,
             bytes: None,
+            reply_bytes: None,
         };
         assert!(detector
             .observe(row.time, std::slice::from_ref(&row))
@@ -316,6 +336,7 @@ mod tests {
             packets: Some(10),
             reply_packets: None,
             bytes: Some(1_000),
+            reply_bytes: None,
         };
         assert!(watch
             .observe(row.time, std::slice::from_ref(&row))
@@ -341,6 +362,7 @@ mod tests {
             packets: None,
             reply_packets: None,
             bytes: None,
+            reply_bytes: None,
         };
         let mut watch = GameWatch::default();
         assert!(watch.observe(now, &[row.clone()]).is_empty());
@@ -356,8 +378,66 @@ mod tests {
             endpoint: row.clone(),
             last_active: row.time,
         };
-        assert!(!capture.quiet(row.time + chrono::Duration::seconds(59), &[]));
-        assert!(capture.quiet(row.time + chrono::Duration::seconds(60), &[]));
+        assert!(!capture.quiet(row.time + chrono::Duration::seconds(59), &[], &[]));
+        assert!(capture.quiet(row.time + chrono::Duration::seconds(60), &[], &[]));
+    }
+
+    #[test]
+    fn session_stays_open_while_router_keeps_reporting_the_endpoint() {
+        let start = crate::monitor::now();
+        let mut row = Endpoint {
+            game: Some(crate::monitor::GameProfile::CallOfDuty),
+            time: start,
+            address: "203.0.113.42".parse().unwrap(),
+            port: 3074,
+            transport: "udp".into(),
+            ttl: 30,
+            assured: true,
+            local_port: None,
+            packets: None,
+            reply_packets: None,
+            bytes: None,
+            reply_bytes: None,
+        };
+        let mut session = AutomaticSession {
+            endpoint: row.clone(),
+            last_active: start,
+        };
+        row.time = start + chrono::Duration::seconds(40);
+        row.ttl = 26;
+        assert!(!session.quiet(row.time, &[], std::slice::from_ref(&row)));
+        row.time = start + chrono::Duration::seconds(80);
+        row.ttl = 22;
+        assert!(!session.quiet(row.time, &[], std::slice::from_ref(&row)));
+        assert!(session.quiet(row.time + chrono::Duration::seconds(61), &[], &[]));
+    }
+
+    #[test]
+    fn inbound_packet_growth_counts_as_router_activity() {
+        let start = crate::monitor::now();
+        let mut watch = GameWatch::default();
+        watch.observe(start, &[]);
+        let mut row = Endpoint {
+            time: start + chrono::Duration::seconds(4),
+            address: "203.0.113.42".parse().unwrap(),
+            port: 3074,
+            game: Some(crate::monitor::GameProfile::CallOfDuty),
+            transport: "udp".into(),
+            ttl: 30,
+            assured: true,
+            local_port: None,
+            packets: Some(10),
+            reply_packets: Some(4),
+            bytes: Some(1_000),
+            reply_bytes: Some(900),
+        };
+        assert!(watch
+            .observe(row.time, std::slice::from_ref(&row))
+            .is_empty());
+        row.time += chrono::Duration::seconds(4);
+        row.ttl = 26;
+        row.reply_packets = Some(7);
+        assert_eq!(watch.observe(row.time, std::slice::from_ref(&row)).len(), 1);
     }
 
     #[test]
@@ -376,6 +456,7 @@ mod tests {
             packets: None,
             reply_packets: None,
             bytes: None,
+            reply_bytes: None,
         };
         let mut other = Endpoint {
             time: after(16),

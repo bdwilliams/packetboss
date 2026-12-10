@@ -73,9 +73,13 @@ impl LatencyTarget {
         if let Some(ms) = ping(self.address) {
             return (Some(ms), ProbeMethod::Icmp);
         }
-        match connect(self.address, self.port) {
-            Some(ms) => (Some(ms), ProbeMethod::Tcp),
-            None => (None, ProbeMethod::NoReply),
+        if self.tcp {
+            match connect(self.address, self.port) {
+                Some(ms) => (Some(ms), ProbeMethod::Tcp),
+                None => (None, ProbeMethod::NoReply),
+            }
+        } else {
+            (None, ProbeMethod::Unmeasurable)
         }
     }
 }
@@ -85,6 +89,7 @@ pub enum ProbeMethod {
     Icmp,
     Tcp,
     NoReply,
+    Unmeasurable,
 }
 
 impl ProbeMethod {
@@ -93,7 +98,12 @@ impl ProbeMethod {
             Self::Icmp => "Direct ICMP",
             Self::Tcp => "TCP connect time",
             Self::NoReply => "ICMP + TCP",
+            Self::Unmeasurable => "ICMP unavailable (UDP server)",
         }
+    }
+
+    pub fn counts_as_probe_miss(self) -> bool {
+        !matches!(self, Self::Unmeasurable)
     }
 }
 
@@ -283,12 +293,21 @@ pub fn lookup(ip: Ipv4Addr) -> Result<Location, String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn uses_tcp_on_the_detected_port_only_when_icmp_misses() {
+    fn udp_servers_use_icmp_only_and_are_unmeasurable_when_ping_fails() {
         let target = LatencyTarget::from_key("203.0.113.42:3074", "udp").unwrap();
         assert_eq!(
             target.measure_with(|_| Some(12.0), |_, _| panic!("ICMP already replied")),
             (Some(12.0), ProbeMethod::Icmp)
         );
+        assert_eq!(
+            target.measure_with(|_| None, |_, _| panic!("UDP targets do not use TCP")),
+            (None, ProbeMethod::Unmeasurable)
+        );
+    }
+
+    #[test]
+    fn tcp_servers_try_the_detected_port_when_icmp_misses() {
+        let target = LatencyTarget::from_key("203.0.113.42:25565", "tcp").unwrap();
         assert_eq!(
             target.measure_with(
                 |_| None,

@@ -229,6 +229,7 @@ pub struct Endpoint {
     pub packets: Option<u64>,
     pub reply_packets: Option<u64>,
     pub bytes: Option<u64>,
+    pub reply_bytes: Option<u64>,
 }
 
 impl Endpoint {
@@ -824,6 +825,11 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
                 .filter_map(|field| field.strip_prefix("packets="));
             let packets = packet_counts.next().and_then(|value| value.parse().ok());
             let reply_packets = packet_counts.next().and_then(|value| value.parse().ok());
+            let mut byte_counts = fields
+                .iter()
+                .filter_map(|field| field.strip_prefix("bytes="));
+            let bytes = byte_counts.next().and_then(|value| value.parse().ok());
+            let reply_bytes = byte_counts.next().and_then(|value| value.parse().ok());
             Some(Endpoint {
                 game,
                 time,
@@ -835,9 +841,8 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
                 local_port: Some(local),
                 packets,
                 reply_packets,
-                bytes: fields
-                    .iter()
-                    .find_map(|field| field.strip_prefix("bytes=")?.parse().ok()),
+                bytes,
+                reply_bytes,
             })
         })
         .collect()
@@ -1007,6 +1012,7 @@ mod tests {
         assert_eq!(parsed[0].key(), "203.0.113.42:33771");
         assert!(!parsed[0].assured);
         assert_eq!((parsed[0].packets, parsed[0].bytes), (Some(42), Some(4096)));
+        assert_eq!(parsed[0].reply_bytes, Some(1200));
     }
     #[test]
     fn java_filters_remote_tcp_port_and_measures_it() {

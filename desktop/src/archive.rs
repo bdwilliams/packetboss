@@ -194,6 +194,7 @@ pub fn capture_endpoints(root: &Path, stamp: &str, recent: bool) -> Vec<Endpoint
                 packets: row.get(10).and_then(|value| value.parse().ok()),
                 reply_packets: row.get(11).and_then(|value| value.parse().ok()),
                 bytes: None,
+                reply_bytes: None,
             })
         })
         .collect()

@@ -705,6 +705,12 @@ impl Dashboard {
         {
             self.last_router_observation = Some(polled);
             let activity = self.watch.observe(polled, &self.endpoints);
+            let poll_rows: Vec<_> = self
+                .endpoints
+                .iter()
+                .filter(|row| row.time == polled)
+                .cloned()
+                .collect();
             if self.manual_cod_match && self.auto_session.is_none() {
                 if let Some(endpoint) = self.watch.preferred(&activity).filter(|endpoint| {
                     endpoint.game == Some(GameProfile::CallOfDuty)
@@ -729,7 +735,7 @@ impl Dashboard {
                 && self
                     .auto_session
                     .as_mut()
-                    .is_some_and(|session| session.quiet(polled, &activity))
+                    .is_some_and(|session| session.quiet(polled, &activity, &poll_rows))
             {
                 self.add_event("Automatic recording ended".into(), Severity::Info,
                     format!("The router no longer showed traffic refreshes for the detected game endpoint for at least {} seconds.", session::QUIET_SECONDS));
@@ -881,6 +887,23 @@ impl Dashboard {
         }
     }
 
+    fn auto_capture_allowed(&self, endpoint: &Endpoint) -> bool {
+        let call_of_duty = endpoint.game == Some(GameProfile::CallOfDuty)
+            || self.game_profile == GameProfile::CallOfDuty;
+        if !call_of_duty {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            return self.cod_running == Some(true);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = endpoint;
+            true
+        }
+    }
+
     fn watch_idle(&mut self) {
         if let Some(result) = self.auto_poll.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
@@ -894,6 +917,14 @@ impl Dashboard {
                     {
                         match result {
                             Ok(rows) => {
+                                #[cfg(windows)]
+                                if matches!(
+                                    profile,
+                                    GameProfile::Automatic | GameProfile::CallOfDuty
+                                ) {
+                                    self.cod_running = session::call_of_duty_running();
+                                    self.last_cod_check = Some(Instant::now());
+                                }
                                 self.router_verified(time);
                                 self.router_status = "Watching router for game activity".into();
                                 if self
@@ -905,17 +936,29 @@ impl Dashboard {
                                 }
                                 let activity = self.watch.observe(time, &rows);
                                 if let Some(endpoint) = self.watch.preferred(&activity) {
-                                    if self.auto_suppressed.as_ref() != Some(&endpoint.key()) {
+                                    if self.auto_suppressed.as_ref() == Some(&endpoint.key()) {
+                                        // Suppressed after a false positive.
+                                    } else if !self.auto_capture_allowed(endpoint) {
+                                        self.router_status =
+                                            "Call of Duty process not running · skipped auto-recording".into();
+                                    } else {
                                         self.start();
                                         if self.capture.is_some() {
-                                            self.auto_session = Some(session::AutomaticSession {
-                                                endpoint: endpoint.clone(),
-                                                last_active: time,
-                                            });
+                                            self.auto_session =
+                                                Some(session::AutomaticSession {
+                                                    endpoint: endpoint.clone(),
+                                                    last_active: time,
+                                                });
                                             self.candidate = Some(endpoint.clone());
                                             self.session_candidates.insert(endpoint.key());
-                                            self.add_event("Game detected".into(), Severity::Info,
-                                                format!("Repeated router activity with {} triggered the capture.", endpoint.key()));
+                                            self.add_event(
+                                                "Game detected".into(),
+                                                Severity::Info,
+                                                format!(
+                                                    "Repeated router activity with {} triggered the capture.",
+                                                    endpoint.key()
+                                                ),
+                                            );
                                         }
                                     }
                                 } else if activity.len() > 1 {
@@ -1476,19 +1519,27 @@ impl Dashboard {
                 sample.target == target && sample.time >= cutoff
             }).collect::<Vec<_>>();
             let replies = attempts.iter().filter_map(|sample| sample.ms).collect::<Vec<_>>();
-            let missed = attempts.len().saturating_sub(replies.len());
-            if !attempts.is_empty() {
+            let measurable: Vec<_> = attempts
+                .iter()
+                .filter(|sample| sample.method.counts_as_probe_miss())
+                .collect();
+            let missed = measurable.iter().filter(|sample| sample.ms.is_none()).count();
+            if !measurable.is_empty() {
                 ui.label(
                     RichText::new(format!(
-                        "Direct probe loss {:.1}% · {missed}/{} attempts missed · {}",
-                        missed as f64 * 100.0 / attempts.len() as f64,
-                        attempts.len(),
-                        attempts.last().map_or("unknown", |sample| sample.method.label())
+                        "Direct probe loss {:.1}% · {missed}/{} measurable attempts missed · {}",
+                        missed as f64 * 100.0 / measurable.len() as f64,
+                        measurable.len(),
+                        measurable
+                            .last()
+                            .map_or("unknown", |sample| sample.method.label())
                     ))
                     .color(if missed == 0 { MINT } else { AMBER })
                     .small(),
                 )
-                .on_hover_text("Only direct attempts to the current game endpoint are included. Timeouts and failures remain in history.");
+                .on_hover_text(
+                    "Only measurable direct attempts are included. UDP game servers without ICMP replies are reported separately and do not count as probe loss.",
+                );
             }
             if let Some((grade, median, count)) = server::latency_grade(replies) {
                 let color = match grade { "A" | "B" => MINT, "C" => AMBER, _ => RED };
@@ -1911,6 +1962,9 @@ impl Dashboard {
             Some(sample) if sample.ms.is_some() => {
                 format!("{} · {}", format_ms(sample.ms), sample.method.label())
             }
+            Some(sample) if sample.method == ProbeMethod::Unmeasurable => {
+                "ICMP unavailable (UDP server)".into()
+            }
             Some(_) => "No probe response".into(),
             None if target.is_none() => "Server unconfirmed".into(),
             None => "Waiting for a fresh result".into(),
@@ -2045,6 +2099,7 @@ impl Dashboard {
                                 packets: None,
                                 reply_packets: None,
                                 bytes: None,
+                                reply_bytes: None,
                             });
                         let previous = self.candidate.as_ref().map(Endpoint::key);
                         self.session_candidates.clear();
@@ -3180,13 +3235,27 @@ fn passive_traffic(observations: &[Endpoint], target: Option<&Endpoint>, end: Ti
     let delta_in = latest
         .reply_packets
         .zip(previous.reply_packets)
-        .and_then(|(new, old)| new.checked_sub(old))
-        .map_or_else(
-            || "inbound unavailable".into(),
-            |count| format!("{count} in"),
-        );
+        .and_then(|(new, old)| new.checked_sub(old));
+    let delta_in_bytes = latest
+        .reply_bytes
+        .zip(previous.reply_bytes)
+        .and_then(|(new, old)| new.checked_sub(old));
+    let inbound = match (delta_in, delta_in_bytes) {
+        (Some(packets), Some(bytes)) => format!("{packets} pkts / {bytes} B"),
+        (Some(packets), None) => format!("{packets} pkts"),
+        (None, Some(bytes)) => format!("{bytes} B"),
+        (None, None) => "inbound unavailable".into(),
+    };
+    let delta_out_bytes = latest
+        .bytes
+        .zip(previous.bytes)
+        .and_then(|(new, old)| new.checked_sub(old));
+    let outbound = match delta_out_bytes {
+        Some(bytes) => format!("{delta_out} pkts / {bytes} B"),
+        None => format!("{delta_out} pkts"),
+    };
     let elapsed = (latest.time - previous.time).num_milliseconds() as f64 / 1000.0;
-    format!("{delta_out} out · {delta_in} in {elapsed:.1} s")
+    format!("{outbound} out · {inbound} in {elapsed:.1} s")
 }
 
 fn network_check_counts(probes: &[Probe], end: Timestamp) -> [(usize, usize); 3] {
