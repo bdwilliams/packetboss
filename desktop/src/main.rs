@@ -1680,6 +1680,18 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn confirm_cod_match(&mut self) -> bool {
+        if self.capture.is_some() {
+            if self.session_game() != "Call of Duty" {
+                return false;
+            }
+            self.manual_cod_match = true;
+            self.add_event(
+                "Match confirmed by player".into(),
+                Severity::Info,
+                "The player confirmed gameplay is still in progress. Recording will continue until finished manually.".into(),
+            );
+            return true;
+        }
         if !self.can_confirm_cod_match() {
             return false;
         }
@@ -2425,10 +2437,50 @@ impl Dashboard {
         self.overlay_latency().is_some()
     }
 
+    #[cfg(all(windows, feature = "web-ui"))]
+    fn cod_telemetry_fresh(&self, now: Timestamp) -> bool {
+        self.cod_ocr_enabled
+            && (self.cod_ocr_latest.latency(now).is_some()
+                || self.cod_ocr_latest.loss(now).is_some())
+    }
+
     #[cfg(feature = "web-ui")]
     pub(crate) fn match_is_active_for_api(&self, now: Timestamp) -> bool {
         let recording = self.capture.is_some() || self.external.is_some();
-        recording && self.match_is_active(now)
+        if !recording {
+            return false;
+        }
+        if self.match_is_active(now) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            if self.cod_running == Some(true)
+                && matches!(
+                    self.game_profile,
+                    monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty
+                )
+                && self.cod_telemetry_fresh(now)
+            {
+                return true;
+            }
+            if self.candidate.is_some() && !self.cod_match_quiet(now) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(all(windows, feature = "web-ui"))]
+    pub(crate) fn can_keep_cod_match(&self, now: Timestamp) -> bool {
+        self.capture.is_some()
+            && self.cod_running == Some(true)
+            && matches!(
+                self.game_profile,
+                monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty
+            )
+            && !self.match_is_active_for_api(now)
+            && self.cod_match_quiet(now)
     }
 
     #[cfg(not(feature = "web-ui"))]

@@ -16,6 +16,93 @@ function statusLabel(phase) {
   return phase === "match_active" ? "MATCH ACTIVE" : "WAITING FOR MATCH";
 }
 
+let pathSetupBound = false;
+
+function renderHealthChip(label, value, ok) {
+  const chip = document.createElement("span");
+  chip.className = `health-chip ${ok ? "ok" : "warn"}`;
+  chip.append(node("span", label, "health-chip-label"), node("strong", value));
+  return chip;
+}
+
+function node(tag, text, className) {
+  const el = document.createElement(tag);
+  if (text != null) el.textContent = text;
+  if (className) el.className = className;
+  return el;
+}
+
+function pathSetupPayload(test) {
+  return {
+    router: $("setup-router")?.value?.trim() ?? "",
+    first: $("setup-isp-first")?.value?.trim() ?? "",
+    upstream: $("setup-isp-upstream")?.value?.trim() ?? "",
+    test: Boolean(test),
+  };
+}
+
+function initPathSetup() {
+  if (pathSetupBound) return;
+  pathSetupBound = true;
+  $("setup-save")?.addEventListener("click", () => post("path-targets", pathSetupPayload(false)));
+  $("setup-test")?.addEventListener("click", () => post("path-targets", pathSetupPayload(true)));
+  $("setup-suggest")?.addEventListener("click", () => post("suggest-hops"));
+  $("setup-router-ssh")?.addEventListener("click", () => {
+    post("open-router");
+    post("navigate", { page: "settings" });
+  });
+  $("setup-settings")?.addEventListener("click", () => post("navigate", { page: "settings" }));
+}
+
+function applyPathSetup(setup) {
+  const panel = $("path-setup");
+  const metrics = $("live-metrics");
+  if (!panel) return;
+  const dashboardParts = ["live-metrics", "path-section", "dashboard-alerts", "chart-section"];
+  if (!setup) {
+    panel.hidden = true;
+    for (const id of dashboardParts) {
+      const el = $(id);
+      if (el) el.hidden = false;
+    }
+    return;
+  }
+  panel.hidden = false;
+  for (const id of dashboardParts) {
+    const el = $(id);
+    if (el) el.hidden = true;
+  }
+  setText("setup-headline", setup.headline);
+  setText("setup-detail", setup.detail);
+  const syncField = (id, value) => {
+    const input = $(id);
+    if (!input || document.activeElement === input) return;
+    if (input.lastValue !== value) {
+      input.value = value ?? "";
+      input.lastValue = value;
+    }
+  };
+  syncField("setup-router", setup.router);
+  syncField("setup-isp-first", setup.isp_first);
+  syncField("setup-isp-upstream", setup.isp_upstream);
+  const editable = setup.editable !== false;
+  for (const id of ["setup-router", "setup-isp-first", "setup-isp-upstream"]) {
+    const input = $(id);
+    if (input) input.disabled = !editable;
+  }
+  const busy = Boolean(setup.path_busy);
+  for (const id of ["setup-save", "setup-test", "setup-suggest"]) {
+    const btn = $(id);
+    if (btn) btn.disabled = busy || !editable;
+  }
+  const status = $("setup-status");
+  if (status) {
+    const text = setup.path_status || "";
+    status.hidden = !text;
+    status.textContent = text;
+  }
+}
+
 function setText(id, text) {
   const el = $(id);
   if (el) el.textContent = text ?? "";
@@ -141,12 +228,35 @@ function applyPayload(data) {
   document.body.classList.toggle("phase-waiting", !match);
 
   setText("status-label", data.status || statusLabel(data.phase));
+  const monitoring = $("monitoring-pill");
+  if (monitoring) {
+    const showMonitoring = Boolean(data.network_monitoring) && !match;
+    monitoring.hidden = !showMonitoring;
+  }
   setText("detection-status", data.detection);
   $("detection-status").hidden = !data.detection;
-  $("btn-confirm").hidden = !data.can_confirm;
+  const healthRow = $("health-row");
+  if (healthRow) {
+    const h = data.health || {};
+    healthRow.replaceChildren(
+      renderHealthChip("Process", h.elevated_label || "—", Boolean(h.elevated)),
+      renderHealthChip("Path probes", h.path_label || "—", Boolean(h.path_live)),
+      renderHealthChip(
+        "Router SSH",
+        h.router_enrichment ? h.router_label || "—" : "Off",
+        h.router_enrichment ? Boolean(h.router_ok) : true
+      )
+    );
+  }
+  applyPathSetup(data.path_setup);
+  const confirm = $("btn-confirm");
+  if (confirm) {
+    confirm.hidden = !data.can_confirm;
+    if (data.confirm_label) confirm.textContent = data.confirm_label;
+  }
   const rec = $("recording");
   if (rec) {
-    if (data.recording) {
+    if (match && data.recording) {
       rec.hidden = false;
       rec.textContent = data.recording;
     } else {
@@ -156,9 +266,10 @@ function applyPayload(data) {
 
   const finish = $("btn-finish");
   if (finish) {
-    finish.hidden = !data.recording;
+    finish.hidden = !data.recording_active;
     finish.textContent = data.correcting_cod ? "Not in a game" : "Finish session";
     finish.dataset.action = data.correcting_cod ? "not-in-game" : "finish-session";
+    finish.classList.toggle("btn-outline-danger", data.correcting_cod);
   }
 
   const details = $("btn-details");
@@ -185,7 +296,18 @@ function applyPayload(data) {
   renderPaths(data.paths);
 
   const standby = $("standby-banner");
-  if (standby) standby.hidden = !(data.standby && !match);
+  if (standby) {
+    const showStandby = data.standby && !match && data.monitoring_active;
+    standby.hidden = !showStandby;
+    if (showStandby && data.recording_active) {
+      setText(
+        "standby-copy",
+        "Recording started · waiting for in-game telemetry before labeling this a match"
+      );
+    } else if (showStandby) {
+      setText("standby-copy", "Waiting for game traffic · network checks are running");
+    }
+  }
 
   const eventBanner = $("event-banner");
   if (eventBanner) {
@@ -294,6 +416,7 @@ function wireControls() {
 }
 
 wireControls();
+initPathSetup();
 initSidebar();
 initChartLayout();
 poll();

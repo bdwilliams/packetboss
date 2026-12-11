@@ -105,8 +105,10 @@ mod commands {
             }
             WebAction::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
             WebAction::Close => ctx.send_viewport_cmd(ViewportCommand::Close),
-            WebAction::FinishSession if app.capture.is_some() => {
-                app.suppress_current_endpoint();
+            WebAction::FinishSession if app.capture.is_some() || app.external.is_some() => {
+                if app.capture.is_some() {
+                    app.suppress_current_endpoint();
+                }
                 app.finish();
             }
             WebAction::NotInGame if app.capture.is_some() => app.report_not_in_game(),

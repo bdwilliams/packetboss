@@ -69,28 +69,50 @@
               <span class="status-dot" id="status-dot"></span>
               <span id="status-label">STANDBY</span>
             </span>
+            <span class="monitoring-pill" id="monitoring-pill" hidden>
+              <span class="monitoring-dot" aria-hidden="true"></span>
+              <span id="monitoring-label">NETWORK MONITORING ACTIVE</span>
+            </span>
             <span class="recording" id="recording" hidden></span>
           </div>
         </div>
         <div class="header-actions">
-          <button type="button" class="btn primary" id="btn-confirm" hidden>I’m in a match</button>
           <button type="button" class="btn outline" id="btn-details">Full session details</button>
-          <button type="button" class="btn primary" id="btn-finish" hidden>Finish session</button>
+          <button type="button" class="btn primary" id="btn-confirm" hidden>I’m in a match</button>
+          <button type="button" class="btn outline" id="btn-finish" hidden>Finish session</button>
         </div>
       </header>
+      <div class="health-row" id="health-row" aria-label="System status"></div>
       <p class="detection-status" id="detection-status" hidden></p>
 
-      <div class="dashboard-alerts">
-        <div class="standby-banner" id="standby-banner" hidden>
-          Network path probes are running. Waiting for in-game telemetry before labeling this a match.
+      <section class="setup-wizard" id="path-setup" hidden>
+        <h2 class="setup-title" id="setup-headline">Set up path probes</h2>
+        <p class="setup-detail" id="setup-detail"></p>
+        <div class="setup-fields">
+          <label class="field">
+            <span>Router LAN IP</span>
+            <input type="text" id="setup-router" inputmode="decimal" autocomplete="off" placeholder="192.168.1.1" />
+          </label>
+          <label class="field">
+            <span>ISP first hop <em class="optional">optional</em></span>
+            <input type="text" id="setup-isp-first" inputmode="decimal" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>ISP upstream <em class="optional">optional</em></span>
+            <input type="text" id="setup-isp-upstream" inputmode="decimal" autocomplete="off" />
+          </label>
         </div>
-        <div class="event-banner" id="event-banner" hidden>
-          <span class="event-badge">GAME IMPACT</span>
-          <p class="event-body" id="event-body"></p>
+        <div class="setup-actions">
+          <button type="button" class="btn primary" id="setup-save">Save targets</button>
+          <button type="button" class="btn outline" id="setup-test">Test targets</button>
+          <button type="button" class="btn outline" id="setup-suggest">Suggest ISP hops</button>
+          <button type="button" class="btn ghost" id="setup-router-ssh">Router SSH setup…</button>
+          <button type="button" class="btn ghost" id="setup-settings">All settings…</button>
         </div>
-      </div>
+        <p class="setup-status" id="setup-status" role="status" hidden></p>
+      </section>
 
-      <section class="metric-grid">
+      <section class="metric-grid" id="live-metrics">
         <article class="card">
           <h2 class="card-title">GAME REPORTS</h2>
           <p class="card-sub" id="game-sub"></p>
@@ -121,36 +143,48 @@
         </article>
       </section>
 
-      <div class="dashboard-split">
-        <section class="section chart-section" id="chart-section">
-          <h2 class="section-title" id="chart-title">NETWORK READINESS · LAST 3 MINUTES</h2>
-          <div class="chart-canvas-wrap">
-            <canvas id="chart" width="800" height="160" role="img" aria-label="Last three minutes chart"></canvas>
-          </div>
-          <div class="legend">
-            <span><i class="swatch router"></i> Router RTT</span>
-            <span><i class="swatch public"></i> Public RTT</span>
-            <span class="match-only" id="legend-server"><i class="swatch server"></i> Server RTT</span>
-            <span class="match-only" id="legend-loss"><i class="swatch loss"></i> Game loss</span>
-          </div>
-        </section>
+      <section class="section path-section" id="path-section">
+        <h2 class="section-title">WHERE THE SIGNAL CHANGES</h2>
+        <p class="section-sub">Independent checks; clues are not a diagnosis.</p>
+        <div class="table-wrap">
+          <table class="path-table">
+            <thead>
+              <tr>
+                <th>PATH</th>
+                <th>STATUS</th>
+                <th>RESULT</th>
+              </tr>
+            </thead>
+            <tbody id="path-rows"></tbody>
+          </table>
+        </div>
+      </section>
 
-        <section class="section path-section" id="path-section">
-          <h2 class="section-title">WHERE THE SIGNAL CHANGES</h2>
-          <div class="table-wrap">
-            <table class="path-table">
-              <thead>
-                <tr>
-                  <th>PATH</th>
-                  <th>STATUS</th>
-                  <th>RESULT</th>
-                </tr>
-              </thead>
-              <tbody id="path-rows"></tbody>
-            </table>
-          </div>
-        </section>
+      <div class="dashboard-alerts">
+        <div class="standby-banner" id="standby-banner" hidden>
+          <span class="standby-kicker">STANDBY</span>
+          <span class="standby-copy" id="standby-copy">Waiting for game traffic · network checks are running</span>
+        </div>
+        <div class="event-banner" id="event-banner" hidden>
+          <span class="event-kicker">RECENT EVENT</span>
+          <span class="event-sep" aria-hidden="true">|</span>
+          <span class="event-badge">GAME IMPACT</span>
+          <p class="event-body" id="event-body"></p>
+        </div>
       </div>
+
+      <section class="section chart-section" id="chart-section">
+        <h2 class="section-title" id="chart-title">NETWORK READINESS · LAST 3 MINUTES</h2>
+        <div class="chart-canvas-wrap">
+          <canvas id="chart" width="800" height="160" role="img" aria-label="Last three minutes chart"></canvas>
+        </div>
+        <div class="legend">
+          <span><i class="swatch router"></i> Router RTT (ms)</span>
+          <span><i class="swatch public"></i> Public RTT (ms)</span>
+          <span class="match-only" id="legend-server"><i class="swatch server"></i> Server RTT (ms)</span>
+          <span class="match-only" id="legend-loss"><i class="swatch loss"></i> Game loss (%)</span>
+        </div>
+      </section>
       </div>
       <section class="web-pane" id="web-pane" hidden></section>
     </main>

@@ -25,6 +25,35 @@ pub struct LivePayload {
     pub recent_event: Option<RecentEvent>,
     pub chart: ChartPayload,
     pub monitoring_active: bool,
+    pub recording_active: bool,
+    pub network_monitoring: bool,
+    pub confirm_label: Option<String>,
+    pub health: LiveHealth,
+    pub path_setup: Option<PathSetupWizard>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LiveHealth {
+    pub elevated: bool,
+    pub elevated_label: &'static str,
+    pub path_configured: bool,
+    pub path_live: bool,
+    pub path_label: &'static str,
+    pub router_enrichment: bool,
+    pub router_label: &'static str,
+    pub router_ok: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PathSetupWizard {
+    pub headline: String,
+    pub detail: String,
+    pub router: String,
+    pub isp_first: String,
+    pub isp_upstream: String,
+    pub path_status: String,
+    pub path_busy: bool,
+    pub editable: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -76,8 +105,12 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
     } else {
         "waiting"
     };
+    let recording_active = app.capture.is_some() || app.external.is_some();
     let recording_secs = app.capture.as_ref().map(|c| (now - c.started).num_seconds());
     let recording = recording_secs.map(|secs| format!("RECORDING {}", format_duration(secs)));
+    let network_monitoring = app.probe_engine.is_some() && !match_active && !app.saving.is_some();
+    let health = live_health(app, now);
+    let path_setup = path_setup_wizard(app, &health);
 
     let game_reports = game_reports(app, now, match_active);
     let packetboss_checks = packetboss_checks(app, now, match_active);
@@ -99,9 +132,25 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         } else if match_active { "MATCH ACTIVE" } else { "WAITING FOR MATCH" },
         detection,
         #[cfg(windows)]
-        can_confirm: app.can_confirm_cod_match(),
+        can_confirm: app.can_confirm_cod_match() || app.can_keep_cod_match(now),
         #[cfg(not(windows))]
         can_confirm: false,
+        confirm_label: {
+            #[cfg(windows)]
+            {
+                if app.can_confirm_cod_match() {
+                    Some("I'm in a match".into())
+                } else if app.can_keep_cod_match(now) {
+                    Some("Still in match".into())
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        },
         correcting_cod: app.capture.is_some() && app.session_game() == "Call of Duty",
         phase,
         recording,
@@ -114,7 +163,105 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         recent_event: recent_event(app, match_active),
         chart,
         monitoring_active: app.probe_engine.is_some(),
+        recording_active,
+        network_monitoring,
+        health,
+        path_setup,
     }
+}
+
+fn path_router_valid(app: &Dashboard) -> bool {
+    use std::net::Ipv4Addr;
+    use std::str::FromStr;
+    Ipv4Addr::from_str(app.path_router.trim()).is_ok()
+}
+
+fn path_probes_live(app: &Dashboard, now: Timestamp) -> bool {
+    app.probes.iter().any(|probe| {
+        probe.method == Method::Icmp && (0..=10).contains(&(now - probe.time).num_seconds())
+    })
+}
+
+fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
+    let path_configured = app.probe_engine.is_some() && path_router_valid(app);
+    let path_live = path_configured && path_probes_live(app, now);
+    let path_label = if !path_configured {
+        "Needs setup"
+    } else if path_live {
+        "Live"
+    } else {
+        "Waiting"
+    };
+    #[cfg(windows)]
+    let (elevated, elevated_label) = if app.packet_monitor_elevated {
+        (true, "Administrator")
+    } else {
+        (false, "Standard user")
+    };
+    #[cfg(not(windows))]
+    let (elevated, elevated_label) = (false, "Not applicable");
+    let router_enrichment = app.router_enrichment;
+    let router_ready = app.router_online == Some(true)
+        && app
+            .router_live_verified
+            .is_some_and(|time| (0..=15).contains(&(now - time).num_seconds()));
+    let (router_label, router_ok) = if !router_enrichment {
+        ("Off", false)
+    } else if app.settings.is_none() {
+        ("Needs setup", false)
+    } else {
+        match (app.router_online, router_ready) {
+            (Some(true), true) => ("Connected", true),
+            (Some(true), false) => ("Stale sample", false),
+            (Some(false), _) => ("SSH failed", false),
+            (None, _) => ("Waiting", false),
+        }
+    };
+    LiveHealth {
+        elevated,
+        elevated_label,
+        path_configured,
+        path_live,
+        path_label,
+        router_enrichment,
+        router_label,
+        router_ok,
+    }
+}
+
+fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWizard> {
+    if health.path_configured && health.path_live {
+        return None;
+    }
+    if app.capture.is_some() || app.external.is_some() || app.saving.is_some() {
+        return None;
+    }
+    if health.path_configured {
+        return None;
+    }
+    let editable = app.capture.is_none() && app.external.is_none() && app.saving.is_none();
+    if app.workspace.is_none() || app.settings.is_none() {
+        return Some(PathSetupWizard {
+            headline: "Workspace not ready".into(),
+            detail: "PacketBoss needs a workspace folder with monitoring settings before path probes can run. Check the message at the top of the window or restart from your PacketBoss data folder.".into(),
+            router: app.path_router.clone(),
+            isp_first: app.path_isp_first.clone(),
+            isp_upstream: app.path_isp_upstream.clone(),
+            path_status: app.path_test_status.clone(),
+            path_busy: app.path_test_request.is_some(),
+            editable: false,
+        });
+    }
+    Some(PathSetupWizard {
+        headline: "Set up path probes".into(),
+        detail: "Enter your router’s LAN IP (usually the default gateway on this PC). PacketBoss pings your router, ISP hops, and the public internet every few seconds—this powers the path table and readiness chart. ISP hops are optional; suggest them after the router IP is saved.".into(),
+        router: app.path_router.clone(),
+        isp_first: app.path_isp_first.clone(),
+        isp_upstream: app.path_isp_upstream.clone(),
+        path_status: app.path_test_status.clone(),
+        path_busy: app.path_test_request.is_some(),
+        editable,
+    })
 }
 
 fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameReports {
