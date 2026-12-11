@@ -217,49 +217,10 @@ pub(super) fn internet_probe_readings(
     }
 }
 
-fn radar(ui: &mut egui::Ui, size: f32, scanning: bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    let center = rect.center();
-    let radius = size * 0.44;
-    let angle = ui.input(|input| input.time as f32) * 0.85;
-    let direction = |offset: f32| vec2((angle - offset).cos(), (angle - offset).sin());
-    painter.circle_filled(center, radius, Color32::from_rgb(7, 39, 44));
-    for step in 0..24 {
-        if scanning {
-            let offset = step as f32 * 0.03;
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    center,
-                    center + direction(offset) * radius,
-                    center + direction(offset + 0.03) * radius,
-                ],
-                MINT.gamma_multiply(0.26 * (1.0 - step as f32 / 24.0)),
-                Stroke::NONE,
-            ));
-        }
-    }
-    let grid = Stroke::new(1.0_f32, MINT.gamma_multiply(0.4));
-    for ring in [0.33, 0.66, 1.0] {
-        painter.circle_stroke(center, radius * ring, grid);
-    }
-    painter.line_segment(
-        [center - vec2(radius, 0.0), center + vec2(radius, 0.0)],
-        grid,
-    );
-    painter.line_segment(
-        [center - vec2(0.0, radius), center + vec2(0.0, radius)],
-        grid,
-    );
-    painter.circle_filled(center, 4.0, MINT);
-    if scanning {
-        painter.line_segment(
-            [center, center + direction(0.0) * radius],
-            Stroke::new(2.0_f32, MINT),
-        );
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(32));
-    }
+fn standby_panel() -> egui::Frame {
+    panel().fill(Color32::from_rgb(22, 27, 34))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 50, 61)))
+        .corner_radius(6)
 }
 
 impl Dashboard {
@@ -385,7 +346,8 @@ impl Dashboard {
         } else {
             self.router_status.clone()
         };
-        panel().show(ui, |ui| {
+        let frame = if standby { standby_panel() } else { panel() };
+        frame.show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.heading("Collector readiness");
             #[cfg(windows)]
@@ -420,16 +382,23 @@ impl Dashboard {
                     },
                 ),
                 ("Router enrichment", router),
-                ("Game OCR", (ocr, MUTED)),
+                ("Game overlay OCR", (ocr, MUTED)),
                 ("Server probes", server),
             ];
             for (label, (value, color)) in rows {
+                if standby && label == "PC game discovery" {
+                    continue;
+                }
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     let (dot, _) = ui.allocate_exact_size(vec2(18.0, 22.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot.center(), 5.0, color);
-                    ui.strong(label);
-                    ui.label(RichText::new(value).color(color));
+                    let width = ui.available_width();
+                    let text_width = (width * 0.46 - ui.spacing().item_spacing.x).max(0.0);
+                    ui.add_sized([text_width, 22.0], egui::Label::new(RichText::new(label).strong()).truncate());
+                    ui.add_sized([ui.available_width(), 22.0],
+                        egui::Label::new(RichText::new(value).color(color))
+                            .halign(egui::Align::Max).truncate());
                 })
                 .response
                 .on_hover_text(if label == "Router enrichment" {
@@ -440,10 +409,7 @@ impl Dashboard {
                     value
                 });
             }
-            if standby {
-                ui.separator();
-                ui.collapsing("Collector details", |ui| self.diagnostics_inspector(ui));
-            }
+
         });
     }
 
@@ -468,6 +434,7 @@ impl Dashboard {
     }
 
     pub(super) fn standby_dashboard(&mut self, ui: &mut egui::Ui) {
+        let now = monitor::now();
         let title = if self.saving.is_some() {
             "Saving session"
         } else if self.settings.is_none() {
@@ -477,117 +444,116 @@ impl Dashboard {
         } else {
             "Network monitoring"
         };
-        let scanning = self.auto_detect && self.settings.is_some() && self.saving.is_none();
-        let width = ui.available_width();
-        page_heading(ui, title);
-        ui.add_space(8.0);
-        let scanner = |ui: &mut egui::Ui| {
-            panel().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    radar(ui, ui.available_width().min(190.0), scanning);
-                    ui.label(
-                        RichText::new(if scanning {
-                            "Automatic detection on"
-                        } else {
-                            "Automatic detection idle"
-                        })
-                        .strong()
-                        .color(if scanning { MINT } else { MUTED }),
-                    );
-                });
-            });
-        };
-        let collectors = |ui: &mut egui::Ui| self.readiness(ui, true);
-        if width >= 660.0 {
-            ui.columns(2, |columns| {
-                scanner(&mut columns[0]);
-                collectors(&mut columns[1]);
-            });
+        #[cfg(windows)]
+        let game_open = self.cod_running == Some(true)
+            && matches!(self.game_profile, monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty);
+        #[cfg(not(windows))]
+        let game_open = false;
+        let subtitle = if game_open {
+            "Call of Duty is open · No match detected"
+        } else if self.auto_detect {
+            "Automatic detection is on"
         } else {
-            scanner(ui);
-            collectors(ui);
-        }
-
-        if !self.router_status.is_empty() && !self.router_status.starts_with("Watching router") {
-            ui.label(RichText::new(&self.router_status).color(MUTED));
-        }
-        ui.add_space(20.0);
-        let cutoff = monitor::now() - chrono::Duration::seconds(60);
-        ui.columns(2, |columns| {
-            for (column, (label, target)) in columns.iter_mut().zip([
-                (
-                    "Internet latency",
-                    monitor::public as fn(&monitor::Probe) -> bool,
-                ),
-                ("Router latency", |probe: &monitor::Probe| {
-                    probe.target == "Router"
-                }),
-            ]) {
-                let values: Vec<_> = self
-                    .probes
-                    .iter()
-                    .filter(|probe| {
-                        probe.time >= cutoff
-                            && probe.method == monitor::Method::Icmp
-                            && target(probe)
-                    })
-                    .filter_map(|probe| probe.ms)
-                    .collect();
-                panel().show(column, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new(label).color(MUTED));
-                    ui.label(
-                        RichText::new(format_ms(median(values.iter().copied())))
-                            .strong()
-                            .size(34.0)
-                            .color(MINT),
-                    );
-                    let (rect, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), 26.0),
-                        egui::Sense::hover(),
-                    );
-                    if values.len() > 1 {
-                        let range = values
-                            .iter()
-                            .copied()
-                            .fold((f64::INFINITY, 0.0_f64), |(lo, hi), value| {
-                                (lo.min(value), hi.max(value))
-                            });
-                        let points: Vec<_> = values
-                            .iter()
-                            .enumerate()
-                            .map(|(index, value)| {
-                                egui::pos2(
-                                    rect.left()
-                                        + rect.width() * index as f32 / (values.len() - 1) as f32,
-                                    rect.bottom()
-                                        - 4.0
-                                        - (rect.height() - 8.0)
-                                            * ((value - range.0) / (range.1 - range.0).max(1.0))
-                                                as f32,
-                                )
-                            })
-                            .collect();
-                        ui.painter().hline(
-                            rect.x_range(),
-                            rect.bottom(),
-                            Stroke::new(1.0_f32, BORDER),
-                        );
-                        ui.painter()
-                            .add(egui::Shape::line(points, Stroke::new(2.0_f32, MINT)));
-                    }
-                });
+            "Automatic detection is off"
+        };
+        let can_start = self.settings.is_some() && self.probe_engine.is_some() && self.saving.is_none();
+        let mut confirm = false;
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(vec2(18.0, 28.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot.center(), 5.0, if self.probe_engine.is_some() { MINT } else { AMBER });
+            let button_width = 130.0;
+            let reserved = if game_open { button_width + ui.spacing().item_spacing.x } else { 0.0 };
+            let width = (ui.available_width() - reserved).max(0.0);
+            ui.allocate_ui_with_layout(vec2(width, 50.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add(egui::Label::new(RichText::new(title).size(29.0).strong()).truncate());
+                ui.add(egui::Label::new(RichText::new(subtitle).color(MUTED)).truncate());
+            });
+            if game_open {
+                confirm = ui.add_enabled(can_start,
+                    egui::Button::new(RichText::new("I’m in a match").strong().color(BACKGROUND))
+                        .min_size(vec2(button_width, 32.0)).fill(MINT)
+                ).on_hover_text("Start recording and keep it open until you finish the session.").clicked();
             }
         });
-        ui.collapsing("Internet probe targets", |ui| {
-            internet_probe_readings(ui, &self.probes, cutoff)
-        });
+        #[cfg(windows)]
+        if game_open {
+            if let Some((_, phase)) = self.cod_ocr_phase.filter(|(time, _)| {
+                self.cod_ocr_enabled && (0..=5).contains(&(now - *time).num_seconds())
+            }) {
+                ui.label(RichText::new(format!("Game screen · {phase}")).color(TEAL).small());
+            }
+            if !self.packet_monitor_status.is_empty() {
+                ui.label(RichText::new(&self.packet_monitor_status).color(MUTED).small());
+            }
+        }
+        if confirm {
+            self.start();
+            if self.capture.is_some() {
+                self.manual_cod_match = true;
+                self.add_event("Match manually confirmed".into(), Severity::Info,
+                    "Recording began at the player's request. Waiting for evidence to identify the server.".into());
+                return;
+            }
+        }
         ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            self.manual_recording(ui);
-            if ui.button("Setup and overrides").clicked() {
-                self.view = View::Settings;
+        self.standby_kpis(ui, now);
+        ui.add_space(10.0);
+        self.readiness(ui, true);
+        ui.add_space(10.0);
+        standby_panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.collapsing("Collector details", |ui| {
+                self.diagnostics_inspector(ui);
+                self.manual_recording(ui);
+            });
+        });
+    }
+
+    fn standby_kpis(&self, ui: &mut egui::Ui, now: monitor::Timestamp) {
+        let cutoff = now - chrono::Duration::seconds(15);
+        let mut probes = [Vec::new(), Vec::new(), Vec::new()];
+        for sample in self.probes.iter().filter(|sample| {
+            sample.method == monitor::Method::Icmp && (cutoff..=now).contains(&sample.time)
+        }) {
+            let index = match sample.target.as_str() {
+                "Router" => 0,
+                "ISPFirstHop" | "ISPUpstream" => 1,
+                _ if monitor::public(sample) => 2,
+                _ => continue,
+            };
+            probes[index].push(sample.ms);
+        }
+        let items = ["Router", "ISP", "Public", "Game"];
+        standby_panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let count = if ui.available_width() >= 560.0 { 4 } else { 2 };
+            for start in (0..items.len()).step_by(count) {
+                if start > 0 { ui.separator(); }
+                ui.columns(count, |columns| {
+                    for (offset, column) in columns.iter_mut().enumerate() {
+                        let index = start + offset;
+                        column.label(RichText::new(items[index]).color(MUTED));
+                        if let Some(samples) = probes.get(index) {
+                            let latency = median(samples.iter().filter_map(|ms| *ms));
+                            let formatted = match latency {
+                                Some(ms) if ms < 1.0 => "<1 ms".into(),
+                                _ => format_ms(latency),
+                            };
+                            column.label(RichText::new(formatted).size(25.0).strong());
+                            let detail = if samples.is_empty() {
+                                "Waiting for probes".into()
+                            } else {
+                                let missed = samples.iter().filter(|ms| ms.is_none()).count();
+                                format!("{:.0}% probe loss", 100.0 * missed as f64 / samples.len() as f64)
+                            };
+                            column.label(RichText::new(detail).small().color(MUTED))
+                                .on_hover_text("Median latency and missed ICMP replies over the last 15 seconds.");
+                        } else {
+                            column.label(RichText::new("—").size(25.0).color(MUTED));
+                            column.label(RichText::new("Waiting for match").small().color(MUTED));
+                        }
+                    }
+                });
             }
         });
     }

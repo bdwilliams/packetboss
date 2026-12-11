@@ -2040,128 +2040,38 @@ impl Dashboard {
     }
 
     fn live(&mut self, ui: &mut egui::Ui) {
+        if self.capture.is_none() && self.external.is_none() {
+            self.standby_dashboard(ui);
+            return;
+        }
         #[cfg(windows)]
-        if matches!(
-            self.game_profile,
-            GameProfile::Automatic | GameProfile::CallOfDuty
-        ) {
-            let cod_match = self
-                .auto_session
-                .as_ref()
-                .filter(|_| self.session_game() == "Call of Duty");
-            let state = if self.manual_cod_match {
-                Some((
-                    "In match · manually confirmed",
-                    "Recording until you finish the session.",
-                    MINT,
-                ))
-            } else if cod_match.is_some() {
-                if self.cod_match_quiet(monitor::now()) {
-                    Some((
-                        "Match status uncertain",
-                        "The router has stopped confirming match traffic. You can keep this recording open while you play.",
-                        AMBER,
-                    ))
-                } else {
-                    Some((
-                        "Game server detected",
-                        "Server traffic can start before gameplay. Confirm the match if needed.",
-                        MINT,
-                    ))
-                }
-            } else if self.cod_running == Some(true)
-                && self.capture.is_none()
-                && self.external.is_none()
-            {
-                Some((
-                    if self.auto_suppressed.is_some() {
-                        "Waiting for fresh game activity"
-                    } else {
-                        "No match detected"
-                    },
-                    "Network monitoring continues. Confirm the match if you are already playing.",
-                    TEAL,
-                ))
+        if self.capture.is_some() && self.session_game() == "Call of Duty" {
+            let quiet = self.cod_match_quiet(monitor::now());
+            let (label, color) = if self.manual_cod_match {
+                ("In match · manually confirmed", MINT)
+            } else if quiet {
+                ("Match status uncertain", AMBER)
+            } else if self.auto_session.is_some() {
+                ("Game server detected", MINT)
             } else {
-                None
+                ("Recording · finding server", TEAL)
             };
-            if let Some((label, detail, color)) = state {
-                panel().inner_margin(egui::Margin::symmetric(10, 5))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        let offer_match = self.cod_running == Some(true)
-                            && self.capture.is_none() && self.external.is_none();
-                        let available = self.settings.is_some()
-                            && self.probe_engine.is_some() && self.saving.is_none();
-                        let mut confirm = false;
-                        ui.horizontal(|ui| {
-                            let (dot, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 4.0, color);
-                            let button_width = 126.0;
-                            let reserved = if offer_match { button_width + ui.spacing().item_spacing.x } else { 0.0 };
-                            let title_width = (ui.available_width() - reserved).max(0.0);
-                            ui.add_sized(
-                                [title_width, 26.0],
-                                egui::Label::new(
-                                    RichText::new(format!("Call of Duty · {label}")).color(color).strong(),
-                                ).truncate(),
-                            ).on_hover_text(detail);
-                            if offer_match {
-                                confirm = ui.add_enabled(
-                                    available,
-                                    egui::Button::new(
-                                        RichText::new("I’m in a match").strong().color(BACKGROUND),
-                                    ).min_size(vec2(button_width, 26.0)).fill(MINT),
-                                ).on_hover_text("Start recording and keep it open until you finish the session.").clicked();
-                            }
-                        });
-                        if confirm {
-                            self.start();
-                            if self.capture.is_some() {
-                                self.manual_cod_match = true;
-                                self.add_event("Match manually confirmed".into(), Severity::Info,
-                                    "Recording began at the player's request. Waiting for router evidence to identify the server.".into());
-                            }
-                        }
-                        if !offer_match {
-                            ui.label(RichText::new(detail).small().color(MUTED));
-                        }
-                        if self.cod_ocr_enabled && self.capture.is_none() {
-                            if let Some((_, phase)) = self.cod_ocr_phase.filter(|(time, _)| {
-                                (0..=5).contains(&(monitor::now() - *time).num_seconds())
-                            }) {
-                                ui.label(RichText::new(format!("Game screen · {phase}")).small().color(TEAL));
-                            }
-                        }
-                        if self.capture.is_none() && !self.packet_monitor_status.is_empty() {
-                            ui.label(RichText::new(&self.packet_monitor_status).small().color(MUTED));
-                        }
-                        if self.capture.is_some() && self.session_game() == "Call of Duty"
-                            && ui.button("Not in a game").clicked()
-                        {
-                            self.suppress_current_endpoint();
-                            self.add_event(
-                                "Not in a game".into(),
-                                Severity::Info,
-                                "The player reported that this recording was outside a match.".into(),
-                            );
-                            self.finish();
-                            return;
-                        }
-                        if self.cod_match_quiet(monitor::now())
-                            && ui.button("Still in match · keep recording").clicked()
-                        {
-                            self.manual_cod_match = true;
-                            self.add_event(
-                                "Match confirmed by player".into(),
-                                Severity::Info,
-                                "The player confirmed gameplay continued after the router signal went quiet. Recording will continue until finished manually.".into(),
-                            );
-                        }
-                    })
-                    .response
-                    .on_hover_text("Estimated from the Windows process list and router traffic.");
-            }
+            panel().inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("Call of Duty · {label}")).color(color).strong());
+                    if ui.button("Not in a game").clicked() {
+                        self.suppress_current_endpoint();
+                        self.add_event("Not in a game".into(), Severity::Info,
+                            "The player reported that this recording was outside a match.".into());
+                        self.finish();
+                    } else if quiet && ui.button("Still in match · keep recording").clicked() {
+                        self.manual_cod_match = true;
+                        self.add_event("Match confirmed by player".into(), Severity::Info,
+                            "The player confirmed gameplay continued after the router signal went quiet. Recording will continue until finished manually.".into());
+                    }
+                });
+            });
         }
         if self.capture.is_some() || self.external.is_some() {
             self.active_dashboard(ui);
