@@ -213,10 +213,11 @@ fn standby_panel() -> egui::Frame {
 
 impl Dashboard {
     pub(super) fn navigation(&mut self, ctx: &egui::Context) {
+        let standby = self.is_standby_page();
         egui::TopBottomPanel::top("navigation")
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL)
+                    .fill(if standby { Color32::from_rgb(16, 19, 24) } else { PANEL })
                     .stroke(Stroke::new(1.0_f32, BORDER))
                     .inner_margin(egui::Margin::symmetric(12, 7)),
             )
@@ -256,7 +257,7 @@ impl Dashboard {
                             .on_hover_text("Effective permissions of this PacketBoss process.");
                     }
                     #[cfg(windows)]
-                    if self.cod_running == Some(true) {
+                    if !standby && self.cod_running == Some(true) {
                         ui.label(RichText::new("Call of Duty open").small().color(TEAL))
                             .on_hover_text("Windows detects the game process.");
                     }
@@ -378,7 +379,7 @@ impl Dashboard {
                     continue;
                 }
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
                     let (dot, _) = ui.allocate_exact_size(vec2(18.0, 22.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot.center(), 5.0, color);
                     let width = ui.available_width();
@@ -453,6 +454,8 @@ impl Dashboard {
             let reserved = if game_open { button_width + ui.spacing().item_spacing.x } else { 0.0 };
             let width = (ui.available_width() - reserved).max(0.0);
             ui.allocate_ui_with_layout(vec2(width, 50.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 2.0;
                 ui.add(egui::Label::new(RichText::new(title).size(29.0).strong()).truncate());
                 ui.add(egui::Label::new(RichText::new(subtitle).color(MUTED)).truncate());
             });
@@ -470,7 +473,7 @@ impl Dashboard {
             }) {
                 ui.label(RichText::new(format!("Game screen · {phase}")).color(TEAL).small());
             }
-            if !self.packet_monitor_status.is_empty() {
+            if self.packet_monitor_request.is_some() && !self.packet_monitor_status.is_empty() {
                 ui.label(RichText::new(&self.packet_monitor_status).color(MUTED).small());
             }
         }
@@ -492,7 +495,9 @@ impl Dashboard {
             ui.set_min_width(ui.available_width());
             ui.collapsing("Collector details", |ui| {
                 self.diagnostics_inspector(ui);
+                ui.horizontal_wrapped(|ui| self.window_controls(ui));
                 self.manual_recording(ui);
+                if !self.message.is_empty() { ui.label(&self.message); }
             });
         });
     }
@@ -521,12 +526,18 @@ impl Dashboard {
         let items = ["Router", "ISP", "Public", "Game"];
         standby_panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let count = if ui.available_width() >= 560.0 { 4 } else { 2 };
+            let count = if ui.available_width() >= 430.0 { 4 } else { 2 };
             for start in (0..items.len()).step_by(count) {
                 if start > 0 { ui.separator(); }
                 ui.columns(count, |columns| {
                     for (offset, column) in columns.iter_mut().enumerate() {
                         let index = start + offset;
+                        if offset > 0 {
+                            let rect = column.max_rect();
+                            let x = rect.left() - column.spacing().item_spacing.x * 0.5;
+                            column.painter().vline(x, rect.top()..=rect.top() + 66.0, Stroke::new(1.0_f32, BORDER));
+                        }
+                        column.spacing_mut().item_spacing.y = 2.0;
                         column.label(RichText::new(items[index]).color(MUTED));
                         if let Some(samples) = probes.get(index) {
                             let latency = median(samples.iter().filter_map(|ms| *ms));

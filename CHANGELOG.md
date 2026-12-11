@@ -12,6 +12,10 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.58] - 2026-12-10
+
+- Bring standby closer to the design mockup with a four-column strip at normal window widths, aligned status rows, and secondary controls tucked into Collector details.
+
 ## [3.0.0-alpha.57] - 2026-12-10
 
 - Keep the same Router, ISP, Public, and Game KPI strip in standby and live matches. Show game-reported ping and loss in the Game card and fold the detailed comparison below it.

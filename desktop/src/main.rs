@@ -2241,6 +2241,32 @@ impl Dashboard {
         None
     }
 
+    fn is_standby_page(&self) -> bool {
+        self.view == View::Live && self.selected_server.is_none() && self.capture.is_none() && self.external.is_none()
+    }
+
+    fn window_controls(&mut self, ui: &mut egui::Ui) {
+        if ui.checkbox(&mut self.pin, "Always on top").changed() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pin {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            }));
+            if let Some(root) = &self.workspace {
+                if let Err(error) = fs::write(
+                    root.join("work/packetboss-always-on-top.txt"),
+                    self.pin.to_string(),
+                ) {
+                    self.message =
+                        format!("Could not save always-on-top preference: {error}");
+                }
+            }
+        }
+        if ui.button("Minimize to taskbar").on_hover_text("Keep monitoring in the background.").clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
     fn setup_controls(&mut self, ui: &mut egui::Ui) {
         #[cfg(windows)]
         if ui.checkbox(&mut self.launch_admin, "Request administrator access on launch")
@@ -3985,29 +4011,13 @@ impl eframe::App for Dashboard {
             return;
         }
         self.navigation(ctx);
+        let standby = self.is_standby_page();
+        if !standby {
         egui::TopBottomPanel::bottom("controls")
             .frame(Frame::new().fill(PANEL).inner_margin(12))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.checkbox(&mut self.pin, "Always on top").changed() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pin {
-                            egui::WindowLevel::AlwaysOnTop
-                        } else {
-                            egui::WindowLevel::Normal
-                        }));
-                        if let Some(root) = &self.workspace {
-                            if let Err(error) = fs::write(
-                                root.join("work/packetboss-always-on-top.txt"),
-                                self.pin.to_string(),
-                            ) {
-                                self.message =
-                                    format!("Could not save always-on-top preference: {error}");
-                            }
-                        }
-                    }
-                    if ui.button("Minimize to taskbar").on_hover_text("Keep monitoring in the background.").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    }
+                    self.window_controls(ui);
                     ui.separator();
                     if self.capture.is_some() {
                         ui.add(
@@ -4040,11 +4050,12 @@ impl eframe::App for Dashboard {
                     ui.label(RichText::new(&self.message).color(MUTED).small());
                 }
             });
+        }
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(BACKGROUND)
-                    .inner_margin(egui::Margin::symmetric(22, 20)),
+                    .fill(if standby { Color32::from_rgb(16, 19, 24) } else { BACKGROUND })
+                    .inner_margin(egui::Margin::symmetric(20, 16)),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
