@@ -883,6 +883,17 @@ impl Dashboard {
                         }
                     };
                     self.reload();
+                    if let Some(endpoint) = self.pending_restart.take() {
+                        let time = monitor::now();
+                        self.begin_auto_session(
+                            endpoint.clone(),
+                            time,
+                            format!(
+                                "Started a new session for {} after the previous match was archived.",
+                                endpoint.key()
+                            ),
+                        );
+                    }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.saving = None;
@@ -990,17 +1001,21 @@ impl Dashboard {
                 }
             }
             if self.endpoint_override.is_none() {
-                if let Some(preferred) = self.watch.preferred(&activity) {
+                if let Some(preferred) = self.watch.preferred(&activity).cloned() {
                     if let Some(previous) = self.auto_session.as_mut().and_then(|session| {
-                        session.follow_active_cod_endpoint(polled, preferred, &activity)
+                        session.follow_active_cod_endpoint(polled, &preferred, &activity)
                     }) {
                         let next = preferred.key();
-                        self.session_candidates.insert(next.clone());
                         self.add_event(
-                            "Server evidence changed".into(),
+                            "Session boundary".into(),
                             Severity::Info,
-                            format!("Repeated traffic moved detection from {previous} to {next}. Recording continued."),
+                            format!(
+                                "Game server changed from {previous} to {next}. Archiving this session and starting a new one."
+                            ),
                         );
+                        self.pending_restart = Some(preferred);
+                        self.finish();
+                        return;
                     }
                 }
             }
@@ -1026,6 +1041,7 @@ impl Dashboard {
                 if self.session_game() == "Call of Duty" {
                     self.last_idle_packet_check = None;
                 }
+                self.pending_restart = None;
                 self.finish();
                 return;
             }
@@ -1611,6 +1627,10 @@ impl Dashboard {
         self.manual_cod_match = false;
         self.candidate = None;
         self.endpoint_override = None;
+        self.watch.reset();
+        self.pc_game_streak = 0;
+        self.session_candidates.clear();
+        self.memory_warned.clear();
         let events = std::mem::take(&mut self.events);
         let ended = monitor::now();
         #[cfg(windows)]
@@ -2308,6 +2328,7 @@ impl Dashboard {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("Call of Duty · {label}")).color(color).strong());
                     if ui.button("Not in a game").clicked() {
+                        self.pending_restart = None;
                         self.suppress_current_endpoint();
                         self.add_event("Not in a game".into(), Severity::Info,
                             "The player reported that this recording was outside a match.".into());

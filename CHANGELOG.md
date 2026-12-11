@@ -13,6 +13,7 @@
 - Play audible loss alerts on macOS and Linux as well as Windows.
 - Broaden PC-first discovery beyond Windows CoD process names to Minecraft and known game ports on every OS.
 - Detect an already-active match faster after launch from local sockets or Packet Monitor.
+- Archive and reopen a capture when the game server changes so consecutive matches stay separate sessions.
 - PC-first auto-detect: identify game servers from local sockets and probes by default; optional router SSH enrichment wizard in Settings.
 - Add glance layout for live sessions: OK/WATCH/SPIKE health, path traffic lights, sticky spike banner, and collapsed full-session details.
 - Default on: glance layout, always on top, CoD OCR, full-match Packet Monitor capture, auto-locate, desktop and audible loss alerts (opt out via Settings or `work/packetboss-*.txt`).
