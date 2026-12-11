@@ -3546,23 +3546,41 @@ impl Dashboard {
                 egui::TextEdit::singleline(&mut self.query)
                     .hint_text("Search dates, endpoints, or findings"),
             );
-            if ui.button("Export matching sessions").clicked() {
-                if let Some(root) = &self.workspace {
-                    let selected: Vec<_> = self
-                        .entries
-                        .iter()
-                        .filter(|entry| {
-                            matches_session(entry, &self.query, self.history_endpoint.as_deref())
-                        })
-                        .cloned()
-                        .collect();
-                    if selected.is_empty() {
-                        self.message = "No matching sessions to export.".into();
+            let export = ui
+                .button("Export ISP report")
+                .on_hover_text("Save a Markdown report framed for ISP investigation.")
+                .clicked();
+            let copy = ui
+                .button("Copy ISP report")
+                .on_hover_text("Copy the ISP investigation report to the clipboard.")
+                .clicked();
+            if export || copy {
+                let selected: Vec<_> = self
+                    .entries
+                    .iter()
+                    .filter(|entry| {
+                        matches_session(entry, &self.query, self.history_endpoint.as_deref())
+                    })
+                    .cloned()
+                    .collect();
+                if selected.is_empty() {
+                    self.message = if export {
+                        "No matching sessions to export.".into()
                     } else {
-                        self.message = archive::report(root, &selected)
-                            .map(|path| format!("Saved {}", path.display()))
-                            .unwrap_or_else(|error| error.to_string());
-                    }
+                        "No matching sessions to copy.".into()
+                    };
+                } else if copy {
+                    ui.ctx()
+                        .copy_text(archive::isp_report_markdown(&selected));
+                    self.message = format!(
+                        "Copied ISP report for {} session{}.",
+                        selected.len(),
+                        if selected.len() == 1 { "" } else { "s" }
+                    );
+                } else if let Some(root) = &self.workspace {
+                    self.message = archive::report(root, &selected)
+                        .map(|path| format!("Saved {}", path.display()))
+                        .unwrap_or_else(|error| error.to_string());
                 }
             }
         });

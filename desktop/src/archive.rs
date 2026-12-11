@@ -1,4 +1,4 @@
-use crate::monitor::{self, Capture, Endpoint, Event, Method, Probe, Timestamp};
+use crate::monitor::{self, Capture, Endpoint, Event, Method, Probe, Severity, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -373,20 +373,160 @@ pub fn update_legacy_dashboard(root: &Path) -> Option<String> {
     })
 }
 
-pub fn report(root: &Path, entries: &[Entry]) -> io::Result<PathBuf> {
-    let file = root.join("outputs").join(format!(
-        "PacketBoss report - {}.md",
-        monitor::now().format("%Y-%m-%d_%H%M%S")
+/// Build an ISP-facing Markdown report for the selected sessions.
+pub fn isp_report_markdown(entries: &[Entry]) -> String {
+    let mut text = String::from("# PacketBoss ISP investigation report\n\n");
+    text.push_str(&format!(
+        "Generated: {}\n\n",
+        monitor::now().format("%Y-%m-%d %H:%M %:z")
     ));
-    let mut text = String::from("# PacketBoss connection report\n\n");
-    for entry in entries {
-        text.push_str(&format!("## {}\n\n", entry.title));
-        for detail in &entry.details {
-            text.push_str(&format!("- {detail}\n"));
+    text.push_str(&format!("Sessions included: {}\n\n", entries.len()));
+    text.push_str("## How to read this\n\n");
+    text.push_str(
+        "PacketBoss records game-reported symptoms alongside independent path probes (router, ISP hops, and public internet targets) from the player's PC. Use the timestamps below when asking your ISP to check for loss or congestion on the access path. ICMP and TCP probes measure their own paths; a quiet probe does not prove the game path was healthy, and a missed probe can also mean the target rate-limits replies.\n\n",
+    );
+    if entries.is_empty() {
+        text.push_str("No sessions were selected.\n");
+        return text;
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        text.push_str(&format!("## Session {}: {}\n\n", index + 1, entry.title));
+        let outcome = entry.outcome.as_deref().unwrap_or("unknown");
+        text.push_str(&format!("- Player outcome: **{outcome}**\n"));
+        match entry.endpoint.as_deref() {
+            Some(endpoint) => text.push_str(&format!("- Likely game endpoint: `{endpoint}`\n")),
+            None => text.push_str("- Likely game endpoint: not confidently identified\n"),
+        }
+        if let Some(window) = entry
+            .details
+            .iter()
+            .find(|detail| detail.starts_with("Capture window "))
+        {
+            text.push_str(&format!("- {window}\n"));
         }
         text.push('\n');
+
+        let timeline: Vec<_> = entry
+            .events
+            .iter()
+            .filter(|event| event_belongs_in_isp_timeline(event))
+            .collect();
+        if timeline.is_empty() {
+            text.push_str("### Notable moments\n\n");
+            text.push_str("No game-reported loss or probe-loss events were recorded in this session.\n\n");
+        } else {
+            text.push_str("### Notable moments (game vs path)\n\n");
+            for event in timeline {
+                text.push_str(&format!(
+                    "- **{}** — {} ({})\n",
+                    event.time.format("%Y-%m-%d %H:%M:%S %:z"),
+                    event.summary.trim_end_matches('.'),
+                    event.severity.label()
+                ));
+                if !event.detail.is_empty() {
+                    text.push_str(&format!("  - {}\n", event.detail.trim()));
+                }
+                if let Some(near) = entry.details.iter().find(|detail| {
+                    detail.starts_with(&event.time.format("%H:%M:%S").to_string())
+                        && detail.contains("Parallel probes")
+                }) {
+                    if let Some((_, rest)) = near.split_once(" · ") {
+                        text.push_str(&format!("  - Path context: {}\n", rest.trim()));
+                    }
+                }
+            }
+            text.push('\n');
+        }
+
+        let path_lines: Vec<_> = entry
+            .details
+            .iter()
+            .filter(|detail| {
+                detail.starts_with("ICMP ")
+                    || detail.starts_with("TCP ")
+                    || detail.contains("median ")
+                    || detail.contains("router observations")
+            })
+            .collect();
+        if !path_lines.is_empty() {
+            text.push_str("### Path and server summaries\n\n");
+            for line in path_lines {
+                text.push_str(&format!("- {line}\n"));
+            }
+            text.push('\n');
+        }
     }
-    text.push_str("ICMP and TCP probes measure their own paths. Game server assignments are inferred from router observations.\n");
-    fs::write(&file, text)?;
+    text.push_str("## Notes for the ISP\n\n");
+    text.push_str(
+        "- Compare the notable-moment timestamps with access-link and peering counters for this customer.\n",
+    );
+    text.push_str(
+        "- When game-reported loss coincides with missed ISP-hop or public probes while the LAN router still replied, an upstream issue is more likely than a local Wi-Fi or PC fault.\n",
+    );
+    text.push_str(
+        "- When path probes stayed clean while the game reported loss, the evidence does not isolate the ISP; the game path or server may still be involved.\n",
+    );
+    text
+}
+
+fn event_belongs_in_isp_timeline(event: &Event) -> bool {
+    if event.severity != Severity::Info {
+        return true;
+    }
+    let summary = event.summary.as_str();
+    summary.contains("packet loss")
+        || summary.contains("Probe-loss")
+        || summary.contains("missed probes")
+        || summary.contains("Game-reported")
+        || summary.starts_with("Reported in-game loss")
+        || summary.contains("Latency")
+}
+
+pub fn report(root: &Path, entries: &[Entry]) -> io::Result<PathBuf> {
+    let file = root.join("outputs").join(format!(
+        "PacketBoss ISP report - {}.md",
+        monitor::now().format("%Y-%m-%d_%H%M%S")
+    ));
+    fs::write(&file, isp_report_markdown(entries))?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitor::Severity;
+
+    #[test]
+    fn isp_report_frames_game_and_path_moments() {
+        let entry = Entry {
+            title: "Call of Duty capture - 2026-12-10 21:00 -06:00".into(),
+            outcome: Some("spike".into()),
+            endpoint: Some("203.0.113.10:3074".into()),
+            details: vec![
+                "Capture window 2026-12-10 21:00:00 -06:00 through 2026-12-10 21:12:00 -06:00."
+                    .into(),
+                "21:05:01 -06:00 · Game-reported packet loss. Parallel probes within 10 s: 2/8 missed."
+                    .into(),
+                "ICMP Router: 0/40 missed, p95 2.1 ms".into(),
+                "ICMP ISPFirstHop: 4/40 missed, p95 18.0 ms".into(),
+            ],
+            events: vec![Event {
+                time: monitor::parse_time("2026-12-10 21:05:01.000 -06:00").expect("time"),
+                summary: "Game-reported packet loss".into(),
+                endpoint: Some("203.0.113.10:3074".into()),
+                severity: Severity::High,
+                detail: "Call of Duty reported 12.0% loss. Independent checks: Router OK, ISP 2 missed."
+                    .into(),
+            }],
+            ..Entry::default()
+        };
+        let text = isp_report_markdown(&[entry]);
+        assert!(text.contains("ISP investigation report"));
+        assert!(text.contains("203.0.113.10:3074"));
+        assert!(text.contains("Notable moments (game vs path)"));
+        assert!(text.contains("Game-reported packet loss"));
+        assert!(text.contains("Path context:"));
+        assert!(text.contains("ICMP ISPFirstHop"));
+        assert!(text.contains("Notes for the ISP"));
+    }
 }
