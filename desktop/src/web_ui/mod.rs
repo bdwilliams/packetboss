@@ -1,16 +1,16 @@
 //! Embedded PacketBoss desktop views and their in-process commands.
 
-#[cfg(any(windows, feature = "web-ui"))]
+#[cfg(feature = "web-ui")]
 mod live_api;
-#[cfg(any(windows, feature = "web-ui"))]
+#[cfg(feature = "web-ui")]
 mod pages;
-#[cfg(any(windows, feature = "web-ui"))]
+#[cfg(feature = "web-ui")]
 mod shell;
 
-#[cfg(any(windows, feature = "web-ui"))]
+#[cfg(feature = "web-ui")]
 pub use shell::LiveWebHost;
 
-#[cfg(any(windows, feature = "web-ui"))]
+#[cfg(feature = "web-ui")]
 mod commands {
     use crate::{alerts, archive, map, monitor::GameProfile, server, Dashboard, View};
     use eframe::egui::{Context, ViewportCommand, WindowLevel};
@@ -464,10 +464,10 @@ mod commands {
     }
 }
 
-#[cfg(any(windows, feature = "web-ui"))]
+#[cfg(feature = "web-ui")]
 pub(crate) use commands::{dispatch_web_action, WebAction};
 
-#[cfg(any(windows, feature = "web-ui"))]
+#[cfg(feature = "web-ui")]
 pub fn startup_error(ctx: &eframe::egui::Context, error: &str) {
     #[cfg(windows)]
     {

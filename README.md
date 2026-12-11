@@ -18,15 +18,21 @@ Only one PacketBoss window per OS user can run, even across capture workspaces.
 
 ### Embedded Web UI
 
-Windows builds use Microsoft Edge WebView2 to display Live, session details, Sessions, Settings, Events, and the server map. The sidebar starts collapsed on first launch. Use the toggle at the top to expand it. Windows requires the WebView2 Runtime.
+Desktop builds use the platform WebView to display Live, session details, Sessions, Settings, Events, and the server map:
 
-To opt into the same interface on macOS or Linux, build with the `web-ui` feature and the system WebView dependencies for your platform:
+- **Windows** — Microsoft Edge WebView2 (install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if needed).
+- **macOS** — WKWebView (included with the OS).
+- **Linux** — WebKitGTK 4.1 and GTK 3 dev libraries (for example `libwebkit2gtk-4.1-dev` and `libgtk-3-dev` on Debian/Ubuntu).
+
+The embedded web UI is enabled by default. To build the legacy egui interface instead:
 
 ```bash
-cargo run --features web-ui
+cargo run --no-default-features
 ```
 
-Assets and collector data are served inside the WebView through an in-process protocol. PacketBoss does not open a TCP listener for the interface.
+The sidebar starts collapsed on first launch; use the toggle at the bottom of the sidebar to expand it.
+
+Assets and collector data are served inside the WebView through an in-process `packetboss://` protocol. PacketBoss does not open a TCP listener for the interface.
 
 ## Understand the measurements
 

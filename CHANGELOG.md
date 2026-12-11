@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Experimental **web-ui** feature branch: embedded WebView Live dashboard served over `packetboss://` with JSON polling (no HTTP port). Build with `cargo build --features web-ui` in `desktop/`; opt out via `work/packetboss-web-ui.txt` set to `false`.
+- Embedded WebView UI on Windows, macOS, and Linux (default `web-ui` Cargo feature). Served over in-process `packetboss://` with JSON polling (no HTTP port). Build with `cargo build` in `desktop/`; legacy egui UI with `cargo build --no-default-features`. Linux needs WebKitGTK 4.1 dev packages; Windows needs WebView2 Runtime.
 - Redesign the Live page to match the new waiting and match-active mockups: sidebar navigation, paired metric cards, signal-path table, standby or game-impact banners, and three-minute trend charts.
 - Tighten Live layout polish: centered max-width content, matched card heights, grid path table, ghost details button, and calmer typography/spacing.
 - Align Live shell with mockups: full-width dashboard, mock accent palette, bar-chart brand, no bottom control bar on Live, header actions, path table separators, and in-chart legends.

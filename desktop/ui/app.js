@@ -40,20 +40,28 @@ function renderPaths(rows) {
 }
 
 const chartView = { chart: null, match: false };
+let chartCanvasSize = { w: 0, h: 0 };
 
 function resizeChartCanvas() {
   const wrap = document.querySelector(".chart-canvas-wrap");
   const canvas = $("chart");
-  if (!wrap || !canvas) return;
+  if (!wrap || !canvas) return false;
   const dpr = window.devicePixelRatio || 1;
   const w = Math.max(1, Math.floor(wrap.clientWidth));
   const h = Math.max(1, Math.floor(wrap.clientHeight));
+  if (w === chartCanvasSize.w && h === chartCanvasSize.h) return false;
+  chartCanvasSize = { w, h };
   canvas.width = Math.floor(w * dpr);
   canvas.height = Math.floor(h * dpr);
   canvas.style.width = `${w}px`;
   canvas.style.height = `${h}px`;
   const ctx = canvas.getContext("2d");
   if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return true;
+}
+
+function redrawChart() {
+  drawChart($("chart"), chartView.chart, chartView.match);
 }
 
 function drawChart(canvas, chart, match) {
@@ -201,23 +209,28 @@ function applyPayload(data) {
 
   const chart = data.chart || {};
   setText("chart-title", chart.title || "");
+  const matchChanged = chartView.match !== match;
   chartView.chart = chart;
   chartView.match = match;
-  refreshChart();
+  redrawChart();
+  if (matchChanged) {
+    requestAnimationFrame(refreshChartLayout);
+  }
 }
 
-function refreshChart() {
+function refreshChartLayout() {
   resizeChartCanvas();
-  drawChart($("chart"), chartView.chart, chartView.match);
+  redrawChart();
 }
 
 function initChartLayout() {
   const wrap = document.querySelector(".chart-canvas-wrap");
   if (wrap && typeof ResizeObserver !== "undefined") {
-    const ro = new ResizeObserver(() => refreshChart());
+    const ro = new ResizeObserver(() => refreshChartLayout());
     ro.observe(wrap);
   }
-  window.addEventListener("resize", refreshChart);
+  window.addEventListener("resize", refreshChartLayout);
+  refreshChartLayout();
 }
 
 function setSidebarCollapsed(collapsed) {
@@ -248,7 +261,7 @@ function initSidebar() {
   $("sidebar-toggle")?.addEventListener("click", () => {
     const app = document.querySelector(".app");
     setSidebarCollapsed(app?.classList.contains("sidebar-collapsed") === false);
-    requestAnimationFrame(refreshChart);
+    requestAnimationFrame(refreshChartLayout);
   });
 }
 

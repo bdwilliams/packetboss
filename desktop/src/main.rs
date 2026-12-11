@@ -343,7 +343,7 @@ struct Dashboard {
     glance_mode: bool,
     glance_density: glance::GlanceDensity,
     live_session_details: bool,
-    #[cfg(any(windows, feature = "web-ui"))]
+    #[cfg(feature = "web-ui")]
     web_live: web_ui::LiveWebHost,
     spike_banner: Option<(Timestamp, String, Severity)>,
     location_attempts: BTreeSet<Ipv4Addr>,
@@ -580,7 +580,7 @@ impl Dashboard {
             glance_mode,
             glance_density,
             live_session_details: false,
-            #[cfg(any(windows, feature = "web-ui"))]
+            #[cfg(feature = "web-ui")]
             web_live: web_ui::LiveWebHost::new(),
             spike_banner: None,
             location_attempts: BTreeSet::new(),
@@ -4889,7 +4889,7 @@ impl Dashboard {
         });
     }
 
-    #[cfg(any(windows, feature = "web-ui"))]
+    #[cfg(feature = "web-ui")]
     fn lookup_web_map_locations(&mut self) {
         let data = map::aggregate(&self.entries, &self.locations, self.map_period);
         self.lookup_map_locations(data.missing);
@@ -5021,9 +5021,9 @@ impl Dashboard {
 
 impl eframe::App for Dashboard {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        #[cfg(any(windows, feature = "web-ui"))]
+        #[cfg(feature = "web-ui")]
         return egui::Color32::from_rgb(9, 11, 15).to_normalized_gamma_f32();
-        #[cfg(not(any(windows, feature = "web-ui")))]
+        #[cfg(not(feature = "web-ui"))]
         egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
     }
 
@@ -5046,7 +5046,7 @@ impl eframe::App for Dashboard {
             }
             self.message = "Saving session before closing…".into();
         }
-        #[cfg(not(any(windows, feature = "web-ui")))]
+        #[cfg(not(feature = "web-ui"))]
         self.router_wizard.ui(
             ctx,
             self.workspace.as_deref(),
@@ -5054,7 +5054,7 @@ impl eframe::App for Dashboard {
             &mut self.router_enrichment,
             &mut self.message,
         );
-        #[cfg(any(windows, feature = "web-ui"))]
+        #[cfg(feature = "web-ui")]
         self.router_wizard.poll_test();
         #[cfg(windows)]
         {
@@ -5090,7 +5090,7 @@ impl eframe::App for Dashboard {
         if ctx.input(|input| input.viewport().minimized == Some(true)) {
             return;
         }
-        #[cfg(any(windows, feature = "web-ui"))]
+        #[cfg(feature = "web-ui")]
         {
             if let Err(error) = self.web_live.ensure(frame, ctx) {
                 web_ui::startup_error(ctx, &error);
@@ -5101,7 +5101,7 @@ impl eframe::App for Dashboard {
             }
             self.web_live.sync(self, monitor::now());
         }
-        #[cfg(not(any(windows, feature = "web-ui")))]
+        #[cfg(not(feature = "web-ui"))]
         {
         let glance_overlay = self.glance_in_game_overlay();
         if !glance_overlay {

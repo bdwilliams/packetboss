@@ -17,8 +17,6 @@ serde_json = "1"
 wry = { version = "0.57", features = ["os-webview", "x11"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = "0.6"
-wry = { version = "0.57", features = ["os-webview"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.build-dependencies]
@@ -29,4 +27,5 @@ lto = "thin"
 strip = true
 
 [features]
+default = ["web-ui"]
 web-ui = ["dep:wry", "dep:raw-window-handle"]
