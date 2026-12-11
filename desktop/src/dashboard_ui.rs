@@ -25,7 +25,7 @@ pub(super) fn install_counter_font(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn counter(text: &str, size: f32) -> RichText {
+pub(super) fn counter(text: &str, size: f32) -> RichText {
     RichText::new(text).font(egui::FontId::new(
         size,
         egui::FontFamily::Name(COUNTER_FONT.into()),

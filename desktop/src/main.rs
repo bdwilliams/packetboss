@@ -5045,12 +5045,15 @@ impl eframe::App for Dashboard {
                 }
             });
         }
-        let in_live_session =
-            self.view == View::Live && (self.capture.is_some() || self.external.is_some());
+        let on_live_layout = self.view == View::Live
+            && self.selected_server.is_none()
+            && !glance_overlay
+            && self.settings.is_some()
+            && self.probe_engine.is_some();
         let live_margin = if glance_overlay {
             egui::Margin::symmetric(6, 4)
-        } else if in_live_session && self.glance_mode {
-            egui::Margin::symmetric(14, 10)
+        } else if on_live_layout {
+            egui::Margin::symmetric(28, 26)
         } else if standby {
             egui::Margin::symmetric(16, 12)
         } else {
@@ -5059,17 +5062,17 @@ impl eframe::App for Dashboard {
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(if standby {
-                        Color32::from_rgb(16, 19, 24)
-                    } else if glance_overlay {
+                    .fill(if glance_overlay {
                         Color32::from_rgb(8, 14, 22)
+                    } else if on_live_layout || standby {
+                        Color32::from_rgb(11, 14, 18)
                     } else {
                         BACKGROUND
                     })
                     .inner_margin(live_margin),
             )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, if in_live_session { 6.0 } else { 8.0 });
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 let mut show_view = |ui: &mut egui::Ui| {
                     if self.selected_server.is_some() {
                         self.show_server(ui);
