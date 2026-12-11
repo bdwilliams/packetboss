@@ -6,6 +6,7 @@ mod archive;
 mod cod_overlay;
 mod dashboard_ui;
 mod glance;
+mod live_session_ui;
 #[cfg(windows)]
 mod firewall;
 mod map;
@@ -339,6 +340,7 @@ struct Dashboard {
     auto_locate: bool,
     glance_mode: bool,
     glance_density: glance::GlanceDensity,
+    live_session_details: bool,
     spike_banner: Option<(Timestamp, String, Severity)>,
     location_attempts: BTreeSet<Ipv4Addr>,
     server_message: String,
@@ -573,6 +575,7 @@ impl Dashboard {
             auto_locate,
             glance_mode,
             glance_density,
+            live_session_details: false,
             spike_banner: None,
             location_attempts: BTreeSet::new(),
             server_message: String::new(),
@@ -1573,7 +1576,7 @@ impl Dashboard {
         });
     }
 
-    fn add_event(&mut self, summary: String, severity: Severity, detail: String) {
+    pub(crate) fn add_event(&mut self, summary: String, severity: Severity, detail: String) {
         if glance::event_is_spike_worthy(&summary, severity) {
             self.spike_banner = Some((monitor::now(), format!("{summary} — {detail}"), severity));
         }
@@ -1596,7 +1599,7 @@ impl Dashboard {
         }
     }
 
-    fn start(&mut self) {
+    pub(crate) fn start(&mut self) {
         if let (Some(root), Some(settings), Some(probes)) =
             (&self.workspace, &self.settings, &self.probe_engine)
         {
@@ -2149,7 +2152,7 @@ impl Dashboard {
         )
     }
 
-    fn server_latency_primary(&self, end: Timestamp) -> (String, &'static str) {
+    pub(crate) fn server_latency_primary(&self, end: Timestamp) -> (String, &'static str) {
         let target = self
             .candidate
             .as_ref()
@@ -2343,38 +2346,90 @@ impl Dashboard {
         });
     }
 
+    fn match_is_active(&self, now: Timestamp) -> bool {
+        if self.manual_cod_match {
+            return true;
+        }
+        if self.auto_session.is_some() {
+            return true;
+        }
+        #[cfg(windows)]
+        if self.cod_hud_session && !self.cod_match_quiet(now) {
+            return true;
+        }
+        self.overlay_latency().is_some()
+    }
+
+    fn live_session_phase(&self, now: Timestamp) -> live_session_ui::Phase {
+        let recording = self.capture.is_some() || self.external.is_some();
+        if recording && self.match_is_active(now) {
+            live_session_ui::Phase::MatchActive
+        } else {
+            live_session_ui::Phase::Waiting
+        }
+    }
+
+    pub(crate) fn render_session_details(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Session details").size(18.0).strong());
+        ui.add_space(8.0);
+        if self.glance_mode
+            && dashboard_ui::glance_density_picker(ui, &mut self.glance_density)
+        {
+            self.save_glance_density();
+        }
+        self.connection_comparison(ui);
+        #[cfg(windows)]
+        {
+            self.game_capture_health(ui);
+            self.packet_monitor_controls(ui);
+            if self.session_game() == "Call of Duty" {
+                self.glance_cod_session_bar(ui);
+            }
+        }
+        ui.add_space(12.0);
+        self.telemetry(ui);
+        egui::CollapsingHeader::new("Server map")
+            .default_open(false)
+            .show(ui, |ui| self.live_server_map(ui));
+        ui.add_space(12.0);
+        egui::CollapsingHeader::new("Endpoint details")
+            .default_open(false)
+            .show(ui, |ui| {
+                self.session_header(ui);
+                self.live_server(ui);
+            });
+        ui.add_space(12.0);
+        egui::CollapsingHeader::new("Collector details")
+            .default_open(false)
+            .show(ui, |ui| {
+                self.diagnostics_inspector(ui);
+                ui.horizontal_wrapped(|ui| self.window_controls(ui));
+                self.manual_recording(ui);
+                if !self.message.is_empty() {
+                    ui.label(&self.message);
+                }
+            });
+    }
+
     fn live(&mut self, ui: &mut egui::Ui) {
-        if self.capture.is_none() && self.external.is_none() {
+        if self.saving.is_some() {
+            dashboard_ui::hero(ui, "LIVE SESSION", "Saving session", "");
+            ui.label(RichText::new("Archiving probes and events before returning to standby.").color(MUTED));
+            return;
+        }
+        if self.settings.is_none() || self.probe_engine.is_none() {
             self.standby_dashboard(ui);
             return;
         }
-        #[cfg(windows)]
-        if !self.glance_mode
-            && self.capture.is_some()
-            && self.session_game() == "Call of Duty"
-        {
-            let quiet = self.cod_match_quiet(monitor::now());
-            let (label, color) = if self.manual_cod_match {
-                ("In match · manually confirmed", MINT)
-            } else if quiet {
-                ("Match status uncertain", AMBER)
-            } else if self.auto_session.is_some() {
-                ("Game server detected", MINT)
-            } else {
-                ("Recording · finding server", TEAL)
-            };
-            panel().inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                let status = RichText::new(format!("Call of Duty · {label}")).color(color).strong();
-                self.cod_session_actions(ui, status, quiet);
-                self.cod_detection_status(ui, monitor::now());
-            });
+        if self.glance_in_game_overlay() {
+            self.glance_live_dashboard(ui);
+            return;
         }
-        if self.capture.is_some() || self.external.is_some() {
-            self.active_dashboard(ui);
-        } else {
-            self.standby_dashboard(ui);
-        }
+        let now = monitor::now();
+        let phase = self.live_session_phase(now);
+        let mut details_open = self.live_session_details;
+        live_session_ui::render(self, ui, phase, &mut details_open);
+        self.live_session_details = details_open;
     }
 
     #[cfg(windows)]
@@ -4948,7 +5003,7 @@ impl eframe::App for Dashboard {
         }
         let glance_overlay = self.glance_in_game_overlay();
         if !glance_overlay {
-            self.navigation(ctx);
+            live_session_ui::sidebar_nav(self, ctx);
         }
         let standby = self.is_standby_page();
         if !standby && !glance_overlay {
@@ -5027,6 +5082,15 @@ impl eframe::App for Dashboard {
                         View::Events => self.timeline(ui, ui.available_height().max(320.0)),
                         View::Settings => {
                             ui.heading("Settings");
+                            ui.horizontal(|ui| {
+                                if ui.button("Events timeline").clicked() {
+                                    self.view = View::Events;
+                                }
+                                if ui.button("Server map").clicked() {
+                                    self.view = View::Map;
+                                }
+                            });
+                            ui.add_space(8.0);
                             self.readiness(ui, false);
                             ui.add_space(12.0);
                             self.diagnostics_inspector(ui);
@@ -5105,7 +5169,7 @@ fn passive_traffic(observations: &[Endpoint], target: Option<&Endpoint>, end: Ti
     format!("{outbound} out · {inbound} in {elapsed:.1} s")
 }
 
-fn network_check_counts(probes: &[Probe], end: Timestamp) -> [(usize, usize); 3] {
+pub(crate) fn network_check_counts(probes: &[Probe], end: Timestamp) -> [(usize, usize); 3] {
     let start = end - chrono::Duration::seconds(15);
     let mut counts = [(0, 0); 3];
     for probe in probes
