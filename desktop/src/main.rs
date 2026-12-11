@@ -2935,7 +2935,7 @@ impl Dashboard {
         #[cfg(windows)]
         self.game_capture_health(ui);
         ui.label(RichText::new("Independent checks · last 15 s").strong().color(MUTED));
-        dashboard_ui::glance_path_row(ui, &path);
+        dashboard_ui::glance_path_row(ui, &path, &self.probes, now);
         ui.add_space(10.0);
         let end = game_loss.map_or(now, |(time, _)| time);
         let (server_rtt, server_source) = self.server_latency_primary(end);

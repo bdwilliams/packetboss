@@ -155,7 +155,26 @@ pub fn glance_spike_banner(
         });
 }
 
-pub fn glance_path_row(ui: &mut egui::Ui, path: &glance::PathSnapshot) {
+fn missed_targets<'a>(probes: impl Iterator<Item = &'a monitor::Probe>) -> String {
+    let mut targets = std::collections::BTreeMap::new();
+    for probe in probes {
+        let label = match probe.target.as_str() {
+            "ISPFirstHop" => "First hop",
+            "ISPUpstream" => "Upstream",
+            label => label,
+        };
+        let counts = targets.entry((label, probe.address, probe.method.label())).or_insert((0, 0));
+        counts.0 += usize::from(probe.ms.is_none());
+        counts.1 += 1;
+    }
+    targets.into_iter().filter(|(_, (missed, _))| *missed > 0)
+        .map(|((target, address, method), (missed, total))| format!("{target} ({address}, {method}) {missed}/{total} missed"))
+        .collect::<Vec<_>>().join(" · ")
+}
+
+pub fn glance_path_row(ui: &mut egui::Ui, path: &glance::PathSnapshot, probes: &[monitor::Probe], now: monitor::Timestamp) {
+    let start = now - chrono::Duration::seconds(15);
+    let window = probes.iter().filter(|row| (start..=now).contains(&row.time));
     panel().inner_margin(9).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
@@ -166,17 +185,15 @@ pub fn glance_path_row(ui: &mut egui::Ui, path: &glance::PathSnapshot) {
             }
         });
         if matches!(path.isp, glance::PathLight::Degraded | glance::PathLight::Down) {
-            let describe = |(misses, total)| {
-                if total == 0 { "no samples".into() } else { format!("{misses}/{total} missed") }
-            };
-            ui.label(RichText::new(format!(
-                "ISP checks · First hop {} · Upstream {}",
-                describe(path.isp_hops[0]),
-                describe(path.isp_hops[1]),
-            )).small().color(AMBER));
+            let detail = missed_targets(window.clone().filter(|probe| matches!(probe.target.as_str(), "ISPFirstHop" | "ISPUpstream")));
+            ui.label(RichText::new(format!("ISP · {detail}")).small().color(AMBER));
             if path.public == glance::PathLight::Ok {
                 ui.label(RichText::new("Public targets replied. The ISP hop may be limiting its own replies.").small().color(MUTED));
             }
+        }
+        if matches!(path.public, glance::PathLight::Degraded | glance::PathLight::Down) {
+            let detail = missed_targets(window.filter(|probe| monitor::public(probe)));
+            ui.label(RichText::new(format!("Public · {detail}")).small().color(AMBER));
         }
     });
 }
@@ -521,7 +538,7 @@ impl Dashboard {
                 _ if monitor::public(sample) => 2,
                 _ => continue,
             };
-            probes[index].push(sample.ms);
+            probes[index].push(sample);
         }
         let items = ["Router", "ISP", "Public", "Game"];
         standby_panel().inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
@@ -541,7 +558,7 @@ impl Dashboard {
                         column.spacing_mut().item_spacing.y = 6.0;
                         column.label(RichText::new(items[index]).size(15.0).color(MUTED));
                         if let Some(samples) = probes.get(index) {
-                            let latency = median(samples.iter().filter_map(|ms| *ms));
+                            let latency = median(samples.iter().filter_map(|sample| sample.ms));
                             let formatted = match latency {
                                 Some(ms) if ms < 1.0 => "<1 ms".into(),
                                 _ => format_ms(latency),
@@ -550,11 +567,15 @@ impl Dashboard {
                             let detail = if samples.is_empty() {
                                 "Waiting for probes".into()
                             } else {
-                                let missed = samples.iter().filter(|ms| ms.is_none()).count();
+                                let missed = samples.iter().filter(|sample| sample.ms.is_none()).count();
                                 format!("{:.0}% probe loss", 100.0 * missed as f64 / samples.len() as f64)
                             };
                             column.label(RichText::new(detail).size(13.0).color(MUTED))
-                                .on_hover_text("Median latency and missed ICMP replies over the last 15 seconds.");
+                                                                .on_hover_text({
+                                    let detail = missed_targets(samples.iter().copied());
+                                    if detail.is_empty() { "Median latency and missed ICMP replies over the last 15 seconds.".into() }
+                                    else { format!("Last 15 seconds · {detail}") }
+                                });
                         } else {
                             column.label(RichText::new(format_ms(game_ping)).size(value_size)
                                 .color(if game_ping.is_some() { INK } else { MUTED }).strong());

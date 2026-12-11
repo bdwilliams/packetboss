@@ -59,7 +59,6 @@ pub struct PathSnapshot {
     pub router: PathLight,
     pub isp: PathLight,
     pub public: PathLight,
-    pub isp_hops: [(usize, usize); 2],
 }
 
 pub fn path_light(missed: usize, total: usize) -> PathLight {
@@ -96,7 +95,6 @@ pub fn path_snapshot(probes: &[Probe], end: monitor::Timestamp, seconds: i64) ->
         router: path_light(counts[0].0, counts[0].1),
         isp: path_light(counts[1].0 + counts[2].0, counts[1].1 + counts[2].1),
         public: path_light(counts[3].0, counts[3].1),
-        isp_hops: [counts[1], counts[2]],
     }
 }
 
@@ -188,7 +186,6 @@ mod tests {
             router: PathLight::Down,
             isp: PathLight::Ok,
             public: PathLight::Down,
-            isp_hops: [(0, 0); 2],
         };
         let (health, _) = compute_health(&path, false, true, None, false, None);
         assert_eq!(health, GlanceHealth::Spike);
@@ -200,7 +197,6 @@ mod tests {
             router: PathLight::Ok,
             isp: PathLight::Unknown,
             public: PathLight::Ok,
-            isp_hops: [(0, 0); 2],
         };
         let (health, _) = compute_health(&path, false, false, None, false, None);
         assert_eq!(health, GlanceHealth::Watch);
