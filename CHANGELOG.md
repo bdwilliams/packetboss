@@ -12,6 +12,11 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.56] - 2026-12-10
+
+- Build the flat standby design with a compact Router, ISP, Public, and Game KPI strip, collector readiness, and right-aligned manual match control.
+- Retry elevated game traffic discovery periodically in standby when full-match capture is enabled, and recheck after an automatic stop.
+
 ## [3.0.0-alpha.55] - 2026-12-10
 
 - Keep the Call of Duty standby banner compact while leaving the manual match button on the right.

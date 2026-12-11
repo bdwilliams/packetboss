@@ -226,7 +226,7 @@ struct Dashboard {
     #[cfg(windows)]
     packet_monitor_status: String,
     #[cfg(windows)]
-    startup_packet_checked: bool,
+    last_idle_packet_check: Option<Instant>,
     #[cfg(windows)]
     full_packet_capture_enabled: bool,
     #[cfg(windows)]
@@ -420,7 +420,7 @@ impl Dashboard {
             #[cfg(windows)]
             packet_monitor_status: String::new(),
             #[cfg(windows)]
-            startup_packet_checked: false,
+            last_idle_packet_check: None,
             #[cfg(windows)]
             full_packet_capture_enabled,
             #[cfg(windows)]
@@ -883,6 +883,10 @@ impl Dashboard {
                     )
                 };
                 self.add_event("Automatic recording ended".into(), Severity::Info, detail);
+                #[cfg(windows)]
+                if self.session_game() == "Call of Duty" {
+                    self.last_idle_packet_check = None;
+                }
                 self.finish();
                 return;
             }
@@ -2612,8 +2616,9 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
-    fn check_startup_game(&mut self) {
-        if self.startup_packet_checked
+    fn check_for_existing_match(&mut self) {
+        if self.last_idle_packet_check.is_some_and(|last| last.elapsed() < Duration::from_secs(75))
+            || self.capture.is_some()
             || !self.auto_detect
             || !self.full_packet_capture_enabled
             || !self.packet_monitor_elevated
@@ -2625,10 +2630,8 @@ impl Dashboard {
         {
             return;
         }
-        self.startup_packet_checked = true;
-        if self.capture.is_none() {
-            self.request_packet_confirmation(String::new(), "Checking for a match already in progress…");
-        }
+        self.last_idle_packet_check = Some(Instant::now());
+        self.request_packet_confirmation(String::new(), "Checking for a match already in progress…");
     }
 
     #[cfg(windows)]
@@ -2654,12 +2657,14 @@ impl Dashboard {
                         return;
                     }
                     let Ok((flow, _)) = &result else {
-                        self.packet_monitor_status = "No match confirmed by the startup traffic check.".into();
+                        self.packet_monitor_status = "No match confirmed by the traffic check.".into();
                         return;
                     };
                     // A few matchmaking packets should not start a recording.
-                    if flow.port == 3074 || flow.incoming < 20 || flow.outgoing < 20 {
-                        self.packet_monitor_status = "No sustained match flow found at startup.".into();
+                    if flow.port == 3074 || flow.incoming < 20 || flow.outgoing < 20
+                        || self.auto_suppressed.as_deref() == Some(format!("{}:{}", flow.address, flow.port).as_str())
+                    {
+                        self.packet_monitor_status = "No sustained match flow found.".into();
                         return;
                     }
                     self.start();
@@ -3972,7 +3977,7 @@ impl eframe::App for Dashboard {
         {
             self.refresh_cod_overlay();
             self.check_packet_monitor();
-            self.check_startup_game();
+            self.check_for_existing_match();
             self.refresh_full_packet_capture();
             self.refresh_udp_rtt_sampler();
             if self.cod_ocr_worker.is_some() {
