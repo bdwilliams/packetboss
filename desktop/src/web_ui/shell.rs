@@ -23,7 +23,7 @@ impl LiveWebHost {
     pub fn new() -> Self {
         Self {
             view: None,
-            live_json: Arc::new(RwLock::new(br#"{"phase":"waiting"}"#.to_vec())),
+            live_json: Arc::new(RwLock::new(br#"{"page":"live","phase":"waiting"}"#.to_vec())),
             action_rx: mpsc::channel().1,
         }
     }
@@ -37,7 +37,7 @@ impl LiveWebHost {
             let live_json = Arc::clone(&self.live_json);
             let (action_tx, action_rx) = mpsc::channel();
             let json_reader = Arc::clone(&live_json);
-            let mut builder = WebViewBuilder::new().with_url("packetboss://localhost/");
+            let mut builder = WebViewBuilder::new().with_url(entry_url());
             #[cfg(windows)]
             {
                 use wry::WebViewBuilderExtWindows as _;
@@ -109,6 +109,17 @@ impl Default for LiveWebHost {
     }
 }
 
+fn entry_url() -> &'static str {
+    #[cfg(windows)]
+    {
+        "https://packetboss.localhost/"
+    }
+    #[cfg(not(windows))]
+    {
+        "packetboss://localhost/"
+    }
+}
+
 /// WebView2 on Windows serves the custom protocol as `https://packetboss.localhost/`.
 fn allow_custom_origin_navigation(url: &str) -> bool {
     if url == "about:blank" {
@@ -130,13 +141,13 @@ fn serve_packetboss(
     request: wry::http::Request<Vec<u8>>,
     live_json: &Arc<RwLock<Vec<u8>>>,
 ) -> Response<std::borrow::Cow<'static, [u8]>> {
-    let path = asset_path(request.uri());
-    match path {
-        "index.html" => text_response(INDEX_HTML, "text/html; charset=utf-8"),
-        "styles.css" => text_response(STYLES_CSS, "text/css; charset=utf-8"),
-        "app.js" => text_response(APP_JS, "text/javascript; charset=utf-8"),
-        "pages.js" => text_response(PAGES_JS, "text/javascript; charset=utf-8"),
-        "world-land.txt" => text_response(WORLD_LAND, "text/plain; charset=utf-8"),
+    let path = resolve_asset_path(request.uri());
+    match path.as_ref() {
+        "index.html" => html_response(INDEX_HTML),
+        "styles.css" => bytes_response(STYLES_CSS.as_bytes(), "text/css; charset=utf-8"),
+        "app.js" => bytes_response(APP_JS.as_bytes(), "text/javascript; charset=utf-8"),
+        "pages.js" => bytes_response(PAGES_JS.as_bytes(), "text/javascript; charset=utf-8"),
+        "world-land.txt" => bytes_response(WORLD_LAND.as_bytes(), "text/plain; charset=utf-8"),
         "api/live" => {
             let body = live_json
                 .read()
@@ -153,32 +164,62 @@ fn serve_packetboss(
     }
 }
 
-/// Resolve custom-scheme URLs the way wry's examples do (path-based), plus host-only legacy URLs.
-fn asset_path(uri: &wry::http::Uri) -> &str {
-    match uri.path() {
-        "" | "/" => "index.html",
-        path => path.trim_start_matches('/'),
+/// Resolve path-based custom-scheme URLs plus legacy host-only forms like `packetboss://styles.css`.
+fn resolve_asset_path(uri: &wry::http::Uri) -> std::borrow::Cow<'_, str> {
+    let path = uri.path();
+    if !path.is_empty() && path != "/" {
+        return std::borrow::Cow::Borrowed(path.trim_start_matches('/'));
     }
+    if let Some(host) = uri.authority().map(|authority| authority.host()) {
+        if host == "localhost" || host == "packetboss.localhost" {
+            return std::borrow::Cow::Borrowed("index.html");
+        }
+        if !host.is_empty() {
+            return std::borrow::Cow::Owned(host.to_owned());
+        }
+    }
+    std::borrow::Cow::Borrowed("index.html")
 }
 
-fn text_response(
-    body: &'static str,
+fn html_response(body: &'static str) -> Response<std::borrow::Cow<'static, [u8]>> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'",
+        )
+        .body(std::borrow::Cow::Borrowed(body.as_bytes()))
+        .unwrap_or_else(|_| empty_404())
+}
+
+fn bytes_response(
+    body: &'static [u8],
     content_type: &'static str,
 ) -> Response<std::borrow::Cow<'static, [u8]>> {
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", content_type)
-        .header(
-            "Content-Security-Policy",
-            "default-src 'self'; object-src 'none'; base-uri 'none'",
-        )
-        .body(std::borrow::Cow::Borrowed(body.as_bytes()))
+        .body(std::borrow::Cow::Borrowed(body))
         .unwrap_or_else(|_| empty_404())
 }
 
 #[cfg(test)]
 mod origin_tests {
     use super::*;
+
+    #[test]
+    fn resolve_asset_paths_for_windows_and_legacy_hosts() {
+        fn path_for(uri: &str) -> String {
+            let parsed: wry::http::Uri = uri.parse().expect("uri");
+            resolve_asset_path(&parsed).into_owned()
+        }
+        assert_eq!(path_for("https://packetboss.localhost/styles.css"), "styles.css");
+        assert_eq!(path_for("packetboss://localhost/app.js"), "app.js");
+        assert_eq!(path_for("packetboss://pages.js"), "pages.js");
+        assert_eq!(path_for("packetboss://localhost/"), "index.html");
+        assert_eq!(path_for("https://packetboss.localhost/"), "index.html");
+    }
 
     #[test]
     fn navigation_allows_windows_and_native_custom_origins() {
@@ -211,7 +252,11 @@ fn serves_embedded_assets_and_live_json_for_both_webview_origins() {
                 .unwrap();
             let response = serve_packetboss(request, &cache);
             assert_eq!(response.status(), StatusCode::OK, "{path}");
-            if path == "/api/live" {
+            if path == "/" {
+                assert!(response.headers().contains_key("content-security-policy"));
+            } else if path == "/styles.css" {
+                assert!(!response.headers().contains_key("content-security-policy"));
+            } else if path == "/api/live" {
                 assert_eq!(response.body().as_ref(), br#"{"page":"sessions"}"#);
                 assert_eq!(response.headers()["Cache-Control"], "no-store");
             }
