@@ -46,10 +46,7 @@ impl LiveWebHost {
             builder = builder
                 .with_background_color((9, 11, 15, 255))
                 .with_navigation_handler(|url| {
-                    matches!(
-                        url.as_str(),
-                        "about:blank" | "packetboss://localhost/" | "https://packetboss.localhost/"
-                    )
+                    allow_custom_origin_navigation(url.as_str())
                 })
                 .with_custom_protocol("packetboss".into(), move |_id, request| {
                     serve_packetboss(request, &json_reader)
@@ -112,6 +109,23 @@ impl Default for LiveWebHost {
     }
 }
 
+/// WebView2 on Windows serves the custom protocol as `https://packetboss.localhost/`.
+fn allow_custom_origin_navigation(url: &str) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    const ALLOWED: &[&str] = &[
+        "packetboss://localhost",
+        "http://packetboss.localhost",
+        "https://packetboss.localhost",
+    ];
+    ALLOWED.iter().any(|prefix| {
+        url == *prefix
+            || url.starts_with(&format!("{prefix}/"))
+            || url.starts_with(&format!("{prefix}:"))
+    })
+}
+
 fn serve_packetboss(
     request: wry::http::Request<Vec<u8>>,
     live_json: &Arc<RwLock<Vec<u8>>>,
@@ -160,6 +174,22 @@ fn text_response(
         )
         .body(std::borrow::Cow::Borrowed(body.as_bytes()))
         .unwrap_or_else(|_| empty_404())
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+
+    #[test]
+    fn navigation_allows_windows_and_native_custom_origins() {
+        assert!(allow_custom_origin_navigation("about:blank"));
+        assert!(allow_custom_origin_navigation("packetboss://localhost/"));
+        assert!(allow_custom_origin_navigation("packetboss://localhost/styles.css"));
+        assert!(allow_custom_origin_navigation("https://packetboss.localhost/"));
+        assert!(allow_custom_origin_navigation("https://packetboss.localhost/app.js"));
+        assert!(allow_custom_origin_navigation("http://packetboss.localhost/api/live"));
+        assert!(!allow_custom_origin_navigation("https://example.com/"));
+    }
 }
 
 #[cfg(test)]
