@@ -406,10 +406,6 @@ impl CodHud {
             && self.last.is_some_and(|time| (now - time).num_milliseconds() <= 2_500)
     }
 
-    pub fn quiet(&self, now: Timestamp) -> bool {
-        self.last.is_none_or(|time| (now - time).num_seconds() >= 45)
-    }
-
     pub fn suppress(&mut self) {
         self.suppressed = true;
     }
@@ -430,8 +426,6 @@ fn cod_hud_needs_sustained_readings_and_tolerates_brief_occlusion() {
         assert_eq!(hud.sustained(time(second)), second == 31);
     }
     assert!(!hud.sustained(time(34)));
-    assert!(!hud.quiet(time(75)));
-    assert!(hud.quiet(time(76)));
     hud.suppress();
     hud.observe(time(32));
     assert!(!hud.sustained(time(32)));
@@ -439,6 +433,61 @@ fn cod_hud_needs_sustained_readings_and_tolerates_brief_occlusion() {
         hud.observe(time(second));
     }
     assert!(hud.sustained(time(52)));
+}
+
+#[cfg(windows)]
+pub const COD_HUD_END_SECONDS: i64 = 20;
+
+#[cfg(windows)]
+#[derive(Default)]
+pub struct CodMatchEnd {
+    pub saw_hud: bool,
+    absence: Option<(Timestamp, Timestamp)>,
+}
+
+#[cfg(windows)]
+impl CodMatchEnd {
+    pub fn observe_hud(&mut self, sustained: bool) {
+        self.saw_hud |= sustained;
+        self.absence = None;
+    }
+
+    pub fn observe_absence(&mut self, time: Timestamp) {
+        if self.saw_hud {
+            let start = self.absence
+                .filter(|(_, last)| (time - *last).num_milliseconds() <= 3_000)
+                .map_or(time, |(first, _)| first);
+            self.absence = Some((start, time));
+        }
+    }
+
+    pub fn absence_seconds(&self, now: Timestamp) -> Option<i64> {
+        self.absence
+            .filter(|(_, last)| (0..=3_000).contains(&(now - *last).num_milliseconds()))
+            .map(|(first, last)| (last - first).num_seconds())
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn cod_match_end_needs_continuous_foreground_frames_after_recognizing_the_hud() {
+    let start = crate::monitor::now();
+    let time = |seconds| start + chrono::Duration::seconds(seconds);
+    let mut end = CodMatchEnd::default();
+    end.observe_absence(time(0));
+    assert_eq!(end.absence_seconds(time(0)), None);
+    end.observe_hud(true);
+    for second in 1..=9 {
+        end.observe_absence(time(second));
+    }
+    assert_eq!(end.absence_seconds(time(9)), Some(8));
+    assert_eq!(end.absence_seconds(time(14)), None);
+    for second in 16..=36 {
+        end.observe_absence(time(second));
+    }
+    assert_eq!(end.absence_seconds(time(36)), Some(COD_HUD_END_SECONDS));
+    end.observe_hud(false);
+    assert_eq!(end.absence_seconds(time(36)), None);
 }
 
 #[derive(Default)]

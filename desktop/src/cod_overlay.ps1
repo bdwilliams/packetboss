@@ -99,17 +99,18 @@ public static class OverlayWindow {
     }
 
     function Overlay-Phase($text) {
+        if ($text -match '(?i)\b(?:MATCH COMPLETE|MATCH SUMMARY|RETURN TO LOBBY|BACK TO LOBBY)\b') { return 'postmatch' }
         if ($text -match '(?i)\b(?:SIGNING IN|CONNECTING TO ONLINE SERVICES|FETCHING ONLINE PROFILE)\b') { return 'signing-in' }
         if ($text -match '(?i)\b(?:SEARCHING FOR (?:A )?MATCH|LOOKING FOR (?:A )?MATCH|MATCHMAKING IN PROGRESS)\b') { return 'matchmaking' }
         if ($text -match '(?i)\b(?:WAITING FOR (?:MORE )?PLAYERS|MATCH STARTING IN)\b') { return 'pregame' }
         return ''
     }
 
-    function Read-Overlay($image) {
+    function Read-Overlay($image, [bool]$foreground = $false) {
         $result = Recognize-Image $image
         $text = ($result.Lines | ForEach-Object { $_.Text }) -join ' '
         $phase = Overlay-Phase $text
-        if ($phase -ne '') { [Console]::WriteLine("PHASE|" + $phase) }
+        if ($foreground -and $phase -ne '') { [Console]::WriteLine("PHASE|" + $phase) }
         $latency = [regex]::Match($text, '(?i)\b(?:PING|SERVER\s+LATENCY)\s*[:|]?\s*(\d{1,4}(?:[.,]\d+)?)\s*MS\b')
         $loss = Parse-Loss $text
         if ($loss -eq '') {
@@ -143,6 +144,9 @@ public static class OverlayWindow {
             $loss = Read-LossCrop $image 0 0 ([Math]::Min(640, $image.Width)) ([Math]::Min(26, $image.Height)) 70
         }
         [Console]::WriteLine("SAMPLE|" + $latency.Groups[1].Value + "|" + $loss)
+        if ($foreground -and !$latency.Success -and $loss -eq '') {
+            [Console]::WriteLine('HUD_ABSENT')
+        }
     }
 
     # Exercise WinRT initialization and recognition without capturing a user's screen.
@@ -150,6 +154,7 @@ public static class OverlayWindow {
         if ((Overlay-Phase 'SEARCHING FOR A MATCH') -ne 'matchmaking' -or
             (Overlay-Phase 'WAITING FOR MORE PLAYERS') -ne 'pregame' -or
             (Overlay-Phase 'FETCHING ONLINE PROFILE') -ne 'signing-in' -or
+            (Overlay-Phase 'RETURN TO LOBBY') -ne 'postmatch' -or
             (Overlay-Phase 'PING: 20 MS') -ne '') {
             throw 'Overlay phase recognition self-test failed'
         }
@@ -166,6 +171,10 @@ public static class OverlayWindow {
             $graphics.Clear([Drawing.Color]::Black)
             $graphics.DrawString('INPUT LATENCY: 15 MS    PACKET LOSS: 24 %', $font, [Drawing.Brushes]::White, 5, 5)
             Read-Overlay $image
+            $graphics.Clear([Drawing.Color]::Black)
+            Read-Overlay $image
+            $graphics.DrawString('RETURN TO LOBBY', $font, [Drawing.Brushes]::White, 5, 5)
+            Read-Overlay $image $true
         } finally { $font.Dispose(); $graphics.Dispose(); $image.Dispose() }
         return
     }
@@ -186,7 +195,7 @@ public static class OverlayWindow {
                     try {
                         $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $image.Size)
                     } finally { $graphics.Dispose() }
-                    Read-Overlay $image
+                    Read-Overlay $image ($window -eq [OverlayWindow]::GetForegroundWindow())
                 } catch {
                     [Console]::WriteLine('SAMPLE||')
                 } finally { $image.Dispose() }

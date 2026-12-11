@@ -2,6 +2,8 @@ use super::{
     format_ms, glance, median, monitor, panel, Dashboard, View, AMBER, BACKGROUND, BORDER, INK,
     MINT, MUTED, PANEL, RED, TEAL,
 };
+#[cfg(windows)]
+use super::session;
 use monitor::Severity;
 use eframe::egui::{self, vec2, Align, Color32, Layout, RichText, Stroke};
 
@@ -935,6 +937,48 @@ impl Dashboard {
         }
     }
 
+    #[cfg(windows)]
+    pub(super) fn cod_detection_status(&self, ui: &mut egui::Ui, now: monitor::Timestamp) {
+        let state = match self.cod_running {
+            None => "Game process unknown",
+            Some(false) => "Game closed",
+            Some(true) if self.capture.is_some() && self.manual_cod_match => "Match confirmed manually",
+            Some(true) if self.capture.is_some() && self.auto_session.is_some() => "Match confirmed by traffic",
+            Some(true) if self.capture.is_some() && self.cod_hud_session => "Game HUD detected · server unconfirmed",
+            Some(true) if self.capture.is_some() => "Recording · match unconfirmed",
+            Some(true) => self.cod_pre_match_phase(now)
+                .or(self.cod_ended_label)
+                .unwrap_or("Game open · no match confirmed"),
+        };
+        let checked = self.last_cod_check.map_or_else(
+            || "Windows check pending".into(),
+            |time| format!("Windows checked {}s ago", time.elapsed().as_secs()),
+        );
+        let mut status = format!("{state} · {checked}");
+        if self.cod_running == Some(true) {
+            let hud = if !self.cod_ocr_enabled {
+                "OCR off".to_owned()
+            } else if let Some(seconds) = self.cod_match_end.absence_seconds(now)
+                .filter(|_| self.capture.is_some())
+            {
+                let elapsed = seconds.min(session::COD_HUD_END_SECONDS);
+                if seconds >= session::COD_HUD_END_SECONDS {
+                    "HUD missing · waiting for match traffic to go quiet".into()
+                } else {
+                    format!("HUD missing {elapsed}/{}s", session::COD_HUD_END_SECONDS)
+                }
+            } else if self.cod_ocr_latest.latency(now).is_some() || self.cod_ocr_latest.loss(now).is_some() {
+                "HUD visible".into()
+            } else {
+                "No recent HUD readings".into()
+            };
+            status.push_str(" · ");
+            status.push_str(&hud);
+        }
+        ui.add(egui::Label::new(RichText::new(&status).small().color(MUTED)).truncate())
+            .on_hover_text(status);
+    }
+
     pub(super) fn standby_dashboard(&mut self, ui: &mut egui::Ui) {
         let now = monitor::now();
         let title = if self.saving.is_some() {
@@ -1009,12 +1053,11 @@ impl Dashboard {
                 });
             });
         #[cfg(windows)]
+        if matches!(self.game_profile, monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty) {
+            self.cod_detection_status(ui, now);
+        }
+        #[cfg(windows)]
         if game_open {
-            if let Some((_, phase)) = self.cod_ocr_phase.filter(|(time, _)| {
-                self.cod_ocr_enabled && (0..=5).contains(&(now - *time).num_seconds())
-            }) {
-                ui.label(RichText::new(format!("Game screen · {phase}")).color(TEAL).small());
-            }
             if (self.packet_monitor_request.is_some()
                 || self.packet_monitor_status.starts_with("Packet Monitor:"))
                 && !self.packet_monitor_status.is_empty()

@@ -24,6 +24,11 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.69] - 2026-12-11
+
+- End Call of Duty recordings after a recognized post-match screen or sustained loss of the HUD in foreground game frames without recent match traffic.
+- Show the detected game state, Windows process check age, and HUD absence timer on Live.
+
 ## [3.0.0-alpha.68] - 2026-12-11
 
 - Start a provisional Call of Duty recording after sustained in-game HUD readings when network capture cannot yet confirm a server.

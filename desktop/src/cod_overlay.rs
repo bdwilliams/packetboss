@@ -62,6 +62,7 @@ impl Latest {
 pub enum Reading {
     Ready,
     Phase(Timestamp, &'static str),
+    HudAbsent(Timestamp),
     Sample(Sample),
     Error(String),
 }
@@ -71,11 +72,15 @@ impl Reading {
         if line == "READY" {
             return Some(Self::Ready);
         }
+        if line == "HUD_ABSENT" {
+            return Some(Self::HudAbsent(time));
+        }
         if let Some(phase) = line.strip_prefix("PHASE|") {
             let label = match phase {
                 "signing-in" => "Signing in",
                 "matchmaking" => "Searching for a match",
                 "pregame" => "Waiting for players",
+                "postmatch" => "Post-match screen",
                 _ => return None,
             };
             return Some(Self::Phase(time, label));

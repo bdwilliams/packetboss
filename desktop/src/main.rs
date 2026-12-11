@@ -285,6 +285,10 @@ struct Dashboard {
     cod_hud_session: bool,
     #[cfg(windows)]
     cod_hud: session::CodHud,
+    #[cfg(windows)]
+    cod_match_end: session::CodMatchEnd,
+    #[cfg(windows)]
+    cod_ended_label: Option<&'static str>,
     events: Vec<Event>,
     notes: VecDeque<Event>,
     active_burst: Option<Burst>,
@@ -516,6 +520,10 @@ impl Dashboard {
             cod_hud_session: false,
             #[cfg(windows)]
             cod_hud: session::CodHud::default(),
+            #[cfg(windows)]
+            cod_match_end: session::CodMatchEnd::default(),
+            #[cfg(windows)]
+            cod_ended_label: None,
             events: Vec::new(),
             notes: VecDeque::new(),
             active_burst: None,
@@ -1607,6 +1615,8 @@ impl Dashboard {
                         self.cod_ocr_latest = cod_overlay::Latest::default();
                         self.cod_ocr_loss = None;
                         self.cod_ocr_counts = [0; 3];
+                        self.cod_match_end = session::CodMatchEnd::default();
+                        self.cod_ended_label = None;
                     }
                     self.events.clear();
                     self.notes.clear();
@@ -2357,6 +2367,7 @@ impl Dashboard {
                 ui.set_min_width(ui.available_width());
                 let status = RichText::new(format!("Call of Duty · {label}")).color(color).strong();
                 self.cod_session_actions(ui, status, quiet);
+                self.cod_detection_status(ui, monitor::now());
             });
         }
         if self.capture.is_some() || self.external.is_some() {
@@ -2449,6 +2460,14 @@ impl Dashboard {
                 cod_overlay::Reading::Phase(time, label) => {
                     self.cod_ocr_phase = Some((time, label));
                 }
+                cod_overlay::Reading::HudAbsent(time) => {
+                    if self.capture.is_some()
+                        && self.session_game() == "Call of Duty"
+                        && (0..=4).contains(&(now - time).num_seconds())
+                    {
+                        self.cod_match_end.observe_absence(time);
+                    }
+                }
                 cod_overlay::Reading::Error(error) => {
                     self.cod_ocr_status = error;
                     self.cod_ocr_failed = true;
@@ -2479,6 +2498,12 @@ impl Dashboard {
             && self.cod_ocr_latest.loss(sample.time).is_some()
         {
             self.cod_hud.observe(sample.time);
+        }
+        if self.capture.is_some()
+            && self.session_game() == "Call of Duty"
+            && (sample.latency.is_some() || sample.loss.is_some())
+        {
+            self.cod_match_end.observe_hud(self.cod_hud.sustained(sample.time));
         }
         if let Some(capture) = &self.capture {
             self.cod_ocr_counts[0] += 1;
@@ -3135,24 +3160,39 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
-    fn refresh_cod_hud_session(&mut self, now: Timestamp) {
-        let pre_match = self.cod_pre_match_phase(now).is_some();
-        if self.cod_hud_session
-            && self.capture.is_some()
-            && self.auto_session.is_none()
-            && !self.manual_cod_match
-            && (pre_match || self.cod_hud.quiet(now))
-        {
-            let detail = if pre_match {
-                "The screen returned to a recognized pre-match phase before a server was confirmed."
-            } else {
-                "Game HUD readings stopped for at least 45 seconds and no server was confirmed."
-            };
-            self.add_event("HUD-based recording ended".into(), Severity::Info, detail.into());
-            self.finish();
+    fn refresh_cod_match_end(&mut self, now: Timestamp) {
+        let Some(capture) = self.capture.as_ref() else { return };
+        if self.session_game() != "Call of Duty" || !self.cod_ocr_enabled {
             return;
         }
+        let phase = self.cod_pre_match_phase(now).filter(|_| {
+            self.cod_ocr_phase.is_some_and(|(time, _)| time > capture.started)
+        });
+        let recent_traffic = self.auto_session.as_ref().is_some_and(|session| {
+            (0..8).contains(&(now - session.last_active).num_seconds())
+        });
+        let (label, reason) = if phase == Some("Post-match screen") {
+            ("Post-match screen", "OCR recognized the post-match screen.")
+        } else if self.cod_match_end.saw_hud && phase.is_some() && !recent_traffic {
+            ("Back in lobby", "OCR recognized a pre-match screen after the game HUD was visible.")
+        } else if !recent_traffic && self.cod_match_end.absence_seconds(now)
+            .is_some_and(|seconds| seconds >= session::COD_HUD_END_SECONDS)
+        {
+            ("Match ended · game open", "The HUD was absent in foreground game frames for 20 seconds, with no recent match traffic.")
+        } else {
+            return;
+        };
 
+        self.pending_restart = None;
+        self.suppress_current_endpoint();
+        self.cod_ended_label = Some(label);
+        self.add_event("Match ended".into(), Severity::Info, reason.into());
+        self.finish();
+    }
+
+    #[cfg(windows)]
+    fn refresh_cod_hud_session(&mut self, now: Timestamp) {
+        let pre_match = self.cod_pre_match_phase(now).is_some();
         if !self.auto_detect
             || !self.cod_ocr_enabled
             || self.cod_running != Some(true)
@@ -3173,6 +3213,7 @@ impl Dashboard {
         self.start();
         if let Some(stamp) = self.capture.as_ref().map(|capture| capture.stamp.clone()) {
             self.cod_hud_session = true;
+            self.cod_match_end.observe_hud(true);
             self.add_event(
                 "Game HUD detected".into(),
                 Severity::Info,
@@ -3524,6 +3565,7 @@ impl Dashboard {
                 ui.set_min_width(ui.available_width());
                 let status = RichText::new("Call of Duty session").strong().color(MUTED);
                 self.cod_session_actions(ui, status, quiet);
+                self.cod_detection_status(ui, monitor::now());
             });
     }
 
@@ -4871,7 +4913,10 @@ impl eframe::App for Dashboard {
             &mut self.message,
         );
         #[cfg(windows)]
-        self.refresh_cod_overlay();
+        {
+            self.refresh_cod_overlay();
+            self.refresh_cod_match_end(monitor::now());
+        }
         self.refresh();
         if self.close_after_save {
             if self.saving.is_none() {
