@@ -24,6 +24,11 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.64] - 2026-12-11
+
+- Move the Call of Duty **Not in a game** button to the right edge of the session banner.
+- Align the Glance network KPI cards in a responsive grid and keep long server details inside the Server path card.
+
 ## [3.0.0-alpha.63] - 2026-12-11
 
 - Serialize Packet Monitor collectors and recover a leftover PacketBoss capture so reopen can check an in-progress match.

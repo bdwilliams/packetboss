@@ -120,7 +120,7 @@ pub fn glance_status_card(
 ) {
     let accent = health.color();
     let health_size = if hero { 76.0 } else { 56.0 };
-    let duration_size = if hero { 38.0 } else { 30.0 };
+    let duration_size: f32 = if hero { 38.0 } else { 30.0 };
     panel()
         .inner_margin(egui::Margin::symmetric(if hero { 22 } else { 18 }, if hero { 18 } else { 14 }))
         .fill(Color32::from_rgb(16, 28, 38))
@@ -128,14 +128,15 @@ pub fn glance_status_card(
         .corner_radius(12)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
+            ui.columns(2, |columns| {
+                columns[0].vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label(
-                        RichText::new(health.label())
-                            .size(health_size)
-                            .strong()
-                            .color(accent),
+                    let size = (ui.available_width() * 0.28).clamp(22.0, health_size);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(health.label()).size(size).strong().color(accent),
+                        )
+                        .truncate(),
                     );
                     ui.label(
                         RichText::new(detail)
@@ -143,25 +144,26 @@ pub fn glance_status_card(
                             .color(MUTED),
                     );
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        if !duration.is_empty() {
-                            ui.label(
+                columns[1].with_layout(Layout::top_down(Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if !duration.is_empty() {
+                        ui.add(
+                            egui::Label::new(
                                 RichText::new(duration)
-                                    .size(duration_size)
+                                    .size(duration_size.min((ui.available_width() / 5.0).max(16.0)))
                                     .monospace()
                                     .color(TEAL),
-                            );
-                        }
-                        ui.label(
-                            RichText::new(match_label)
-                                .size(if hero { 20.0 } else { 17.0 })
-                                .strong()
-                                .color(INK),
+                            )
+                            .truncate(),
                         );
-                        ui.label(RichText::new(game).small().color(MUTED));
-                    });
+                    }
+                    ui.label(
+                        RichText::new(match_label)
+                            .size(if hero { 20.0 } else { 17.0 })
+                            .strong()
+                            .color(INK),
+                    );
+                    ui.label(RichText::new(game).small().color(MUTED));
                 });
             });
         });
@@ -183,41 +185,16 @@ pub fn glance_metric_grid_sized(ui: &mut egui::Ui, metrics: &[(&str, &str, Color
                 .show(column, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(*label).small().color(MUTED));
-                    ui.label(RichText::new(*value).size(value_size).strong().color(*color));
+                    ui.add(egui::Label::new(RichText::new(*label).small().color(MUTED)).truncate());
+                    let size = (ui.available_width() / 4.0).clamp(16.0, value_size);
+                    ui.add(
+                        egui::Label::new(RichText::new(*value).size(size).strong().color(*color))
+                            .truncate(),
+                    )
+                    .on_hover_text(*value);
                 });
         }
     });
-}
-
-pub fn glance_server_card(
-    ui: &mut egui::Ui,
-    endpoint: &str,
-    rtt: &str,
-    source: &str,
-) {
-    glance_server_card_sized(ui, endpoint, rtt, source, 36.0);
-}
-
-pub fn glance_server_card_sized(
-    ui: &mut egui::Ui,
-    endpoint: &str,
-    rtt: &str,
-    source: &str,
-    rtt_size: f32,
-) {
-    panel()
-        .inner_margin(egui::Margin::symmetric(14, 12))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Server path").small().strong().color(MUTED));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(rtt).size(rtt_size).strong().color(MINT));
-                ui.label(RichText::new(source).color(MUTED));
-            });
-            ui.add_space(4.0);
-            ui.label(RichText::new(endpoint).monospace().color(INK));
-        });
 }
 
 pub fn glance_spike_banner(
@@ -432,11 +409,13 @@ pub fn glance_density_picker(ui: &mut egui::Ui, density: &mut glance::GlanceDens
     changed
 }
 
-pub fn glance_path_row_compact(ui: &mut egui::Ui, path: &glance::PathSnapshot) {
-    glance_path_row_sized(ui, path, false);
-}
-
-pub fn glance_path_row_sized(ui: &mut egui::Ui, path: &glance::PathSnapshot, hero: bool) {
+pub fn glance_path_grid(
+    ui: &mut egui::Ui,
+    path: &glance::PathSnapshot,
+    endpoint: &str,
+    rtt: &str,
+    source: &str,
+) {
     ui.label(
         RichText::new("Independent path checks · last 15 s")
             .small()
@@ -444,37 +423,40 @@ pub fn glance_path_row_sized(ui: &mut egui::Ui, path: &glance::PathSnapshot, her
             .color(MUTED),
     );
     ui.add_space(6.0);
-    if hero {
-        ui.columns(3, |columns| {
-            for (column, (label, light)) in columns.iter_mut().zip([
-                ("Router", path.router),
-                ("ISP", path.isp),
-                ("Public", path.public),
-            ]) {
+    let cards = [
+        ("Router", path.router.label(), path.router.color(), "", ""),
+        ("ISP", path.isp.label(), path.isp.color(), "", ""),
+        ("Public", path.public.label(), path.public.color(), "", ""),
+        ("Server path", rtt, MINT, source, endpoint),
+    ];
+    let count = if ui.available_width() >= 760.0 { 4 } else { 2 };
+    for (index, row) in cards.chunks(count).enumerate() {
+        if index > 0 {
+            ui.add_space(6.0);
+        }
+        ui.columns(count, |columns| {
+            for (column, &(label, value, color, detail, endpoint)) in columns.iter_mut().zip(row) {
                 standby_panel()
-                    .inner_margin(egui::Margin::symmetric(10, 16))
+                    .inner_margin(egui::Margin::symmetric(12, 10))
                     .show(column, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.vertical_centered(|ui| {
-                            let (dot, _) =
-                                ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 10.0, light.color());
-                            ui.label(RichText::new(label).strong().color(MUTED));
-                            ui.label(
-                                RichText::new(light.label())
-                                    .size(22.0)
-                                    .strong()
-                                    .color(light.color()),
-                            );
-                        });
+                        ui.set_min_height(96.0);
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.add(egui::Label::new(RichText::new(label).strong().color(MUTED)).truncate());
+                        let size = (ui.available_width() / 5.0).clamp(16.0, 32.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(value).size(size).strong().color(color))
+                                .truncate(),
+                        )
+                        .on_hover_text(value);
+                        if !endpoint.is_empty() || !detail.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(detail).small().color(MUTED)).truncate())
+                                .on_hover_text(detail);
+                            ui.add(egui::Label::new(RichText::new(endpoint).monospace().color(INK)).truncate())
+                                .on_hover_text(endpoint);
+                        }
                     });
             }
-        });
-    } else {
-        ui.columns(3, |columns| {
-            glance_path_tile(&mut columns[0], "Router", path.router);
-            glance_path_tile(&mut columns[1], "ISP", path.isp);
-            glance_path_tile(&mut columns[2], "Public", path.public);
         });
     }
     if matches!(path.isp, glance::PathLight::Degraded | glance::PathLight::Down) {
@@ -503,6 +485,49 @@ pub fn glance_path_row_sized(ui: &mut egui::Ui, path: &glance::PathSnapshot, her
                 .small()
                 .color(MUTED),
             );
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn glance_path_cards_align_and_fit_with_long_server_details() {
+    let path = glance::PathSnapshot {
+        router: glance::PathLight::Ok,
+        isp: glance::PathLight::Degraded,
+        public: glance::PathLight::Ok,
+        isp_hops: [(2, 15), (0, 15)],
+    };
+    for (width, columns) in [(500.0, 2), (960.0, 4)] {
+        let ctx = egui::Context::default();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 500.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let right = ui.max_rect().right();
+                    glance_path_grid(
+                        ui,
+                        &path,
+                        "a-very-long-game-server-hostname.example.com:30123",
+                        "No reply",
+                        "Passive estimate from the latest paired game traffic",
+                    );
+                    assert!(ui.min_rect().right() <= right + 0.5);
+                });
+            },
+        );
+        let card_fill = standby_panel().fill;
+        let cards: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == card_fill => Some(rect.rect),
+            _ => None,
+        }).collect();
+        assert_eq!(cards.len(), 4);
+        for (index, card) in cards.iter().enumerate() {
+            assert!((card.size() - cards[0].size()).abs().max_elem() < 1.0);
+            assert!((card.top() - cards[index / columns * columns].top()).abs() < 1.0);
         }
     }
 }

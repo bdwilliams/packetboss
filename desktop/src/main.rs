@@ -3404,16 +3404,18 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn cod_session_actions(&mut self, ui: &mut egui::Ui, status: RichText, quiet: bool) {
-        let ended = ui.horizontal(|ui| {
-            let width = ui.available_width();
-            let button_width = width.min(126.0);
-            let label_width = width - button_width - ui.spacing().item_spacing.x;
-            if label_width > 0.0 {
-                ui.add_sized([label_width, 26.0], egui::Label::new(status).truncate());
-            }
-            ui.add_sized([button_width, 26.0], egui::Button::new("Not in a game").truncate())
-                .clicked()
-        }).inner;
+        let ended = ui
+            .horizontal(|ui| {
+                let width = ui.available_width();
+                let button_width = width.min(126.0);
+                let label_width = width - button_width - ui.spacing().item_spacing.x;
+                if label_width > 0.0 {
+                    ui.add_sized([label_width, 26.0], egui::Label::new(status).truncate());
+                }
+                ui.add_sized([button_width, 26.0], egui::Button::new("Not in a game").truncate())
+                    .clicked()
+            })
+            .inner;
         if ended {
             self.pending_restart = None;
             self.suppress_current_endpoint();
@@ -3549,19 +3551,17 @@ impl Dashboard {
             self.save_glance_density();
         }
         ui.add_space(6.0);
-        let page_h = ui.available_height().max(420.0);
         ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), page_h),
+            vec2(ui.available_width(), 0.0),
             egui::Layout::top_down(egui::Align::Center),
             |ui| {
                 ui.set_width(ui.available_width());
                 let content_w = ui.available_width().min(960.0);
                 ui.allocate_ui_with_layout(
-                    vec2(content_w, ui.available_height()),
+                    vec2(content_w, 0.0),
                     egui::Layout::top_down(egui::Align::Center),
                     |ui| {
                         ui.set_width(content_w);
-                        ui.add_space(ui.available_height() * 0.04);
                         dashboard_ui::glance_status_card(
                             ui,
                             health,
@@ -3607,54 +3607,17 @@ impl Dashboard {
                             48.0,
                         );
                         ui.add_space(14.0);
-                        let wide = ui.available_width() >= 520.0;
-                        if wide {
-                            ui.horizontal_top(|ui| {
-                                let gap = ui.spacing().item_spacing.x;
-                                let w = (ui.available_width() - gap) * 0.55;
-                                ui.allocate_ui_with_layout(
-                                    vec2(w.max(240.0), 0.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui.set_width(w.max(240.0));
-                                        dashboard_ui::glance_path_row_sized(ui, &path, true);
-                                    },
-                                );
-                                ui.allocate_ui_with_layout(
-                                    vec2(ui.available_width(), 0.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui.set_width(ui.available_width());
-                                        dashboard_ui::glance_server_card_sized(
-                                            ui,
-                                            &server_key,
-                                            &server_rtt,
-                                            &server_source,
-                                            46.0,
-                                        );
-                                        #[cfg(windows)]
-                                        if self.session_game() == "Call of Duty" {
-                                            ui.add_space(8.0);
-                                            self.game_capture_health(ui);
-                                        }
-                                    },
-                                );
-                            });
-                        } else {
-                            dashboard_ui::glance_path_row_sized(ui, &path, true);
-                            ui.add_space(10.0);
-                            dashboard_ui::glance_server_card_sized(
-                                ui,
-                                &server_key,
-                                &server_rtt,
-                                &server_source,
-                                46.0,
-                            );
-                            #[cfg(windows)]
-                            if self.session_game() == "Call of Duty" {
-                                ui.add_space(8.0);
-                                self.game_capture_health(ui);
-                            }
+                        dashboard_ui::glance_path_grid(
+                            ui,
+                            &path,
+                            &server_key,
+                            &server_rtt,
+                            &server_source,
+                        );
+                        #[cfg(windows)]
+                        if self.session_game() == "Call of Duty" {
+                            ui.add_space(8.0);
+                            self.game_capture_health(ui);
                         }
                     },
                 );
