@@ -1674,6 +1674,7 @@ impl Dashboard {
                     }
                 }
                 ui.label(RichText::new(&self.router_status).color(MUTED).small());
+                self.copy_spike_button(ui);
             });
             if let Some(endpoint) = &self.candidate {
                 let key = endpoint.key();
@@ -3109,6 +3110,64 @@ impl Dashboard {
         }
     }
 
+    fn spike_summary_text(&self) -> String {
+        if let Some((time, message, severity)) = &self.spike_banner {
+            let endpoint = self
+                .candidate
+                .as_ref()
+                .map(Endpoint::key)
+                .unwrap_or_else(|| "server unconfirmed".into());
+            return format!(
+                "PacketBoss spike · {} · {} · {} · endpoint {endpoint}",
+                time.format("%Y-%m-%d %H:%M:%S %:z"),
+                severity.label(),
+                message
+            );
+        }
+        self.notes
+            .iter()
+            .find(|event| glance::event_is_spike_worthy(&event.summary, event.severity))
+            .map(|event| {
+                let endpoint = event
+                    .endpoint
+                    .clone()
+                    .or_else(|| self.candidate.as_ref().map(Endpoint::key))
+                    .unwrap_or_else(|| "server unconfirmed".into());
+                format!(
+                    "PacketBoss spike · {} · {} · {}{} · endpoint {endpoint}",
+                    event.time.format("%Y-%m-%d %H:%M:%S %:z"),
+                    event.severity.label(),
+                    event.summary,
+                    if event.detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", event.detail)
+                    }
+                )
+            })
+            .unwrap_or_else(|| "No recent spike summary available.".into())
+    }
+
+    fn copy_spike_button(&mut self, ui: &mut egui::Ui) {
+        let available = self.spike_banner.is_some()
+            || self
+                .notes
+                .iter()
+                .any(|event| glance::event_is_spike_worthy(&event.summary, event.severity));
+        if ui
+            .add_enabled(available, egui::Button::new("Copy last spike"))
+            .on_hover_text("Copy the latest loss or probe spike summary for a quick paste.")
+            .clicked()
+        {
+            ui.ctx().copy_text(self.spike_summary_text());
+            self.message = if available {
+                "Copied spike summary.".into()
+            } else {
+                "No recent spike summary available.".into()
+            };
+        }
+    }
+
     fn glance_match_label(&self, time: Timestamp) -> (&'static str, Color32) {
         if self.manual_cod_match {
             return ("In match", MINT);
@@ -3201,8 +3260,20 @@ impl Dashboard {
         dashboard_ui::glance_header(ui, health, &health_detail, match_label, &duration);
         ui.add_space(10.0);
         let mut dismiss_spike = false;
+        let mut copy_spike = false;
         if let Some((time, message, severity)) = self.spike_banner.clone() {
-            dashboard_ui::glance_spike_banner(ui, time, &message, severity, &mut dismiss_spike);
+            dashboard_ui::glance_spike_banner(
+                ui,
+                time,
+                &message,
+                severity,
+                &mut dismiss_spike,
+                &mut copy_spike,
+            );
+            if copy_spike {
+                ui.ctx().copy_text(self.spike_summary_text());
+                self.message = "Copied spike summary.".into();
+            }
             if dismiss_spike {
                 self.spike_banner = None;
             }

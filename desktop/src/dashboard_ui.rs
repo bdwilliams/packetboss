@@ -121,6 +121,7 @@ pub fn glance_spike_banner(
     message: &str,
     severity: Severity,
     dismiss: &mut bool,
+    copy: &mut bool,
 ) {
     let color = match severity {
         Severity::High => RED,
@@ -146,6 +147,13 @@ pub fn glance_spike_banner(
                         .monospace()
                         .color(INK),
                 );
+                if ui
+                    .button("Copy")
+                    .on_hover_text("Copy this spike summary to the clipboard.")
+                    .clicked()
+                {
+                    *copy = true;
+                }
                 if ui.button("Dismiss").clicked() {
                     *dismiss = true;
                 }
