@@ -4970,6 +4970,14 @@ impl Dashboard {
 }
 
 impl eframe::App for Dashboard {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        #[cfg(feature = "web-ui")]
+        if self.web_live_ui_active() {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
+        egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.pin_pending {
             self.pin_pending = false;
@@ -5035,13 +5043,21 @@ impl eframe::App for Dashboard {
             let now = monitor::now();
             if self.web_live_ui_active() {
                 self.web_live.sync(self, now);
-                if self.web_live.ensure(frame, ctx).is_ok() {
-                    while let Some(action) = self.web_live.next_action() {
-                        web_ui::apply_web_action(self, action);
+                match self.web_live.ensure(frame, ctx) {
+                    Ok(()) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(true));
+                        while let Some(action) = self.web_live.next_action() {
+                            web_ui::apply_web_action(self, action);
+                        }
+                        return;
                     }
-                    return;
+                    Err(error) => {
+                        self.message = format!("Web Live UI failed: {error}");
+                        self.web_live.hide();
+                    }
                 }
             } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(false));
                 self.web_live.hide();
             }
         }

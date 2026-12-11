@@ -92,7 +92,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
     }
 }
 
-fn game_reports(app: &Dashboard, now: Timestamp, match_active: bool) -> GameReports {
+fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameReports {
     if !match_active {
         return GameReports {
             subtitle: "Waiting for in-game telemetry".into(),

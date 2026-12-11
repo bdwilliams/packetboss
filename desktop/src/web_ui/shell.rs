@@ -43,13 +43,14 @@ impl LiveWebHost {
             let live_json = Arc::clone(&self.live_json);
             let (action_tx, action_rx) = mpsc::channel();
             let json_reader = Arc::clone(&live_json);
-            let mut builder = WebViewBuilder::new().with_url("packetboss://index.html");
+            let mut builder = WebViewBuilder::new().with_url("packetboss://localhost/");
             #[cfg(windows)]
             {
                 use wry::WebViewBuilderExtWindows as _;
                 builder = builder.with_https_scheme(true);
             }
             builder = builder
+                .with_background_color((9, 11, 15, 255))
                 .with_custom_protocol("packetboss".into(), move |_id, request| {
                     serve_packetboss(request, &json_reader)
                 })
@@ -126,10 +127,9 @@ fn serve_packetboss(
     request: wry::http::Request<Vec<u8>>,
     live_json: &Arc<RwLock<Vec<u8>>>,
 ) -> Response<std::borrow::Cow<'static, [u8]>> {
-    let uri = request.uri().to_string();
-    let path = protocol_path(&uri);
+    let path = asset_path(request.uri());
     match path {
-        "" | "index.html" => text_response(INDEX_HTML, "text/html; charset=utf-8"),
+        "index.html" => text_response(INDEX_HTML, "text/html; charset=utf-8"),
         "styles.css" => text_response(STYLES_CSS, "text/css; charset=utf-8"),
         "app.js" => text_response(APP_JS, "text/javascript; charset=utf-8"),
         "api/live" => {
@@ -148,17 +148,24 @@ fn serve_packetboss(
     }
 }
 
-fn protocol_path(uri: &str) -> &str {
-    let stripped = uri
-        .strip_prefix("packetboss://")
-        .or_else(|| uri.strip_prefix("https://packetboss."))
-        .or_else(|| uri.strip_prefix("http://packetboss."))
-        .unwrap_or(uri);
-    stripped
-        .trim_start_matches('/')
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
+/// Resolve custom-scheme URLs the way wry's examples do (path-based), plus host-only legacy URLs.
+fn asset_path(uri: &wry::http::Uri) -> &str {
+    let path = uri.path().trim_start_matches('/');
+    if path == "api/live" {
+        return "api/live";
+    }
+    if matches!(path, "styles.css" | "app.js" | "index.html") {
+        return path;
+    }
+    if let Some(host) = uri.host() {
+        if host == "api" && path == "live" {
+            return "api/live";
+        }
+        if matches!(host, "styles.css" | "app.js" | "index.html") {
+            return host;
+        }
+    }
+    "index.html"
 }
 
 fn text_response(

@@ -1,4 +1,4 @@
-const LIVE_URL = "packetboss://api/live";
+const LIVE_URL = "packetboss://localhost/api/live";
 const pollMs = 1000;
 
 function post(message) {
