@@ -1639,6 +1639,11 @@ impl Dashboard {
             probes.stop_recording();
         }
         let game = self.session_game();
+        let candidate = if self.session_candidates.len() == 1 {
+            self.session_candidates.first().cloned()
+        } else {
+            None
+        };
         self.manual_cod_match = false;
         self.candidate = None;
         self.endpoint_override = None;
@@ -1652,11 +1657,6 @@ impl Dashboard {
         let full_packet_capture = self.full_packet_capture.take();
         self.auto_session = None;
         let clear = self.clear;
-        let candidate = if self.session_candidates.len() == 1 {
-            self.session_candidates.first().cloned()
-        } else {
-            None
-        };
         let (tx, rx) = mpsc::channel();
         self.saving = Some(rx);
         std::thread::spawn(move || {
@@ -2362,6 +2362,22 @@ impl Dashboard {
         {
             self.cod_running = session::call_of_duty_running();
             self.last_cod_check = Some(Instant::now());
+        }
+        if self.cod_running == Some(false) {
+            self.cod_ocr_latest = cod_overlay::Latest::default();
+            self.cod_ocr_phase = None;
+            self.cod_ocr_loss = None;
+            self.cod_ocr_failed = false;
+            self.last_idle_packet_check = None;
+            if self.capture.is_some() && self.session_game() == "Call of Duty" {
+                self.pending_restart = None;
+                self.add_event(
+                    "Call of Duty closed".into(),
+                    Severity::Info,
+                    "Windows confirmed the game process exited. PacketBoss ended the recording.".into(),
+                );
+                self.finish();
+            }
         }
         let now = monitor::now();
         if !self.cod_ocr_enabled {

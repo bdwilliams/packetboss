@@ -24,6 +24,11 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.67] - 2026-12-11
+
+- End automatic and manually confirmed Call of Duty recordings when Windows confirms the game has closed.
+- Keep the confirmed server attached when archiving a recording with one detected endpoint.
+
 ## [3.0.0-alpha.66] - 2026-12-11
 
 - Require sustained two-way Call of Duty traffic before auto-recording. Router entry renewals and open sockets can also occur in the lobby.

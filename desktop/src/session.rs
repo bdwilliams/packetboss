@@ -1008,7 +1008,7 @@ mod tests {
 #[cfg(windows)]
 pub fn call_of_duty_running() -> Option<bool> {
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
             TH32CS_SNAPPROCESS,
@@ -1036,7 +1036,9 @@ pub fn call_of_duty_running() -> Option<bool> {
                     break;
                 }
                 if Process32NextW(snapshot, &mut entry) == 0 {
-                    found = Some(false);
+                    if GetLastError() == ERROR_NO_MORE_FILES {
+                        found = Some(false);
+                    }
                     break;
                 }
             }
