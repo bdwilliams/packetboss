@@ -543,13 +543,36 @@ impl GameWatch {
     }
 
     pub fn preferred<'a>(&self, activity: &'a [Endpoint]) -> Option<&'a Endpoint> {
+        self.preferred_with_urgency(activity, false)
+    }
+
+    /// During the first seconds after launch, accept a single renewal for an
+    /// already-established non-lobby flow so an in-progress match is not missed.
+    pub fn preferred_with_urgency<'a>(
+        &self,
+        activity: &'a [Endpoint],
+        startup: bool,
+    ) -> Option<&'a Endpoint> {
+        let renewals_needed = |endpoint: &Endpoint| {
+            if endpoint.game == Some(crate::monitor::GameProfile::CallOfDuty) {
+                if startup {
+                    1
+                } else {
+                    2
+                }
+            } else if startup {
+                1
+            } else {
+                1
+            }
+        };
         if let [endpoint] = activity {
-            return (endpoint.game != Some(crate::monitor::GameProfile::CallOfDuty)
-                || self
-                    .renewals
-                    .get(&endpoint.key())
-                    .is_some_and(|times| times.len() >= 2))
-            .then_some(endpoint);
+            let needed = renewals_needed(endpoint);
+            return self
+                .renewals
+                .get(&endpoint.key())
+                .is_some_and(|times| times.len() >= needed)
+                .then_some(endpoint);
         }
         let mut ranked = activity
             .iter()
@@ -562,9 +585,36 @@ impl GameWatch {
             .collect::<Vec<_>>();
         ranked.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
         match ranked.as_slice() {
-            [(first, endpoint), (next, _), ..] if *first >= 2 && first > next => Some(endpoint),
+            [(first, endpoint), (next, _), ..]
+                if *first >= renewals_needed(endpoint) && first > next =>
+            {
+                Some(endpoint)
+            }
             _ => None,
         }
+    }
+
+    /// Clear observation state so the next match is detected as a fresh session.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Strong already-in-match evidence from a single local/router poll.
+pub fn established_match_endpoint(rows: &[Endpoint]) -> Option<Endpoint> {
+    let candidates: Vec<_> = rows
+        .iter()
+        .filter(|endpoint| {
+            !endpoint.address.is_private()
+                && !endpoint.address.is_loopback()
+                && endpoint.port != 0
+                && endpoint.game.is_some()
+        })
+        .cloned()
+        .collect();
+    match candidates.as_slice() {
+        [endpoint] => Some(endpoint.clone()),
+        _ => None,
     }
 }
 
@@ -636,6 +686,32 @@ mod tests {
         assert_eq!(endpoints.len(), 1);
         assert_eq!(endpoints[0].address.to_string(), "203.0.113.42");
         assert_eq!(endpoints[0].port, 3074);
+    }
+
+    #[test]
+    fn established_match_endpoint_requires_a_single_public_game_flow() {
+        let time = crate::monitor::now();
+        let endpoint = Endpoint {
+            game: Some(GameProfile::MinecraftJava),
+            time,
+            address: Ipv4Addr::new(203, 0, 113, 10),
+            port: 25565,
+            transport: "tcp".into(),
+            ttl: 30,
+            assured: true,
+            local_port: Some(52344),
+            packets: Some(3),
+            reply_packets: None,
+            bytes: None,
+            reply_bytes: None,
+        };
+        assert_eq!(
+            established_match_endpoint(std::slice::from_ref(&endpoint))
+                .unwrap()
+                .key(),
+            "203.0.113.10:25565"
+        );
+        assert!(established_match_endpoint(&[endpoint.clone(), endpoint]).is_none());
     }
 
     #[test]

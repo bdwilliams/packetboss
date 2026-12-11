@@ -347,6 +347,9 @@ struct Dashboard {
     memory_warned: BTreeSet<String>,
     #[cfg(windows)]
     firewall_pending: Option<(firewall::Action, String)>,
+    started_at: Instant,
+    startup_match_checked: bool,
+    pending_restart: Option<Endpoint>,
 }
 
 impl Dashboard {
@@ -564,6 +567,9 @@ impl Dashboard {
             memory_warned: BTreeSet::new(),
             #[cfg(windows)]
             firewall_pending: None,
+            started_at: Instant::now(),
+            startup_match_checked: false,
+            pending_restart: None,
         };
         app.reload();
         app
@@ -1207,6 +1213,58 @@ impl Dashboard {
         rows
     }
 
+    fn begin_auto_session(&mut self, endpoint: Endpoint, time: Timestamp, detail: String) {
+        self.start();
+        if self.capture.is_none() {
+            return;
+        }
+        self.auto_session = Some(session::AutomaticSession {
+            endpoint: endpoint.clone(),
+            last_active: time,
+        });
+        self.candidate = Some(endpoint.clone());
+        self.session_candidates.insert(endpoint.key());
+        self.add_event("Game detected".into(), Severity::Info, detail);
+        self.startup_match_checked = true;
+    }
+
+    fn check_for_existing_match_pc(&mut self) {
+        if self.startup_match_checked
+            || self.capture.is_some()
+            || self.external.is_some()
+            || self.saving.is_some()
+            || !self.auto_detect
+            || self.started_at.elapsed() > Duration::from_secs(45)
+        {
+            return;
+        }
+        let time = monitor::now();
+        let rows = self.ingest_pc_endpoints(time);
+        let Some(endpoint) = session::established_match_endpoint(&rows) else {
+            return;
+        };
+        if self.auto_suppressed.as_ref() == Some(&endpoint.key()) {
+            return;
+        }
+        if !self.auto_capture_allowed(&endpoint) {
+            return;
+        }
+        // Give GameWatch one observation so later quiet/end logic has a baseline.
+        let _ = self.watch.observe(time, &rows);
+        self.begin_auto_session(
+            endpoint.clone(),
+            time,
+            format!(
+                "Found an already-active game endpoint {} while PacketBoss was starting.",
+                endpoint.key()
+            ),
+        );
+        self.pc_detection_status = format!("Joined in-progress match on {}", endpoint.key());
+        if !self.router_enrichment {
+            self.router_status = self.pc_detection_status.clone();
+        }
+    }
+
     fn process_auto_detection(
         &mut self,
         time: Timestamp,
@@ -1251,11 +1309,22 @@ impl Dashboard {
             self.auto_suppressed = None;
         }
         let activity = self.watch.observe(time, &rows);
-        if let Some(endpoint) = self.watch.preferred(&activity) {
+        let startup = self.started_at.elapsed() < Duration::from_secs(45);
+        let endpoint = self
+            .watch
+            .preferred_with_urgency(&activity, startup)
+            .cloned()
+            .or_else(|| {
+                startup
+                    .then(|| session::established_match_endpoint(&rows))
+                    .flatten()
+                    .filter(|_| activity.len() <= 1)
+            });
+        if let Some(endpoint) = endpoint {
             if self.auto_suppressed.as_ref() == Some(&endpoint.key()) {
                 return;
             }
-            if !self.auto_capture_allowed(endpoint) {
+            if !self.auto_capture_allowed(&endpoint) {
                 let message =
                     "Call of Duty process not running · skipped auto-recording".to_string();
                 if from_router {
@@ -1265,7 +1334,12 @@ impl Dashboard {
                 }
                 return;
             }
-            let detail = if from_router {
+            let detail = if startup && activity.is_empty() {
+                format!(
+                    "Found an already-active game endpoint {} while PacketBoss was starting.",
+                    endpoint.key()
+                )
+            } else if from_router {
                 format!(
                     "Repeated router activity with {} triggered the capture.",
                     endpoint.key()
@@ -1276,16 +1350,7 @@ impl Dashboard {
                     endpoint.key()
                 )
             };
-            self.start();
-            if self.capture.is_some() {
-                self.auto_session = Some(session::AutomaticSession {
-                    endpoint: endpoint.clone(),
-                    last_active: time,
-                });
-                self.candidate = Some(endpoint.clone());
-                self.session_candidates.insert(endpoint.key());
-                self.add_event("Game detected".into(), Severity::Info, detail);
-            }
+            self.begin_auto_session(endpoint, time, detail);
             return;
         }
         if activity.len() > 1 {
@@ -2972,9 +3037,10 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn check_for_existing_match(&mut self) {
-        if self.last_idle_packet_check.is_some_and(|last| {
-            !self.full_packet_capture_enabled || last.elapsed() < Duration::from_secs(75)
-        })
+        if self.startup_match_checked
+            || self.last_idle_packet_check.is_some_and(|last| {
+                !self.full_packet_capture_enabled || last.elapsed() < Duration::from_secs(75)
+            })
             || self.capture.is_some()
             || !self.auto_detect
             || !self.packet_monitor_elevated
@@ -3023,6 +3089,7 @@ impl Dashboard {
                         return;
                     }
                     self.start();
+                    self.startup_match_checked = true;
                 }
                 let Some(capture) = &self.capture else { return };
                 if !startup_check && capture.stamp != stamp {
@@ -3066,7 +3133,16 @@ impl Dashboard {
                                 endpoint: endpoint.clone(),
                                 last_active: time,
                             });
+                            self.add_event(
+                                "Game detected".into(),
+                                Severity::Info,
+                                format!(
+                                    "Packet Monitor found an already-active match on {} while PacketBoss was starting.",
+                                    endpoint.key()
+                                ),
+                            );
                         }
+                        self.startup_match_checked = true;
                         self.endpoint_override = Some(endpoint.clone());
                         self.candidate = Some(endpoint);
                         if let Some(estimate) = rtt {
@@ -4510,6 +4586,7 @@ impl eframe::App for Dashboard {
             }
             ctx.request_repaint_after(Duration::from_millis(150));
         }
+        self.check_for_existing_match_pc();
         #[cfg(windows)]
         {
             self.refresh_cod_overlay();
