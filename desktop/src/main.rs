@@ -2950,25 +2950,6 @@ impl Dashboard {
             ui.label(RichText::new(server_source).small().color(MUTED));
         });
         ui.add_space(6.0);
-        let signals: Vec<_> = self
-            .notes
-            .iter()
-            .filter(|event| glance::event_is_spike_worthy(&event.summary, event.severity))
-            .take(3)
-            .collect();
-        if !signals.is_empty() {
-            ui.label(RichText::new("Recent signals").strong());
-            for event in signals {
-                ui.label(
-                    RichText::new(format!(
-                        "{}  {}",
-                        event.time.format("%H:%M:%S"),
-                        event.summary
-                    ))
-                    .color(MUTED),
-                );
-            }
-        }
         ui.add_space(12.0);
         egui::CollapsingHeader::new("Full session details")
             .default_open(false)

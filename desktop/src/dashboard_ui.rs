@@ -524,9 +524,10 @@ impl Dashboard {
             probes[index].push(sample.ms);
         }
         let items = ["Router", "ISP", "Public", "Game"];
-        standby_panel().show(ui, |ui| {
+        standby_panel().inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let count = if ui.available_width() >= 430.0 { 4 } else { 2 };
+            let value_size = if ui.available_width() >= 660.0 { 36.0 } else { 29.0 };
             for start in (0..items.len()).step_by(count) {
                 if start > 0 { ui.separator(); }
                 ui.columns(count, |columns| {
@@ -535,34 +536,34 @@ impl Dashboard {
                         if offset > 0 {
                             let rect = column.max_rect();
                             let x = rect.left() - column.spacing().item_spacing.x * 0.5;
-                            column.painter().vline(x, rect.top()..=rect.top() + 66.0, Stroke::new(1.0_f32, BORDER));
+                            column.painter().vline(x, rect.top()..=rect.top() + value_size + 49.0, Stroke::new(1.0_f32, BORDER));
                         }
-                        column.spacing_mut().item_spacing.y = 2.0;
-                        column.label(RichText::new(items[index]).color(MUTED));
+                        column.spacing_mut().item_spacing.y = 6.0;
+                        column.label(RichText::new(items[index]).size(15.0).color(MUTED));
                         if let Some(samples) = probes.get(index) {
                             let latency = median(samples.iter().filter_map(|ms| *ms));
                             let formatted = match latency {
                                 Some(ms) if ms < 1.0 => "<1 ms".into(),
                                 _ => format_ms(latency),
                             };
-                            column.label(RichText::new(formatted).size(25.0).strong());
+                            column.label(RichText::new(formatted).size(value_size).strong());
                             let detail = if samples.is_empty() {
                                 "Waiting for probes".into()
                             } else {
                                 let missed = samples.iter().filter(|ms| ms.is_none()).count();
                                 format!("{:.0}% probe loss", 100.0 * missed as f64 / samples.len() as f64)
                             };
-                            column.label(RichText::new(detail).small().color(MUTED))
+                            column.label(RichText::new(detail).size(13.0).color(MUTED))
                                 .on_hover_text("Median latency and missed ICMP replies over the last 15 seconds.");
                         } else {
-                            column.label(RichText::new(format_ms(game_ping)).size(25.0)
+                            column.label(RichText::new(format_ms(game_ping)).size(value_size)
                                 .color(if game_ping.is_some() { INK } else { MUTED }).strong());
                             let detail = if !in_session {
                                 "Waiting for match".into()
                             } else {
                                 game_loss.map_or_else(|| "Game loss unavailable".into(), |loss| format!("{loss:.1}% game loss"))
                             };
-                            column.label(RichText::new(detail).small().color(if game_loss.is_some_and(|loss| loss > 0.0) { AMBER } else { MUTED }))
+                            column.label(RichText::new(detail).size(13.0).color(if game_loss.is_some_and(|loss| loss > 0.0) { AMBER } else { MUTED }))
                                 .on_hover_text("Ping and packet loss reported by the game overlay.");
                         }
                     }
