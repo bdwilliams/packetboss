@@ -12,6 +12,10 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.61] - 2026-12-10
+
+- Increase KPI and Glance status typography and open measurement details by selecting a KPI card.
+
 ## [3.0.0-alpha.60] - 2026-12-10
 
 - Explain degraded ISP and Public checks with the target name, address, protocol, and missed count in Glance and in KPI tooltips.
