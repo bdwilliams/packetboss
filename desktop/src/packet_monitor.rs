@@ -53,7 +53,7 @@ pub fn confirm_match(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)
     let result = (|| {
         capture_elevated(folder, MATCH_CHECK_SECONDS)?;
         let data = fs::read(folder.join("match.pcapng"))?;
-        let no_match = || io::Error::other("No sustained two-way match flow.");
+        let no_match = || io::Error::new(io::ErrorKind::NotFound, "No sustained two-way match flow.");
         let events = collect_packet_events(&data).ok_or_else(no_match)?;
         let flow = strongest_flow_from_events(&events)
             .filter(|flow| flow.port != PORT && sustained_match_traffic(&events, flow))

@@ -282,6 +282,9 @@ struct Dashboard {
     cod_ocr_phase: Option<(Timestamp, &'static str)>,
     auto_suppressed: Option<String>,
     manual_cod_match: bool,
+    cod_hud_session: bool,
+    #[cfg(windows)]
+    cod_hud: session::CodHud,
     events: Vec<Event>,
     notes: VecDeque<Event>,
     active_burst: Option<Burst>,
@@ -510,6 +513,9 @@ impl Dashboard {
             cod_ocr_phase: None,
             auto_suppressed: None,
             manual_cod_match: false,
+            cod_hud_session: false,
+            #[cfg(windows)]
+            cod_hud: session::CodHud::default(),
             events: Vec::new(),
             notes: VecDeque::new(),
             active_burst: None,
@@ -990,7 +996,7 @@ impl Dashboard {
                 .filter(|row| row.time == polled)
                 .cloned()
                 .collect();
-            if self.manual_cod_match && self.auto_session.is_none() {
+            if (self.manual_cod_match || self.cod_hud_session) && self.auto_session.is_none() {
                 if let Some(endpoint) = self.watch.preferred(&activity).filter(|endpoint| {
                     endpoint.game == Some(GameProfile::CallOfDuty)
                         || self.game_profile == GameProfile::CallOfDuty
@@ -1078,7 +1084,7 @@ impl Dashboard {
             Some(endpoint.clone())
         } else if let Some(session) = &self.auto_session {
             Some(session.endpoint.clone())
-        } else if self.manual_cod_match {
+        } else if self.manual_cod_match || self.cod_hud_session {
             None
         } else if self.capture.is_some() || self.external.is_some() {
             self.endpoint_hold.update(
@@ -1441,8 +1447,9 @@ impl Dashboard {
         let (sender, receiver) = mpsc::channel();
         self.packet_monitor_request = Some(receiver);
         self.packet_monitor_status = status.into();
+        let confirm_match = stamp.is_empty() || self.cod_hud_session;
         std::thread::spawn(move || {
-            let result = if stamp.is_empty() {
+            let result = if confirm_match {
                 packet_monitor::confirm_match(&folder)
             } else {
                 packet_monitor::capture(&folder)
@@ -1624,6 +1631,10 @@ impl Dashboard {
     }
 
     fn suppress_current_endpoint(&mut self) {
+        #[cfg(windows)]
+        if self.session_game() == "Call of Duty" {
+            self.cod_hud.suppress();
+        }
         self.auto_suppressed = self
             .auto_session
             .as_ref()
@@ -1645,6 +1656,7 @@ impl Dashboard {
             None
         };
         self.manual_cod_match = false;
+        self.cod_hud_session = false;
         self.candidate = None;
         self.endpoint_override = None;
         self.watch.reset();
@@ -1726,7 +1738,7 @@ impl Dashboard {
     }
 
     fn session_game(&self) -> &'static str {
-        if self.manual_cod_match {
+        if self.manual_cod_match || self.cod_hud_session {
             return "Call of Duty";
         }
         match self.game_profile {
@@ -2364,6 +2376,7 @@ impl Dashboard {
             self.last_cod_check = Some(Instant::now());
         }
         if self.cod_running == Some(false) {
+            self.cod_hud = session::CodHud::default();
             self.cod_ocr_latest = cod_overlay::Latest::default();
             self.cod_ocr_phase = None;
             self.cod_ocr_loss = None;
@@ -2460,6 +2473,13 @@ impl Dashboard {
     #[cfg(windows)]
     fn record_cod_overlay(&mut self, sample: cod_overlay::Sample) {
         self.cod_ocr_latest.update(sample);
+        if self.cod_pre_match_phase(sample.time).is_none()
+            && (sample.latency.is_some() || sample.loss.is_some())
+            && self.cod_ocr_latest.latency(sample.time).is_some()
+            && self.cod_ocr_latest.loss(sample.time).is_some()
+        {
+            self.cod_hud.observe(sample.time);
+        }
         if let Some(capture) = &self.capture {
             self.cod_ocr_counts[0] += 1;
             self.cod_ocr_counts[1] += usize::from(sample.latency.is_some());
@@ -3115,6 +3135,56 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn refresh_cod_hud_session(&mut self, now: Timestamp) {
+        let pre_match = self.cod_pre_match_phase(now).is_some();
+        if self.cod_hud_session
+            && self.capture.is_some()
+            && self.auto_session.is_none()
+            && !self.manual_cod_match
+            && (pre_match || self.cod_hud.quiet(now))
+        {
+            let detail = if pre_match {
+                "The screen returned to a recognized pre-match phase before a server was confirmed."
+            } else {
+                "Game HUD readings stopped for at least 45 seconds and no server was confirmed."
+            };
+            self.add_event("HUD-based recording ended".into(), Severity::Info, detail.into());
+            self.finish();
+            return;
+        }
+
+        if !self.auto_detect
+            || !self.cod_ocr_enabled
+            || self.cod_running != Some(true)
+            || !matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
+            || self.capture.is_some()
+            || self.external.is_some()
+            || self.saving.is_some()
+            || self.close_after_save
+            || pre_match
+            || !self.cod_hud.sustained(now)
+        {
+            return;
+        }
+        // Let an in-flight traffic check finish so it can still provide the server.
+        if self.packet_monitor_request.is_some() {
+            return;
+        }
+        self.start();
+        if let Some(stamp) = self.capture.as_ref().map(|capture| capture.stamp.clone()) {
+            self.cod_hud_session = true;
+            self.add_event(
+                "Game HUD detected".into(),
+                Severity::Info,
+                "Sustained ping and packet-loss readings started the recording. The game server is unconfirmed.".into(),
+            );
+            if self.packet_monitor_elevated {
+                self.request_packet_confirmation(stamp, "Game HUD detected · checking for a server…");
+            }
+        }
+    }
+
+    #[cfg(windows)]
     fn check_for_existing_match(&mut self) {
         let now = monitor::now();
         let hud_visible = self.cod_ocr_enabled
@@ -3165,9 +3235,16 @@ impl Dashboard {
                         self.packet_monitor_status.clear();
                         return;
                     }
-                    let Ok((flow, _)) = &result else {
-                        self.packet_monitor_status = "No match confirmed by the traffic check.".into();
-                        return;
+                    let (flow, _) = match &result {
+                        Ok(result) => result,
+                        Err(error) => {
+                            self.packet_monitor_status = if error.kind() == io::ErrorKind::NotFound {
+                                "No match confirmed by the traffic check.".into()
+                            } else {
+                                format!("Packet Monitor: {error}")
+                            };
+                            return;
+                        }
                     };
                     if self.auto_suppressed.as_deref() == Some(format!("{}:{}", flow.address, flow.port).as_str())
                     {
@@ -3179,6 +3256,9 @@ impl Dashboard {
                 }
                 let Some(capture) = &self.capture else { return };
                 if !startup_check && capture.stamp != stamp {
+                    return;
+                }
+                if self.cod_hud_session && self.cod_pre_match_phase(monitor::now()).is_some() {
                     return;
                 }
                 match result {
@@ -3214,7 +3294,7 @@ impl Dashboard {
                         if let Some(active) = &mut self.auto_session {
                             active.endpoint = endpoint.clone();
                             active.last_active = time;
-                        } else if startup_check {
+                        } else if startup_check || self.cod_hud_session {
                             self.auto_session = Some(session::AutomaticSession {
                                 endpoint: endpoint.clone(),
                                 last_active: time,
@@ -3253,7 +3333,7 @@ impl Dashboard {
                             format!(
                                 "{} in {} seconds. Previous endpoint: {previous}.",
                                 self.packet_monitor_status,
-                                if startup_check { packet_monitor::MATCH_CHECK_SECONDS } else { 20 }
+                                if startup_check || self.cod_hud_session { packet_monitor::MATCH_CHECK_SECONDS } else { 20 }
                             ),
                         );
                     }
@@ -3393,6 +3473,9 @@ impl Dashboard {
         }
         if self.auto_session.is_some() {
             return ("Server detected", TEAL);
+        }
+        if self.cod_hud_session {
+            return ("Game HUD detected", MINT);
         }
         if self.candidate.is_none() {
             return ("Finding server", AMBER);
@@ -4801,6 +4884,7 @@ impl eframe::App for Dashboard {
         #[cfg(windows)]
         {
             self.check_packet_monitor();
+            self.refresh_cod_hud_session(monitor::now());
             self.check_for_existing_match();
             self.refresh_full_packet_capture();
             self.refresh_udp_rtt_sampler();

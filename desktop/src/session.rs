@@ -382,6 +382,65 @@ pub fn local_game_active(discovery: &LocalDiscovery, profile: GameProfile, port:
 pub const QUIET_SECONDS: i64 = 60;
 pub const COD_ALERT_QUIET_SECONDS: i64 = 40;
 
+#[cfg(windows)]
+#[derive(Default)]
+pub struct CodHud {
+    since: Option<Timestamp>,
+    last: Option<Timestamp>,
+    suppressed: bool,
+}
+
+#[cfg(windows)]
+impl CodHud {
+    pub fn observe(&mut self, time: Timestamp) {
+        if self.last.is_none_or(|last| (time - last).num_milliseconds() > 3_000) {
+            self.since = Some(time);
+            self.suppressed = false;
+        }
+        self.last = Some(time);
+    }
+
+    pub fn sustained(&self, now: Timestamp) -> bool {
+        !self.suppressed
+            && self.since.is_some_and(|time| (now - time).num_seconds() >= 16)
+            && self.last.is_some_and(|time| (now - time).num_milliseconds() <= 2_500)
+    }
+
+    pub fn quiet(&self, now: Timestamp) -> bool {
+        self.last.is_none_or(|time| (now - time).num_seconds() >= 45)
+    }
+
+    pub fn suppress(&mut self) {
+        self.suppressed = true;
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn cod_hud_needs_sustained_readings_and_tolerates_brief_occlusion() {
+    let start = crate::monitor::now();
+    let time = |seconds| start + chrono::Duration::seconds(seconds);
+    let mut hud = CodHud::default();
+    for second in 0..=11 {
+        hud.observe(time(second));
+    }
+    assert!(!hud.sustained(time(11)));
+    for second in 15..=31 {
+        hud.observe(time(second));
+        assert_eq!(hud.sustained(time(second)), second == 31);
+    }
+    assert!(!hud.sustained(time(34)));
+    assert!(!hud.quiet(time(75)));
+    assert!(hud.quiet(time(76)));
+    hud.suppress();
+    hud.observe(time(32));
+    assert!(!hud.sustained(time(32)));
+    for second in 36..=52 {
+        hud.observe(time(second));
+    }
+    assert!(hud.sustained(time(52)));
+}
+
 #[derive(Default)]
 pub struct EndpointHold {
     selected: Option<Endpoint>,

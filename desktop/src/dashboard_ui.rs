@@ -1015,7 +1015,10 @@ impl Dashboard {
             }) {
                 ui.label(RichText::new(format!("Game screen · {phase}")).color(TEAL).small());
             }
-            if self.packet_monitor_request.is_some() && !self.packet_monitor_status.is_empty() {
+            if (self.packet_monitor_request.is_some()
+                || self.packet_monitor_status.starts_with("Packet Monitor:"))
+                && !self.packet_monitor_status.is_empty()
+            {
                 ui.label(RichText::new(&self.packet_monitor_status).color(MUTED).small());
             }
         }
