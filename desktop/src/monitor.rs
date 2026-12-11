@@ -606,6 +606,89 @@ pub fn ping(address: Ipv4Addr) -> Option<f64> {
     }
 }
 
+/// Probe a short traceroute toward a public target and return likely ISP hops.
+/// First public hop after the LAN/router is `first`; the next distinct public hop is `upstream`.
+pub fn suggest_isp_hops(router: Option<Ipv4Addr>) -> Result<(Ipv4Addr, Option<Ipv4Addr>), String> {
+    let output = traceroute_probe().map_err(|error| error.to_string())?;
+    if !output.status.success() && output.stdout.is_empty() {
+        return Err(format!(
+            "traceroute failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let hops = parse_traceroute_hops(&String::from_utf8_lossy(&output.stdout));
+    pick_isp_hops(&hops, router).ok_or_else(|| {
+        "Could not find a public hop beyond the LAN. Try again or enter ISP hops manually.".into()
+    })
+}
+
+fn traceroute_probe() -> io::Result<std::process::Output> {
+    #[cfg(windows)]
+    {
+        return quiet("tracert")
+            .args(["-d", "-h", "8", "-w", "800", "1.1.1.1"])
+            .output();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return quiet("traceroute")
+            .env("LC_ALL", "C")
+            .args(["-n", "-m", "8", "-w", "1", "1.1.1.1"])
+            .output();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match quiet("traceroute")
+            .env("LC_ALL", "C")
+            .args(["-n", "-m", "8", "-w", "1", "1.1.1.1"])
+            .output()
+        {
+            Ok(output) if output.status.success() || !output.stdout.is_empty() => Ok(output),
+            _ => quiet("tracepath")
+                .env("LC_ALL", "C")
+                .args(["-n", "-m", "8", "1.1.1.1"])
+                .output(),
+        }
+    }
+}
+
+pub fn parse_traceroute_hops(text: &str) -> Vec<Ipv4Addr> {
+    let mut hops = Vec::new();
+    for line in text.lines() {
+        for token in line.split_whitespace() {
+            let candidate = token.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
+            if let Ok(address) = candidate.parse::<Ipv4Addr>() {
+                if hops.last() != Some(&address) {
+                    hops.push(address);
+                }
+                break;
+            }
+        }
+    }
+    hops
+}
+
+pub fn pick_isp_hops(
+    hops: &[Ipv4Addr],
+    router: Option<Ipv4Addr>,
+) -> Option<(Ipv4Addr, Option<Ipv4Addr>)> {
+    let public: Vec<_> = hops
+        .iter()
+        .copied()
+        .filter(|address| {
+            Some(*address) != router
+                && !address.is_private()
+                && !address.is_loopback()
+                && !address.is_link_local()
+                && !address.is_unspecified()
+                && *address != Ipv4Addr::new(1, 1, 1, 1)
+        })
+        .collect();
+    let first = *public.first()?;
+    let upstream = public.iter().copied().find(|address| *address != first);
+    Some((first, upstream))
+}
+
 #[cfg(not(windows))]
 pub fn ping(address: Ipv4Addr) -> Option<f64> {
     #[cfg(target_os = "macos")]
@@ -1049,6 +1132,39 @@ pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<Burst> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_public_isp_hops_after_the_router() {
+        let hops = [
+            Ipv4Addr::new(192, 168, 1, 1),
+            Ipv4Addr::new(10, 0, 0, 1),
+            Ipv4Addr::new(23, 236, 20, 1),
+            Ipv4Addr::new(64, 19, 97, 137),
+            Ipv4Addr::new(1, 1, 1, 1),
+        ];
+        let (first, upstream) =
+            pick_isp_hops(&hops, Some(Ipv4Addr::new(192, 168, 1, 1))).expect("hops");
+        assert_eq!(first, Ipv4Addr::new(23, 236, 20, 1));
+        assert_eq!(upstream, Some(Ipv4Addr::new(64, 19, 97, 137)));
+    }
+
+    #[test]
+    fn parses_traceroute_style_lines() {
+        let text = "\
+  1    <1 ms    <1 ms    <1 ms  192.168.50.1
+  2     4 ms     3 ms     3 ms  23.236.20.1
+  3     8 ms     7 ms     8 ms  64.19.97.137
+";
+        assert_eq!(
+            parse_traceroute_hops(text),
+            vec![
+                Ipv4Addr::new(192, 168, 50, 1),
+                Ipv4Addr::new(23, 236, 20, 1),
+                Ipv4Addr::new(64, 19, 97, 137),
+            ]
+        );
+    }
+
     #[test]
     fn rolling_probes_only_write_after_a_session_attaches() -> io::Result<()> {
         let directory = std::env::temp_dir().join(format!(

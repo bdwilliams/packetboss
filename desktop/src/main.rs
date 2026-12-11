@@ -633,8 +633,28 @@ impl Dashboard {
         if let Some(result) = self.path_test_request.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
                 Ok(status) => {
-                    self.path_test_status = status;
                     self.path_test_request = None;
+                    if let Some(rest) = status.strip_prefix("SUGGEST|") {
+                        let mut parts = rest.split('|');
+                        if let Some(first) = parts.next() {
+                            self.path_isp_first = first.to_owned();
+                            self.path_isp_upstream =
+                                parts.next().unwrap_or_default().to_owned();
+                            self.path_test_status = match self.path_isp_upstream.is_empty() {
+                                true => format!(
+                                    "Suggested ISP first hop {first}. Review and save path targets."
+                                ),
+                                false => format!(
+                                    "Suggested ISP first hop {first} and upstream {}. Review and save path targets.",
+                                    self.path_isp_upstream
+                                ),
+                            };
+                        } else {
+                            self.path_test_status = "Could not parse ISP hop suggestion.".into();
+                        }
+                    } else {
+                        self.path_test_status = status;
+                    }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.path_test_status = "Path probe test stopped unexpectedly.".into();
@@ -2536,11 +2556,44 @@ impl Dashboard {
             {
                 self.start_path_target_test();
             }
+            if ui
+                .add_enabled(!testing, egui::Button::new("Suggest ISP hops"))
+                .on_hover_text(
+                    "Runs a short traceroute toward 1.1.1.1 and fills the first public hops.",
+                )
+                .clicked()
+            {
+                self.start_isp_hop_suggest();
+            }
         });
         if !self.path_test_status.is_empty() {
             ui.label(RichText::new(&self.path_test_status).small().color(MUTED));
         }
         ui.add_space(8.0);
+    }
+
+    fn start_isp_hop_suggest(&mut self) {
+        let router = parse_optional_ipv4(&self.path_router, "router LAN IP")
+            .ok()
+            .flatten()
+            .or_else(|| self.settings.as_ref().map(|settings| settings.router));
+        let (tx, rx) = mpsc::channel();
+        self.path_test_request = Some(rx);
+        self.path_test_status = "Tracing path for ISP hop suggestions…".into();
+        std::thread::spawn(move || {
+            let message = match monitor::suggest_isp_hops(router) {
+                Ok((first, upstream)) => {
+                    let mut text = format!("SUGGEST|{first}");
+                    if let Some(upstream) = upstream {
+                        text.push('|');
+                        text.push_str(&upstream.to_string());
+                    }
+                    text
+                }
+                Err(error) => error,
+            };
+            let _ = tx.send(message);
+        });
     }
 
     fn setup_controls(&mut self, ui: &mut egui::Ui) {

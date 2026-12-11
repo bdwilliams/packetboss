@@ -9,6 +9,7 @@
 - Generate the router SSH keypair and fetch the host key from the enrichment wizard, with copyable public key text.
 - Remember lossy or blocked game servers and warn when the same IP:port returns.
 - Copy the latest spike summary from Live or the Glance spike banner.
+- Suggest ISP first-hop and upstream targets from a short traceroute in Settings.
 - PC-first auto-detect: identify game servers from local sockets and probes by default; optional router SSH enrichment wizard in Settings.
 - Add glance layout for live sessions: OK/WATCH/SPIKE health, path traffic lights, sticky spike banner, and collapsed full-session details.
 - Default on: glance layout, always on top, CoD OCR, full-match Packet Monitor capture, auto-locate, desktop and audible loss alerts (opt out via Settings or `work/packetboss-*.txt`).
