@@ -3884,6 +3884,96 @@ impl Dashboard {
                     });
                 }
             });
+        if let Some(endpoint) = self.history_endpoint.clone() {
+            let compare = archive::compare_same_server(&self.entries, &endpoint);
+            ui.add_space(10.0);
+            panel().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.heading("Same-server comparison");
+                ui.label(
+                    RichText::new(&compare.endpoint)
+                        .size(20.0)
+                        .strong()
+                        .color(MINT)
+                        .monospace(),
+                );
+                ui.label(format!(
+                    "{} visits · {} reported loss · {} clear · {} unreported · {} game-loss events",
+                    compare.visits,
+                    compare.spikes,
+                    compare.clears,
+                    compare.unknown,
+                    compare.total_loss_events
+                ));
+                if compare.visits > 0 {
+                    let width = ui.available_width().max(40.0);
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(width, 14.0), Sense::hover());
+                    let segment = rect.width() / compare.visits as f32;
+                    for (index, row) in compare.rows.iter().enumerate() {
+                        let color = match row.outcome {
+                            "spike" => AMBER,
+                            "clear" => MINT,
+                            _ => MUTED,
+                        };
+                        let left = rect.left() + segment * index as f32;
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_max(
+                                pos2(left + 1.0, rect.top()),
+                                pos2(left + segment - 1.0, rect.bottom()),
+                            ),
+                            2.0,
+                            color.gamma_multiply(0.85),
+                        );
+                    }
+                    ui.label(
+                        RichText::new("Visit strip · amber = reported loss · mint = clear · muted = unreported")
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                ui.add_space(6.0);
+                egui::Grid::new("same_server_compare")
+                    .spacing([10.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for label in ["When", "Outcome", "Loss", "Probes", "Headline"] {
+                            ui.label(RichText::new(label).strong().color(MUTED));
+                        }
+                        ui.end_row();
+                        for row in &compare.rows {
+                            let matched = self.entries.iter().enumerate().find_map(|(index, entry)| {
+                                (entry.endpoint.as_deref() == Some(endpoint.as_str())
+                                    && entry.title == row.title)
+                                    .then_some(index)
+                            });
+                            let selected = matched == self.selected_entry;
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(&row.title).small())
+                                        .selected(selected),
+                                )
+                                .clicked()
+                            {
+                                if let Some(index) = matched {
+                                    self.selected_entry = Some(index);
+                                    self.selected_capture = None;
+                                }
+                            }
+                            let (label, color) = match row.outcome {
+                                "spike" => ("Reported loss", AMBER),
+                                "clear" => ("Reported clear", MINT),
+                                _ => ("Unreported", MUTED),
+                            };
+                            ui.label(RichText::new(label).color(color));
+                            ui.label(row.loss_events.to_string());
+                            ui.label(row.probe_events.to_string());
+                            ui.label(RichText::new(&row.headline).small());
+                            ui.end_row();
+                        }
+                    });
+            });
+        }
         ui.add_space(10.0);
         panel().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());

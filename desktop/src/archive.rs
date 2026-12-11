@@ -373,6 +373,98 @@ pub fn update_legacy_dashboard(root: &Path) -> Option<String> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SameServerVisit {
+    pub title: String,
+    pub outcome: &'static str,
+    pub loss_events: usize,
+    pub probe_events: usize,
+    pub headline: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SameServerCompare {
+    pub endpoint: String,
+    pub visits: usize,
+    pub spikes: usize,
+    pub clears: usize,
+    pub unknown: usize,
+    pub total_loss_events: usize,
+    pub rows: Vec<SameServerVisit>,
+}
+
+/// Summarize every reviewed session on one exact IP:port for side-by-side comparison.
+pub fn compare_same_server(entries: &[Entry], endpoint: &str) -> SameServerCompare {
+    let mut rows = Vec::new();
+    let mut spikes = 0usize;
+    let mut clears = 0usize;
+    let mut unknown = 0usize;
+    let mut total_loss_events = 0usize;
+    for entry in entries.iter().filter(|entry| entry.endpoint.as_deref() == Some(endpoint)) {
+        let outcome = match entry.outcome.as_deref() {
+            Some("spike") => {
+                spikes += 1;
+                "spike"
+            }
+            Some("clear") => {
+                clears += 1;
+                "clear"
+            }
+            _ => {
+                unknown += 1;
+                "unknown"
+            }
+        };
+        let loss_events = entry
+            .events
+            .iter()
+            .filter(|event| {
+                event.summary.contains("packet loss")
+                    || event.summary.starts_with("Reported in-game loss")
+                    || event.summary.contains("Game-reported")
+            })
+            .count();
+        let probe_events = entry
+            .events
+            .iter()
+            .filter(|event| {
+                event.severity != Severity::Info
+                    && (event.summary.contains("missed")
+                        || event.summary.contains("Probe")
+                        || event.summary.contains("Latency")
+                        || event.summary.contains("burst"))
+            })
+            .count();
+        total_loss_events += loss_events;
+        let headline = entry
+            .events
+            .iter()
+            .find(|event| {
+                event.summary.contains("packet loss")
+                    || event.summary.starts_with("Reported in-game loss")
+                    || event.severity != Severity::Info
+            })
+            .map(|event| event.summary.clone())
+            .unwrap_or_else(|| "No loss or probe events".into());
+        rows.push(SameServerVisit {
+            title: entry.title.clone(),
+            outcome,
+            loss_events,
+            probe_events,
+            headline,
+        });
+    }
+    SameServerCompare {
+        endpoint: endpoint.to_owned(),
+        visits: rows.len(),
+        spikes,
+        clears,
+        unknown,
+        total_loss_events,
+        rows,
+    }
+}
+
 /// Build an ISP-facing Markdown report for the selected sessions.
 pub fn isp_report_markdown(entries: &[Entry]) -> String {
     let mut text = String::from("# PacketBoss ISP investigation report\n\n");
@@ -495,6 +587,43 @@ pub fn report(root: &Path, entries: &[Entry]) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::monitor::Severity;
+
+    #[test]
+    fn same_server_compare_counts_outcomes_and_loss_events() {
+        let entries = vec![
+            Entry {
+                title: "first".into(),
+                endpoint: Some("203.0.113.10:3074".into()),
+                outcome: Some("spike".into()),
+                events: vec![Event {
+                    time: monitor::parse_time("2026-12-10 21:05:01.000 -06:00").expect("time"),
+                    summary: "Game-reported packet loss".into(),
+                    endpoint: None,
+                    severity: Severity::High,
+                    detail: String::new(),
+                }],
+                ..Entry::default()
+            },
+            Entry {
+                title: "second".into(),
+                endpoint: Some("203.0.113.10:3074".into()),
+                outcome: Some("clear".into()),
+                ..Entry::default()
+            },
+            Entry {
+                title: "other server".into(),
+                endpoint: Some("203.0.113.99:3074".into()),
+                outcome: Some("spike".into()),
+                ..Entry::default()
+            },
+        ];
+        let compare = compare_same_server(&entries, "203.0.113.10:3074");
+        assert_eq!(compare.visits, 2);
+        assert_eq!(compare.spikes, 1);
+        assert_eq!(compare.clears, 1);
+        assert_eq!(compare.total_loss_events, 1);
+        assert_eq!(compare.rows[0].headline, "Game-reported packet loss");
+    }
 
     #[test]
     fn isp_report_frames_game_and_path_moments() {
