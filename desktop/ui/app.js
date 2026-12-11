@@ -1,5 +1,6 @@
 const LIVE_URL = "packetboss://localhost/api/live";
 const pollMs = 1000;
+const SIDEBAR_KEY = "packetboss-web-sidebar-collapsed";
 
 function post(message) {
   if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -37,12 +38,30 @@ function renderPaths(rows) {
   }
 }
 
+const chartView = { chart: null, match: false };
+
+function resizeChartCanvas() {
+  const wrap = document.querySelector(".chart-canvas-wrap");
+  const canvas = $("chart");
+  if (!wrap || !canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.floor(wrap.clientWidth));
+  const h = Math.max(1, Math.floor(wrap.clientHeight));
+  canvas.width = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  const ctx = canvas.getContext("2d");
+  if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
 function drawChart(canvas, chart, match) {
   if (!canvas || !chart) return;
   const ctx = canvas.getContext("2d");
-  const w = canvas.width;
-  const h = canvas.height;
-  const pad = { l: 48, r: 48, t: 16, b: 36 };
+  const w = canvas.clientWidth || canvas.width;
+  const h = canvas.clientHeight || canvas.height;
+  if (w < 2 || h < 2) return;
+  const pad = { l: 44, r: 44, t: 8, b: 22 };
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#0f1218";
   ctx.fillRect(0, 0, w, h);
@@ -84,9 +103,9 @@ function drawChart(canvas, chart, match) {
   }
 
   ctx.fillStyle = "#76808e";
-  ctx.font = "11px system-ui";
-  ctx.fillText("0s", pad.l, h - 10);
-  ctx.fillText("3m", w - pad.r - 16, h - 10);
+  ctx.font = "12px system-ui";
+  ctx.fillText("0s", pad.l, h - 6);
+  ctx.fillText("3m", w - pad.r - 18, h - 6);
 }
 
 function applyPayload(data) {
@@ -146,9 +165,62 @@ function applyPayload(data) {
     }
   }
 
+  const alerts = document.querySelector(".dashboard-alerts");
+  if (alerts) {
+    const anyVisible = Array.from(alerts.children).some((el) => el.hidden === false);
+    alerts.classList.toggle("has-visible", anyVisible);
+  }
+
   const chart = data.chart || {};
   setText("chart-title", chart.title || "");
-  drawChart($("chart"), chart, match);
+  chartView.chart = chart;
+  chartView.match = match;
+  refreshChart();
+}
+
+function refreshChart() {
+  resizeChartCanvas();
+  drawChart($("chart"), chartView.chart, chartView.match);
+}
+
+function initChartLayout() {
+  const wrap = document.querySelector(".chart-canvas-wrap");
+  if (wrap && typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => refreshChart());
+    ro.observe(wrap);
+  }
+  window.addEventListener("resize", refreshChart);
+}
+
+function setSidebarCollapsed(collapsed) {
+  const app = document.querySelector(".app");
+  const toggle = $("sidebar-toggle");
+  if (!app) return;
+  app.classList.toggle("sidebar-collapsed", collapsed);
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    toggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  }
+  try {
+    localStorage.setItem(SIDEBAR_KEY, collapsed ? "1" : "0");
+  } catch (_) {
+    /* private mode */
+  }
+}
+
+function initSidebar() {
+  let collapsed = false;
+  try {
+    collapsed = localStorage.getItem(SIDEBAR_KEY) === "1";
+  } catch (_) {
+    collapsed = false;
+  }
+  setSidebarCollapsed(collapsed);
+  $("sidebar-toggle")?.addEventListener("click", () => {
+    const app = document.querySelector(".app");
+    setSidebarCollapsed(app?.classList.contains("sidebar-collapsed") === false);
+    requestAnimationFrame(refreshChart);
+  });
 }
 
 async function poll() {
@@ -181,5 +253,7 @@ function wireControls() {
 }
 
 wireControls();
+initSidebar();
+initChartLayout();
 poll();
 setInterval(poll, pollMs);
