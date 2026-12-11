@@ -181,18 +181,6 @@ pub fn glance_path_row(ui: &mut egui::Ui, path: &glance::PathSnapshot) {
     });
 }
 
-pub fn glance_metric(ui: &mut egui::Ui, value: &str, label: &str, color: Color32) {
-    panel()
-        .inner_margin(16)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new(value).size(36.0).strong().color(color));
-                ui.label(RichText::new(label).size(15.0).color(MUTED));
-            });
-        });
-}
-
 pub(super) fn internet_probe_readings(
     ui: &mut egui::Ui,
     probes: &[monitor::Probe],
@@ -496,7 +484,7 @@ impl Dashboard {
             }
         }
         ui.add_space(12.0);
-        self.standby_kpis(ui, now);
+        self.network_kpis(ui, now);
         ui.add_space(10.0);
         self.readiness(ui, true);
         ui.add_space(10.0);
@@ -509,7 +497,14 @@ impl Dashboard {
         });
     }
 
-    fn standby_kpis(&self, ui: &mut egui::Ui, now: monitor::Timestamp) {
+    pub(super) fn network_kpis(&self, ui: &mut egui::Ui, now: monitor::Timestamp) {
+        let in_session = self.capture.is_some() || self.external.is_some();
+        let game_ping = if in_session { self.overlay_latency() } else { None };
+        #[cfg(windows)]
+        let game_loss = (in_session && self.cod_ocr_enabled && self.session_game() == "Call of Duty")
+            .then(|| self.cod_ocr_latest.loss(now)).flatten();
+        #[cfg(not(windows))]
+        let game_loss: Option<f64> = None;
         let cutoff = now - chrono::Duration::seconds(15);
         let mut probes = [Vec::new(), Vec::new(), Vec::new()];
         for sample in self.probes.iter().filter(|sample| {
@@ -549,8 +544,15 @@ impl Dashboard {
                             column.label(RichText::new(detail).small().color(MUTED))
                                 .on_hover_text("Median latency and missed ICMP replies over the last 15 seconds.");
                         } else {
-                            column.label(RichText::new("—").size(25.0).color(MUTED));
-                            column.label(RichText::new("Waiting for match").small().color(MUTED));
+                            column.label(RichText::new(format_ms(game_ping)).size(25.0)
+                                .color(if game_ping.is_some() { INK } else { MUTED }).strong());
+                            let detail = if !in_session {
+                                "Waiting for match".into()
+                            } else {
+                                game_loss.map_or_else(|| "Game loss unavailable".into(), |loss| format!("{loss:.1}% game loss"))
+                            };
+                            column.label(RichText::new(detail).small().color(if game_loss.is_some_and(|loss| loss > 0.0) { AMBER } else { MUTED }))
+                                .on_hover_text("Ping and packet loss reported by the game overlay.");
                         }
                     }
                 });

@@ -2906,19 +2906,6 @@ impl Dashboard {
             }
             ui.add_space(10.0);
         }
-        let loss_text = game_loss
-            .map_or_else(|| "—".into(), |(_, loss)| format!("{loss:.1}%"));
-        let loss_color = if game_loss.is_some_and(|(_, loss)| loss > 0.0) {
-            AMBER
-        } else {
-            INK
-        };
-        let latency_text = format_ms(self.overlay_latency());
-        ui.columns(2, |columns| {
-            dashboard_ui::glance_metric(&mut columns[0], &loss_text, "Game packet loss", loss_color);
-            dashboard_ui::glance_metric(&mut columns[1], &latency_text, "Game latency", INK);
-        });
-        ui.add_space(10.0);
         #[cfg(windows)]
         self.game_capture_health(ui);
         ui.label(RichText::new("Independent checks · last 15 s").strong().color(MUTED));
@@ -2969,12 +2956,16 @@ impl Dashboard {
     }
 
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
+        self.network_kpis(ui, monitor::now());
+        ui.add_space(10.0);
         if self.glance_mode {
             self.glance_live_dashboard(ui);
             return;
         }
         dashboard_ui::page_heading(ui, &format!("{} · Live session", self.session_game()));
-        self.connection_comparison(ui);
+        egui::CollapsingHeader::new("Game and network details").show(ui, |ui| {
+            self.connection_comparison(ui);
+        });
         #[cfg(windows)]
         {
             self.game_capture_health(ui);
