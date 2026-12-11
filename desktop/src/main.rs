@@ -1643,7 +1643,7 @@ impl Dashboard {
         }
     }
 
-    fn suppress_current_endpoint(&mut self) {
+    pub(crate) fn suppress_current_endpoint(&mut self) {
         #[cfg(windows)]
         if self.session_game() == "Call of Duty" {
             self.cod_hud.suppress();
@@ -1655,7 +1655,7 @@ impl Dashboard {
             .or_else(|| self.candidate.as_ref().map(Endpoint::key));
     }
 
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         let (Some(capture), Some(root)) = (self.capture.take(), self.workspace.clone()) else {
             return;
         };
@@ -2428,6 +2428,7 @@ impl Dashboard {
         let now = monitor::now();
         let phase = self.live_session_phase(now);
         let mut details_open = self.live_session_details;
+        live_session_ui::prepare(ui.ctx());
         live_session_ui::render(self, ui, phase, &mut details_open);
         self.live_session_details = details_open;
     }
@@ -5006,7 +5007,12 @@ impl eframe::App for Dashboard {
             live_session_ui::sidebar_nav(self, ctx);
         }
         let standby = self.is_standby_page();
-        if !standby && !glance_overlay {
+        let on_live_layout = self.view == View::Live
+            && self.selected_server.is_none()
+            && !glance_overlay
+            && self.settings.is_some()
+            && self.probe_engine.is_some();
+        if !standby && !glance_overlay && !on_live_layout {
         egui::TopBottomPanel::bottom("controls")
             .frame(Frame::new().fill(PANEL).inner_margin(12))
             .show(ctx, |ui| {
@@ -5045,15 +5051,10 @@ impl eframe::App for Dashboard {
                 }
             });
         }
-        let on_live_layout = self.view == View::Live
-            && self.selected_server.is_none()
-            && !glance_overlay
-            && self.settings.is_some()
-            && self.probe_engine.is_some();
         let live_margin = if glance_overlay {
             egui::Margin::symmetric(6, 4)
         } else if on_live_layout {
-            egui::Margin::symmetric(28, 26)
+            egui::Margin::symmetric(32, 28)
         } else if standby {
             egui::Margin::symmetric(16, 12)
         } else {

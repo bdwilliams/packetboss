@@ -4,6 +4,7 @@
 
 - Redesign the Live page to match the new waiting and match-active mockups: sidebar navigation, paired metric cards, signal-path table, standby or game-impact banners, and three-minute trend charts.
 - Tighten Live layout polish: centered max-width content, matched card heights, grid path table, ghost details button, and calmer typography/spacing.
+- Align Live shell with mockups: full-width dashboard, mock accent palette, bar-chart brand, no bottom control bar on Live, header actions, path table separators, and in-chart legends.
 - Export and copy an ISP-facing investigation report from Sessions, with a game-vs-path timeline for each capture.
 - Configure router and ISP path-probe hops in Settings, with a one-shot ICMP test before they join continuous monitoring.
 - Restore Glance's large game loss/latency row and up to three recent loss signals.
