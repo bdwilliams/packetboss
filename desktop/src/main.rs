@@ -7,6 +7,7 @@ mod cod_overlay;
 mod dashboard_ui;
 mod glance;
 mod live_session_ui;
+mod web_ui;
 #[cfg(windows)]
 mod firewall;
 mod map;
@@ -341,6 +342,10 @@ struct Dashboard {
     glance_mode: bool,
     glance_density: glance::GlanceDensity,
     live_session_details: bool,
+    #[cfg(feature = "web-ui")]
+    web_ui_enabled: bool,
+    #[cfg(feature = "web-ui")]
+    web_live: web_ui::LiveWebHost,
     spike_banner: Option<(Timestamp, String, Severity)>,
     location_attempts: BTreeSet<Ipv4Addr>,
     server_message: String,
@@ -422,6 +427,8 @@ impl Dashboard {
         let full_packet_capture_enabled =
             preference_enabled(workspace.as_deref(), "full-packet-capture");
         let glance_mode = preference_enabled(workspace.as_deref(), "glance-mode");
+        #[cfg(feature = "web-ui")]
+        let web_ui_enabled = web_ui::preference_enabled(workspace.as_deref());
         let glance_density = workspace
             .as_ref()
             .and_then(|root| fs::read_to_string(root.join("work/packetboss-glance-density.txt")).ok())
@@ -576,6 +583,10 @@ impl Dashboard {
             glance_mode,
             glance_density,
             live_session_details: false,
+            #[cfg(feature = "web-ui")]
+            web_ui_enabled,
+            #[cfg(feature = "web-ui")]
+            web_live: web_ui::LiveWebHost::new(),
             spike_banner: None,
             location_attempts: BTreeSet::new(),
             server_message: String::new(),
@@ -2358,6 +2369,23 @@ impl Dashboard {
             return true;
         }
         self.overlay_latency().is_some()
+    }
+
+    pub(crate) fn match_is_active_for_api(&self, now: Timestamp) -> bool {
+        let recording = self.capture.is_some() || self.external.is_some();
+        recording && self.match_is_active(now)
+    }
+
+    #[cfg(feature = "web-ui")]
+    fn web_live_ui_active(&self) -> bool {
+        self.web_ui_enabled
+            && self.view == View::Live
+            && self.selected_server.is_none()
+            && !self.live_session_details
+            && !self.glance_in_game_overlay()
+            && self.settings.is_some()
+            && self.probe_engine.is_some()
+            && self.saving.is_none()
     }
 
     fn live_session_phase(&self, now: Timestamp) -> live_session_ui::Phase {
@@ -4942,7 +4970,7 @@ impl Dashboard {
 }
 
 impl eframe::App for Dashboard {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.pin_pending {
             self.pin_pending = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pin {
@@ -5001,6 +5029,21 @@ impl eframe::App for Dashboard {
         ctx.request_repaint_after(Duration::from_secs(1));
         if ctx.input(|input| input.viewport().minimized == Some(true)) {
             return;
+        }
+        #[cfg(feature = "web-ui")]
+        {
+            let now = monitor::now();
+            if self.web_live_ui_active() {
+                self.web_live.sync(self, now);
+                if self.web_live.ensure(frame, ctx).is_ok() {
+                    while let Some(action) = self.web_live.next_action() {
+                        web_ui::apply_web_action(self, action);
+                    }
+                    return;
+                }
+            } else {
+                self.web_live.hide();
+            }
         }
         let glance_overlay = self.glance_in_game_overlay();
         if !glance_overlay {

@@ -16,6 +16,16 @@ The project started with intermittent Warzone packet-loss spikes above 20% on a 
 
 Only one PacketBoss window per OS user can run, even across capture workspaces.
 
+### Experimental web Live UI (`feature/web-ui`)
+
+On the `feature/web-ui` branch you can try the HTML/CSS Live mockup inside an embedded system WebView. From the `desktop/` folder:
+
+```bash
+cargo run --features web-ui
+```
+
+The page loads from the in-process `packetboss://` scheme and polls `packetboss://api/live` for JSON (no localhost TCP server). **Full session details** switches back to the existing egui inspector; **Sessions** and **Settings** in the sidebar hand off to the native views. To return to the egui Live page while testing the branch, write `false` to `work/packetboss-web-ui.txt` in your workspace.
+
 ## Understand the measurements
 
 - **Router, ISP, and public probes** help show where symptoms coincided. An intermediate router can ignore or delay its own ICMP replies while forwarding traffic normally.

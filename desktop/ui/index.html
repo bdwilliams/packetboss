@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PacketBoss Live</title>
+  <link rel="stylesheet" href="packetboss://styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"></div>
+        <span class="brand-name">PacketBoss</span>
+      </div>
+      <nav class="nav">
+        <button type="button" class="nav-item active" data-nav="live">
+          <span class="nav-icon pulse" aria-hidden="true"></span>
+          Live
+        </button>
+        <button type="button" class="nav-item" data-nav="sessions">
+          <span class="nav-icon ghost" aria-hidden="true"></span>
+          Sessions
+        </button>
+        <button type="button" class="nav-item" data-nav="settings">
+          <span class="nav-icon gear" aria-hidden="true"></span>
+          Settings
+        </button>
+      </nav>
+    </aside>
+    <main class="main">
+      <header class="page-header">
+        <div class="header-left">
+          <h1>LIVE SESSION</h1>
+          <div class="status-row">
+            <span class="status-pill" id="status-pill">
+              <span class="status-dot" id="status-dot"></span>
+              <span id="status-label">STANDBY</span>
+            </span>
+            <span class="recording" id="recording" hidden></span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn outline" id="btn-details">Full session details</button>
+          <button type="button" class="btn primary" id="btn-finish" hidden>Finish session</button>
+        </div>
+      </header>
+
+      <section class="metric-grid">
+        <article class="card">
+          <h2 class="card-title">GAME REPORTS</h2>
+          <p class="card-sub" id="game-sub"></p>
+          <div class="metric-pair">
+            <div class="metric">
+              <div class="metric-value" id="game-latency">—</div>
+              <div class="metric-label" id="game-latency-label">Ping</div>
+            </div>
+            <div class="metric">
+              <div class="metric-value" id="game-loss">—</div>
+              <div class="metric-label" id="game-loss-label">Packet loss</div>
+            </div>
+          </div>
+        </article>
+        <article class="card">
+          <h2 class="card-title">PACKETBOSS CHECKS</h2>
+          <p class="card-sub" id="checks-sub"></p>
+          <div class="metric-pair">
+            <div class="metric">
+              <div class="metric-value" id="check-primary">—</div>
+              <div class="metric-label" id="check-primary-label">Public latency</div>
+            </div>
+            <div class="metric">
+              <div class="metric-value" id="check-secondary">—</div>
+              <div class="metric-label" id="check-secondary-label">Probe loss</div>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <section class="section">
+        <h2 class="section-title">WHERE THE SIGNAL CHANGES</h2>
+        <div class="table-wrap">
+          <table class="path-table">
+            <thead>
+              <tr>
+                <th>PATH</th>
+                <th>STATUS</th>
+                <th>RESULT</th>
+              </tr>
+            </thead>
+            <tbody id="path-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <div class="standby-banner" id="standby-banner" hidden>
+        Network path probes are running. Waiting for in-game telemetry before labeling this a match.
+      </div>
+
+      <div class="event-banner" id="event-banner" hidden>
+        <span class="event-badge">RECENT EVENT</span>
+        <p class="event-body" id="event-body"></p>
+      </div>
+
+      <section class="section chart-section">
+        <h2 class="section-title" id="chart-title">NETWORK READINESS · LAST 3 MINUTES</h2>
+        <canvas id="chart" width="1100" height="260" role="img" aria-label="Last three minutes chart"></canvas>
+        <div class="legend">
+          <span><i class="swatch router"></i> Router RTT</span>
+          <span><i class="swatch public"></i> Public RTT</span>
+          <span class="match-only" id="legend-server"><i class="swatch server"></i> Server RTT</span>
+          <span class="match-only" id="legend-loss"><i class="swatch loss"></i> Game loss</span>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="packetboss://app.js"></script>
+</body>
+</html>
