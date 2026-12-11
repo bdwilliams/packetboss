@@ -106,7 +106,7 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
     let ago = (app.cod_ocr_enabled && app.session_game() == "Call of Duty")
         .then(|| app.cod_ocr_latest.newest_time())
         .flatten()
-        .map(|t| seconds_ago(now, t));
+        .map(|t| seconds_ago(_now, t));
     #[cfg(not(windows))]
     let ago: Option<String> = None;
     let game = app.session_game();
@@ -115,7 +115,7 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
         .unwrap_or_else(|| format!("{game} telemetry"));
     #[cfg(windows)]
     let loss = (app.cod_ocr_enabled && game == "Call of Duty")
-        .then(|| app.cod_ocr_latest.loss(now))
+        .then(|| app.cod_ocr_latest.loss(_now))
         .flatten();
     #[cfg(not(windows))]
     let loss: Option<f64> = None;

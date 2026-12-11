@@ -2366,7 +2366,7 @@ impl Dashboard {
             return true;
         }
         #[cfg(windows)]
-        if self.cod_hud_session && !self.cod_match_quiet(now) {
+        if self.cod_hud_session && !self.cod_match_quiet(_now) {
             return true;
         }
         self.overlay_latency().is_some()
@@ -3594,7 +3594,7 @@ impl Dashboard {
             return ("In match", MINT);
         }
         #[cfg(windows)]
-        if self.cod_match_quiet(time) {
+        if self.cod_match_quiet(_time) {
             return ("Match uncertain", AMBER);
         }
         if self.auto_session.is_some() {
