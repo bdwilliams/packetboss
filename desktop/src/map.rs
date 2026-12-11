@@ -156,9 +156,11 @@ impl Default for Camera {
 }
 
 impl Camera {
+    #[cfg(not(feature = "web-ui"))]
     pub fn zoom_by(&mut self, factor: f32) {
         self.zoom = (self.zoom * factor).clamp(0.5, 12.0);
     }
+    #[cfg(not(feature = "web-ui"))]
     pub fn focus(&mut self, point: &Point) {
         self.focus = Some((point.longitude, point.latitude));
         self.zoom = 3.0;
@@ -222,6 +224,7 @@ fn fit(points: &[Point], aspect: f32) -> Bounds {
     }
 }
 
+#[cfg(not(feature = "web-ui"))]
 pub fn draw(ui: &mut egui::Ui, points: &[Point], heat: bool, camera: &Camera) -> Option<usize> {
     draw_map(ui, points, heat, false, false, camera).1
 }

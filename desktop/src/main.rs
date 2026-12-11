@@ -6,6 +6,7 @@ mod archive;
 mod cod_overlay;
 mod dashboard_ui;
 mod glance;
+#[cfg(not(feature = "web-ui"))]
 mod live_session_ui;
 mod web_ui;
 #[cfg(windows)]
@@ -309,6 +310,7 @@ struct Dashboard {
     view: View,
     pin: bool,
     pin_pending: bool,
+    #[cfg_attr(feature = "web-ui", allow(dead_code))]
     reported: f32,
     clear: bool,
     show_transport: Method,
@@ -350,10 +352,13 @@ struct Dashboard {
     server_message: String,
     observed_since: BTreeMap<String, (Timestamp, Timestamp)>,
     map_period: map::Period,
+    #[cfg_attr(feature = "web-ui", allow(dead_code))]
     map_heat: bool,
     live_map_all: bool,
     live_map_points: Vec<map::Point>,
+    #[cfg_attr(feature = "web-ui", allow(dead_code))]
     map_camera: map::Camera,
+    #[cfg_attr(feature = "web-ui", allow(dead_code))]
     map_selected: Option<String>,
     map_lookup: Option<mpsc::Receiver<Vec<(Ipv4Addr, server::Location)>>>,
     map_message: String,
@@ -1691,6 +1696,7 @@ impl Dashboard {
         true
     }
 
+    #[cfg(any(feature = "web-ui", windows))]
     fn report_not_in_game(&mut self) {
         self.pending_restart = None;
         self.suppress_current_endpoint();
@@ -1870,6 +1876,7 @@ impl Dashboard {
         });
     }
 
+    #[cfg(not(feature = "web-ui"))]
     fn show_server(&mut self, ui: &mut egui::Ui) {
         let Some(mut key) = self.selected_server.clone() else {
             return;
@@ -2071,6 +2078,7 @@ impl Dashboard {
         });
     }
 
+    #[cfg(not(feature = "web-ui"))]
     fn memory_controls(&mut self, ui: &mut egui::Ui, key: &str) {
         let remembered = self.server_memory.get(key).cloned();
         if let Some(entry) = &remembered {
@@ -2417,11 +2425,13 @@ impl Dashboard {
         self.overlay_latency().is_some()
     }
 
+    #[cfg(feature = "web-ui")]
     pub(crate) fn match_is_active_for_api(&self, now: Timestamp) -> bool {
         let recording = self.capture.is_some() || self.external.is_some();
         recording && self.match_is_active(now)
     }
 
+    #[cfg(not(feature = "web-ui"))]
     fn live_session_phase(&self, now: Timestamp) -> live_session_ui::Phase {
         let recording = self.capture.is_some() || self.external.is_some();
         if recording && self.match_is_active(now) {
@@ -2431,6 +2441,7 @@ impl Dashboard {
         }
     }
 
+    #[cfg(not(feature = "web-ui"))]
     pub(crate) fn render_session_details(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Session details").size(18.0).strong());
         ui.add_space(8.0);
@@ -2473,6 +2484,7 @@ impl Dashboard {
             });
     }
 
+    #[cfg(not(feature = "web-ui"))]
     fn live(&mut self, ui: &mut egui::Ui) {
         if self.saving.is_some() {
             dashboard_ui::hero(ui, "LIVE SESSION", "Saving session", "");
@@ -2694,6 +2706,7 @@ impl Dashboard {
         self.view == View::Live && self.selected_server.is_none() && self.capture.is_none() && self.external.is_none()
     }
 
+    #[cfg(not(feature = "web-ui"))]
     fn glance_in_game_overlay(&self) -> bool {
         self.glance_mode
             && self.view == View::Live
@@ -2784,6 +2797,7 @@ impl Dashboard {
         });
     }
 
+    #[cfg(not(feature = "web-ui"))]
     fn path_probe_controls(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Path probe targets").strong());
         ui.label(
@@ -2880,6 +2894,7 @@ impl Dashboard {
         });
     }
 
+    #[cfg(not(feature = "web-ui"))]
     fn setup_controls(&mut self, ui: &mut egui::Ui) {
         self.path_probe_controls(ui);
         #[cfg(windows)]
@@ -4495,6 +4510,7 @@ impl Dashboard {
         self.view = View::History;
     }
 
+    #[cfg(not(feature = "web-ui"))]
     fn history(&mut self, ui: &mut egui::Ui) {
         dashboard_ui::hero(
             ui,
@@ -4912,6 +4928,7 @@ impl Dashboard {
         });
     }
 
+    #[cfg(not(feature = "web-ui"))]
     fn map(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("Server locations").size(33.0).strong());
         ui.label(
@@ -5028,6 +5045,8 @@ impl eframe::App for Dashboard {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(not(feature = "web-ui"))]
+        let _ = frame;
         if self.pin_pending {
             self.pin_pending = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pin {

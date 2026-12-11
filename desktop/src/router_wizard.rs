@@ -1,4 +1,5 @@
 use crate::monitor::{self, Settings};
+#[cfg(not(feature = "web-ui"))]
 use eframe::egui::{self, Color32, RichText};
 use std::{
     fs,
@@ -42,9 +43,13 @@ impl Default for RouterWizard {
     }
 }
 
+#[cfg(not(feature = "web-ui"))]
 const MINT: Color32 = Color32::from_rgb(118, 228, 195);
+#[cfg(not(feature = "web-ui"))]
 const MUTED: Color32 = Color32::from_rgb(154, 166, 181);
+#[cfg(not(feature = "web-ui"))]
 const AMBER: Color32 = Color32::from_rgb(255, 196, 120);
+#[cfg(not(feature = "web-ui"))]
 const INK: Color32 = Color32::from_rgb(240, 246, 252);
 
 impl RouterWizard {
@@ -118,6 +123,7 @@ impl RouterWizard {
             .unwrap_or_default();
     }
 
+    #[cfg(not(feature = "web-ui"))]
     pub fn ui(
         &mut self,
         ctx: &egui::Context,

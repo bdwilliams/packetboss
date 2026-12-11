@@ -107,7 +107,7 @@ fn diagnostics(app: &Dashboard, now: Timestamp) -> Vec<Value> {
             .map(|time| format!("{}s ago", (now - time).num_seconds().max(0)))
             .unwrap_or_else(|| "No recent sample".into())
     };
-    let mut rows = vec![
+    let base_rows = vec![
         json!({ "name": "Network probes", "cadence": "2 s", "age": age(app.probes.iter().map(|p| p.time).max()), "status": format!("{} retained samples", app.probes.len()) }),
         json!({ "name": "Router conntrack", "cadence": "4 s", "age": age(app.last_router_observation), "status": app.router_status }),
         json!({ "name": "PC socket discovery", "cadence": "4 s", "age": age(app.last_pc_observation), "status": app.local_discovery_status }),
@@ -118,20 +118,25 @@ fn diagnostics(app: &Dashboard, now: Timestamp) -> Vec<Value> {
     ];
     #[cfg(windows)]
     {
-        rows.push(json!({ "name": "Game overlay OCR", "cadence": "1 s",
-            "age": age(app.cod_ocr_latest.newest_time()), "status": app.cod_ocr_status }));
-        rows.push(json!({ "name": "Windows Packet Monitor", "cadence": "During recording",
-            "age": if app.packet_monitor_elevated { "Running as administrator" } else { "Standard user" },
-            "status": app.packet_monitor_status }));
-        rows.push(json!({ "name": "UDP flow RTT", "cadence": "30 s",
-            "age": age(app.udp_flow_rtt.map(|(time, _, _)| time)),
-            "status": app.udp_flow_rtt.map(|(_, ms, pairs)| format!("{ms:.0} ms · {pairs} pairs")).unwrap_or_else(|| app.udp_rtt_status.clone()) }));
+        let mut rows = base_rows;
+        rows.extend([
+            json!({ "name": "Game overlay OCR", "cadence": "1 s",
+                "age": age(app.cod_ocr_latest.newest_time()), "status": app.cod_ocr_status }),
+            json!({ "name": "Windows Packet Monitor", "cadence": "During recording",
+                "age": if app.packet_monitor_elevated { "Running as administrator" } else { "Standard user" },
+                "status": app.packet_monitor_status }),
+            json!({ "name": "UDP flow RTT", "cadence": "30 s",
+                "age": age(app.udp_flow_rtt.map(|(time, _, _)| time)),
+                "status": app.udp_flow_rtt.map(|(_, ms, pairs)| format!("{ms:.0} ms · {pairs} pairs")).unwrap_or_else(|| app.udp_rtt_status.clone()) }),
+        ]);
+        return rows;
     }
-    rows
+    #[cfg(not(windows))]
+    base_rows
 }
 
 fn settings(app: &Dashboard, now: Timestamp) -> Value {
-    let mut toggles = vec![
+    let base_toggles = vec![
         ("auto-detect", "Auto-detect games", app.auto_detect),
         (
             "router-enrichment",
@@ -148,7 +153,8 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         ("always-on-top", "Always on top", app.pin),
     ];
     #[cfg(windows)]
-    {
+    let toggles = {
+        let mut toggles = base_toggles;
         toggles.extend([
             (
                 "launch-admin",
@@ -171,7 +177,10 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
                 app.full_packet_capture_enabled,
             ),
         ]);
-    }
+        toggles
+    };
+    #[cfg(not(windows))]
+    let toggles = base_toggles;
     let wizard = &app.router_wizard;
     json!({
         "toggles": toggles, "profile": app.game_profile.name(), "game_port": app.game_port,

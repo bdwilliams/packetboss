@@ -83,9 +83,10 @@ Relative file paths resolve under the workspace's work directory. With no file o
 
 ## Build and release
 
-From desktop/, run the following with a current stable Rust toolchain.
+From `desktop/` (there is no `Cargo.toml` in the repository root), run the following with a current stable Rust toolchain:
 
     cargo test --locked
+    cargo run
     cargo build --release --locked
 
 For local Windows testing, run `desktop/build-windows.ps1` from the repository. It updates `dist/PacketBoss.exe` and its SHA-256 checksum in place. Close that copy of PacketBoss before replacing it. Launch the fixed-path copy before enabling **Settings → Start with Windows** to run it automatically when you sign in. The title bar identifies the installed build.
