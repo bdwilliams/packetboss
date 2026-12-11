@@ -91,23 +91,44 @@ fn pktmon(args: &[&str]) -> io::Result<String> {
     Ok(stdout.into_owned())
 }
 
+fn capture_lock() -> io::Result<fs::File> {
+    let directory = dirs::data_local_dir()
+        .ok_or_else(|| io::Error::other("No local app data directory"))?
+        .join("PacketBoss");
+    fs::create_dir_all(&directory)?;
+    let file = fs::OpenOptions::new()
+        .read(true).write(true).create(true).truncate(false)
+        .open(directory.join("packet-monitor.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn owns_packet_filter(filters: &str) -> bool {
+    let rows: Vec<_> = filters.lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|parts| parts.first().is_some_and(|first| first.parse::<u32>().is_ok()))
+        .collect();
+    matches!(rows.as_slice(), [row] if row.as_slice() == ["1", "PacketBoss-CoD", "UDP", "3074"])
+}
+
 fn start_trace(folder: &Path, capacity_mb: &str) -> io::Result<()> {
     let status = pktmon(&["status"])?.to_ascii_lowercase();
-    if !status.contains("not running")
-        && !status.contains("stopped")
-        && !status.contains("not active")
-        && !status.contains("none")
-    {
-        return Err(io::Error::other(format!(
-            "Packet Monitor must be idle. {}",
-            status.trim()
-        )));
+    let idle = ["not running", "stopped", "not active", "none"]
+        .into_iter().any(|word| status.contains(word));
+    let mut filters = pktmon(&["filter", "list"])?;
+    // The application-wide capture lock is held by the caller. An owned filter
+    // with no live PacketBoss capture worker can be left behind by a prior exit.
+    if owns_packet_filter(&filters) {
+        if !idle {
+            pktmon(&["stop"])?;
+        }
+        pktmon(&["filter", "remove"])?;
+        filters = pktmon(&["filter", "list"])?;
+    } else if !idle {
+        return Err(io::Error::other("Another Packet Monitor capture is active."));
     }
-    let filters = pktmon(&["filter", "list"])?;
     if filters.split_whitespace().collect::<Vec<_>>().join(" ") != "Packet Filters: None" {
-        return Err(io::Error::other(
-            "Packet Monitor already has filters configured.",
-        ));
+        return Err(io::Error::other("Packet Monitor already has filters configured."));
     }
     let trace = folder.join("match.etl");
     let trace = trace
@@ -159,6 +180,7 @@ fn finish_trace(folder: &Path) -> io::Result<()> {
 }
 
 fn capture_elevated(folder: &Path, seconds: u64) -> io::Result<()> {
+    let _lock = capture_lock()?;
     start_trace(folder, "16")?;
     thread::sleep(Duration::from_secs(seconds));
     finish_trace(folder)
@@ -182,14 +204,18 @@ impl MatchCapture {
         let (result_tx, result) = mpsc::channel();
         thread::spawn(move || {
             let outcome = (|| {
-                let attempt = fs::create_dir(&folder).and_then(|()| start_trace(&folder, "128"));
+                let attempt = capture_lock().and_then(|lock| {
+                    fs::create_dir(&folder)?;
+                    start_trace(&folder, "128")?;
+                    Ok(lock)
+                });
                 let _ = ready_tx.send(
                     attempt
                         .as_ref()
                         .map(|_| ())
                         .map_err(|error| error.to_string()),
                 );
-                attempt?;
+                let _lock = attempt?;
                 let _ = wait_stop.recv();
                 finish_trace(&folder)?;
                 strongest_flow(&fs::read(folder.join("match.pcapng"))?).ok_or_else(|| {
@@ -524,4 +550,17 @@ fn requires_dominant_two_way_traffic() {
         second.0
     );
     assert!(dominant(BTreeMap::from([(first, (50, 50)), (second, (40, 40))])).is_none());
+}
+
+#[test]
+fn recovers_only_the_lone_packetboss_filter() {
+    let filter = "Packet Filters:
+ # Name Protocol Port
+ 1 PacketBoss-CoD UDP 3074";
+    assert!(owns_packet_filter(filter));
+    assert!(!owns_packet_filter(&format!("{filter}
+ 2 Other UDP 5000")));
+    assert!(!owns_packet_filter(&filter.replace("3074", "5000")));
+    assert!(!owns_packet_filter("Packet Filters:
+ None"));
 }

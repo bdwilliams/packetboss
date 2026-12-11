@@ -24,6 +24,10 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.63] - 2026-12-11
+
+- Serialize Packet Monitor collectors and recover a leftover PacketBoss capture so reopen can check an in-progress match.
+
 ## [3.0.0-alpha.62] - 2026-12-11
 
 - Color collector readiness using fresh OCR readings and direct probe replies, and distinguish waiting, partial OCR, stale probes, and unanswered checks.
