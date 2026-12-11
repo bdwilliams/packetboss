@@ -13,6 +13,9 @@ const APP_JS: &str = include_str!("../../ui/app.js");
 
 #[derive(Debug)]
 pub(crate) enum WebAction {
+    DragWindow,
+    Minimize,
+    Close,
     FinishSession,
     ToggleDetails,
     NavSessions,
@@ -56,6 +59,9 @@ impl LiveWebHost {
                 })
                 .with_ipc_handler(move |request| {
                     let action = match request.body().as_str() {
+                        "drag-window" => Some(WebAction::DragWindow),
+                        "minimize" => Some(WebAction::Minimize),
+                        "close" => Some(WebAction::Close),
                         "finish-session" => Some(WebAction::FinishSession),
                         "toggle-details" => Some(WebAction::ToggleDetails),
                         "nav:sessions" => Some(WebAction::NavSessions),

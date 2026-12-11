@@ -4973,7 +4973,7 @@ impl eframe::App for Dashboard {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         #[cfg(feature = "web-ui")]
         if self.web_live_ui_active() {
-            return [0.0, 0.0, 0.0, 0.0];
+            return egui::Color32::from_rgb(9, 11, 15).to_normalized_gamma_f32();
         }
         egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
     }
@@ -5045,9 +5045,8 @@ impl eframe::App for Dashboard {
                 self.web_live.sync(self, now);
                 match self.web_live.ensure(frame, ctx) {
                     Ok(()) => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(true));
                         while let Some(action) = self.web_live.next_action() {
-                            web_ui::apply_web_action(self, action);
+                            web_ui::dispatch_web_action(ctx, self, action);
                         }
                         return;
                     }
@@ -5057,7 +5056,6 @@ impl eframe::App for Dashboard {
                     }
                 }
             } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(false));
                 self.web_live.hide();
             }
         }

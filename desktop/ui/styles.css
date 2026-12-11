@@ -23,7 +23,7 @@
 html,
 body {
   margin: 0;
-  height: 100%;
+  min-height: 100%;
   background: var(--bg);
   color: var(--body);
   font-family: var(--font);
@@ -31,9 +31,65 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+.window-chrome {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px 0 72px;
+  border-bottom: 1px solid var(--sidebar-line);
+  background: var(--sidebar);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chrome-drag {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--nav-muted);
+  cursor: grab;
+  line-height: 40px;
+}
+
+.chrome-drag:active {
+  cursor: grabbing;
+}
+
+.chrome-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.chrome-btn {
+  width: 30px;
+  height: 26px;
+  border: 1px solid var(--card-border);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--body);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+.chrome-btn:hover {
+  border-color: var(--muted);
+  background: #171b22;
+}
+
+.chrome-close:hover {
+  border-color: #7a3040;
+  background: #3a1520;
+  color: #ffb4bc;
+}
+
 .app {
   display: flex;
-  min-height: 100vh;
+  min-height: calc(100vh - 40px);
 }
 
 .sidebar {
