@@ -331,6 +331,7 @@ struct Dashboard {
     hostname_request: Option<mpsc::Receiver<(Ipv4Addr, Option<String>)>>,
     auto_locate: bool,
     glance_mode: bool,
+    glance_density: glance::GlanceDensity,
     spike_banner: Option<(Timestamp, String, Severity)>,
     location_attempts: BTreeSet<Ipv4Addr>,
     server_message: String,
@@ -411,6 +412,11 @@ impl Dashboard {
         let full_packet_capture_enabled =
             preference_enabled(workspace.as_deref(), "full-packet-capture");
         let glance_mode = preference_enabled(workspace.as_deref(), "glance-mode");
+        let glance_density = workspace
+            .as_ref()
+            .and_then(|root| fs::read_to_string(root.join("work/packetboss-glance-density.txt")).ok())
+            .map(|text| glance::GlanceDensity::from_pref(text.trim()))
+            .unwrap_or_default();
         let pin = preference_enabled(workspace.as_deref(), "always-on-top");
         let router_enrichment = router_enrichment_enabled(workspace.as_deref());
         #[cfg(windows)]
@@ -551,6 +557,7 @@ impl Dashboard {
             hostname_request: None,
             auto_locate,
             glance_mode,
+            glance_density,
             spike_banner: None,
             location_attempts: BTreeSet::new(),
             server_message: String::new(),
@@ -2312,7 +2319,10 @@ impl Dashboard {
             return;
         }
         #[cfg(windows)]
-        if self.capture.is_some() && self.session_game() == "Call of Duty" {
+        if !self.glance_mode
+            && self.capture.is_some()
+            && self.session_game() == "Call of Duty"
+        {
             let quiet = self.cod_match_quiet(monitor::now());
             let (label, color) = if self.manual_cod_match {
                 ("In match · manually confirmed", MINT)
@@ -2507,6 +2517,25 @@ impl Dashboard {
 
     fn is_standby_page(&self) -> bool {
         self.view == View::Live && self.selected_server.is_none() && self.capture.is_none() && self.external.is_none()
+    }
+
+    fn glance_in_game_overlay(&self) -> bool {
+        self.glance_mode
+            && self.view == View::Live
+            && self.selected_server.is_none()
+            && (self.capture.is_some() || self.external.is_some())
+            && self.glance_density != glance::GlanceDensity::Full
+    }
+
+    fn save_glance_density(&mut self) {
+        if let Some(root) = &self.workspace {
+            if let Err(error) = fs::write(
+                root.join("work/packetboss-glance-density.txt"),
+                self.glance_density.to_pref(),
+            ) {
+                self.message = format!("Could not save glance size: {error}");
+            }
+        }
     }
 
     fn window_controls(&mut self, ui: &mut egui::Ui) {
@@ -2706,6 +2735,13 @@ impl Dashboard {
                     self.message = format!("Could not save glance layout preference: {error}");
                 }
             }
+        }
+        if self.glance_mode {
+            ui.indent("glance_density", |ui| {
+                if dashboard_ui::glance_density_picker(ui, &mut self.glance_density) {
+                    self.save_glance_density();
+                }
+            });
         }
         #[cfg(windows)]
         {
@@ -3363,6 +3399,43 @@ impl Dashboard {
         });
     }
 
+    #[cfg(windows)]
+    fn glance_cod_session_bar(&mut self, ui: &mut egui::Ui) {
+        if self.session_game() != "Call of Duty" {
+            return;
+        }
+        let quiet = self.cod_match_quiet(monitor::now());
+        panel()
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Call of Duty session")
+                            .small()
+                            .strong()
+                            .color(MUTED),
+                    );
+                    if ui.button("Not in a game").clicked() {
+                        self.suppress_current_endpoint();
+                        self.add_event(
+                            "Not in a game".into(),
+                            Severity::Info,
+                            "The player reported that this recording was outside a match.".into(),
+                        );
+                        self.finish();
+                    } else if quiet && ui.button("Still in match").clicked() {
+                        self.manual_cod_match = true;
+                        self.add_event(
+                            "Match confirmed by player".into(),
+                            Severity::Info,
+                            "The player confirmed gameplay continued after the router signal went quiet. Recording will continue until finished manually.".into(),
+                        );
+                    }
+                });
+            });
+    }
+
     fn glance_live_dashboard(&mut self, ui: &mut egui::Ui) {
         let now = monitor::now();
         if self
@@ -3401,62 +3474,18 @@ impl Dashboard {
             game_loss_value,
         );
         let (match_label, _) = self.glance_match_label(now);
+        let game = self.session_game();
         let duration = self
             .capture
             .as_ref()
             .map(|capture| format_duration((now - capture.started).num_seconds()))
             .unwrap_or_default();
-        dashboard_ui::glance_header(ui, health, &health_detail, match_label, &duration);
-        ui.add_space(10.0);
-        let mut dismiss_spike = false;
-        let mut copy_spike = false;
-        if let Some((time, message, severity)) = self.spike_banner.clone() {
-            dashboard_ui::glance_spike_banner(
-                ui,
-                time,
-                &message,
-                severity,
-                &mut dismiss_spike,
-                &mut copy_spike,
-            );
-            if copy_spike {
-                ui.ctx().copy_text(self.spike_summary_text());
-                self.message = "Copied spike summary.".into();
-            }
-            if dismiss_spike {
-                self.spike_banner = None;
-            }
-            ui.add_space(10.0);
-        }
-        let game_latency = self.overlay_latency();
-        let game_source = if game_loss.is_some() || game_latency.is_some() {
-            #[cfg(windows)]
-            {
-                if self.cod_ocr_enabled && self.session_game() == "Call of Duty" {
-                    "From Call of Duty overlay"
-                } else {
-                    "Game telemetry"
-                }
-            }
-            #[cfg(not(windows))]
-            {
-                "Game telemetry"
-            }
-        } else if self.reported > 0.0 {
-            "Last marked in-game loss"
-        } else {
-            "Waiting for game readings"
-        };
-        let shown_loss = game_loss
-            .map(|(_, loss)| loss)
-            .or_else(|| (self.reported > 0.0).then_some(f64::from(self.reported)));
-        dashboard_ui::glance_game_row(ui, shown_loss, game_latency, game_source);
-        ui.add_space(8.0);
-        #[cfg(windows)]
-        self.game_capture_health(ui);
-        ui.label(RichText::new("Independent checks · last 15 s").strong().color(MUTED));
-        dashboard_ui::glance_path_row(ui, &path, &self.probes, now);
-        ui.add_space(10.0);
+        let game_ping = self.overlay_latency();
+        let ping_text = format_ms(game_ping);
+        let loss_text = game_loss_value.map_or_else(|| "—".into(), |loss| format!("{loss:.1}%"));
+        let loss_color = game_loss_value
+            .map(|loss| if loss > 0.0 { AMBER } else { MINT })
+            .unwrap_or(MUTED);
         let end = game_loss.map_or(now, |(time, _)| time);
         let (server_rtt, server_source) = self.server_latency_primary(end);
         let server_key = self
@@ -3464,11 +3493,176 @@ impl Dashboard {
             .as_ref()
             .map(Endpoint::key)
             .unwrap_or_else(|| "Waiting for server".into());
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(server_key).monospace().color(MUTED));
-            ui.label(RichText::new(server_rtt).strong());
-            ui.label(RichText::new(server_source).small().color(MUTED));
-        });
+
+        match self.glance_density {
+            glance::GlanceDensity::Compact | glance::GlanceDensity::Minimized => {
+                let minimized = self.glance_density == glance::GlanceDensity::Minimized;
+                let actions = dashboard_ui::glance_overlay_bar(
+                    ui,
+                    minimized,
+                    health,
+                    &ping_text,
+                    &loss_text,
+                    loss_color,
+                    &path,
+                    &server_rtt,
+                    &duration,
+                    &mut self.glance_density,
+                );
+                if actions.density.is_some() {
+                    self.save_glance_density();
+                }
+                if actions.finish_session {
+                    self.suppress_current_endpoint();
+                    self.finish();
+                }
+                if !minimized {
+                    let mut dismiss_spike = false;
+                    let mut copy_spike = false;
+                    if let Some((time, message, severity)) = self.spike_banner.clone() {
+                        ui.add_space(6.0);
+                        dashboard_ui::glance_spike_banner(
+                            ui,
+                            time,
+                            &message,
+                            severity,
+                            &mut dismiss_spike,
+                            &mut copy_spike,
+                        );
+                        if copy_spike {
+                            ui.ctx().copy_text(self.spike_summary_text());
+                            self.message = "Copied spike summary.".into();
+                        }
+                        if dismiss_spike {
+                            self.spike_banner = None;
+                        }
+                    }
+                    #[cfg(windows)]
+                    {
+                        ui.add_space(6.0);
+                        self.glance_cod_session_bar(ui);
+                    }
+                }
+                return;
+            }
+            glance::GlanceDensity::Full => {}
+        }
+
+        if dashboard_ui::glance_density_picker(ui, &mut self.glance_density) {
+            self.save_glance_density();
+        }
+        ui.add_space(6.0);
+        let page_h = ui.available_height().max(420.0);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), page_h),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                ui.set_width(ui.available_width());
+                let content_w = ui.available_width().min(960.0);
+                ui.allocate_ui_with_layout(
+                    vec2(content_w, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(content_w);
+                        ui.add_space(ui.available_height() * 0.04);
+                        dashboard_ui::glance_status_card(
+                            ui,
+                            health,
+                            &health_detail,
+                            match_label,
+                            &duration,
+                            game,
+                            true,
+                        );
+                        ui.add_space(12.0);
+                        let mut dismiss_spike = false;
+                        let mut copy_spike = false;
+                        if let Some((time, message, severity)) = self.spike_banner.clone() {
+                            dashboard_ui::glance_spike_banner(
+                                ui,
+                                time,
+                                &message,
+                                severity,
+                                &mut dismiss_spike,
+                                &mut copy_spike,
+                            );
+                            if copy_spike {
+                                ui.ctx().copy_text(self.spike_summary_text());
+                                self.message = "Copied spike summary.".into();
+                            }
+                            if dismiss_spike {
+                                self.spike_banner = None;
+                            }
+                            ui.add_space(10.0);
+                        }
+                        #[cfg(windows)]
+                        self.glance_cod_session_bar(ui);
+                        #[cfg(windows)]
+                        if self.session_game() == "Call of Duty" {
+                            ui.add_space(8.0);
+                        }
+                        dashboard_ui::glance_metric_grid_sized(
+                            ui,
+                            &[
+                                ("Game ping", ping_text.as_str(), MINT),
+                                ("Game loss", loss_text.as_str(), loss_color),
+                            ],
+                            48.0,
+                        );
+                        ui.add_space(14.0);
+                        let wide = ui.available_width() >= 520.0;
+                        if wide {
+                            ui.horizontal_top(|ui| {
+                                let gap = ui.spacing().item_spacing.x;
+                                let w = (ui.available_width() - gap) * 0.55;
+                                ui.allocate_ui_with_layout(
+                                    vec2(w.max(240.0), 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_width(w.max(240.0));
+                                        dashboard_ui::glance_path_row_sized(ui, &path, true);
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    vec2(ui.available_width(), 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_width(ui.available_width());
+                                        dashboard_ui::glance_server_card_sized(
+                                            ui,
+                                            &server_key,
+                                            &server_rtt,
+                                            &server_source,
+                                            46.0,
+                                        );
+                                        #[cfg(windows)]
+                                        if self.session_game() == "Call of Duty" {
+                                            ui.add_space(8.0);
+                                            self.game_capture_health(ui);
+                                        }
+                                    },
+                                );
+                            });
+                        } else {
+                            dashboard_ui::glance_path_row_sized(ui, &path, true);
+                            ui.add_space(10.0);
+                            dashboard_ui::glance_server_card_sized(
+                                ui,
+                                &server_key,
+                                &server_rtt,
+                                &server_source,
+                                46.0,
+                            );
+                            #[cfg(windows)]
+                            if self.session_game() == "Call of Duty" {
+                                ui.add_space(8.0);
+                                self.game_capture_health(ui);
+                            }
+                        }
+                    },
+                );
+            },
+        );
         ui.add_space(8.0);
         let recent: Vec<_> = self
             .notes
@@ -3487,16 +3681,22 @@ impl Dashboard {
                 self.packet_monitor_controls(ui);
                 ui.add_space(12.0);
                 self.telemetry(ui);
+                egui::CollapsingHeader::new("Server map").show(ui, |ui| self.live_server_map(ui));
+                ui.add_space(12.0);
+                egui::CollapsingHeader::new("Endpoint details").show(ui, |ui| {
+                    self.session_header(ui);
+                    self.live_server(ui);
+                });
             });
     }
 
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
-        self.network_kpis(ui, monitor::now());
-        ui.add_space(10.0);
         if self.glance_mode {
             self.glance_live_dashboard(ui);
             return;
         }
+        self.network_kpis(ui, monitor::now());
+        ui.add_space(10.0);
         dashboard_ui::page_heading(ui, &format!("{} · Live session", self.session_game()));
         egui::CollapsingHeader::new("Game and network details").show(ui, |ui| {
             self.connection_comparison(ui);
@@ -4628,9 +4828,12 @@ impl eframe::App for Dashboard {
         if ctx.input(|input| input.viewport().minimized == Some(true)) {
             return;
         }
-        self.navigation(ctx);
+        let glance_overlay = self.glance_in_game_overlay();
+        if !glance_overlay {
+            self.navigation(ctx);
+        }
         let standby = self.is_standby_page();
-        if !standby {
+        if !standby && !glance_overlay {
         egui::TopBottomPanel::bottom("controls")
             .frame(Frame::new().fill(PANEL).inner_margin(12))
             .show(ctx, |ui| {
@@ -4669,15 +4872,32 @@ impl eframe::App for Dashboard {
                 }
             });
         }
+        let in_live_session =
+            self.view == View::Live && (self.capture.is_some() || self.external.is_some());
+        let live_margin = if glance_overlay {
+            egui::Margin::symmetric(6, 4)
+        } else if in_live_session && self.glance_mode {
+            egui::Margin::symmetric(14, 10)
+        } else if standby {
+            egui::Margin::symmetric(16, 12)
+        } else {
+            egui::Margin::symmetric(20, 16)
+        };
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(if standby { Color32::from_rgb(16, 19, 24) } else { BACKGROUND })
-                    .inner_margin(egui::Margin::symmetric(20, 16)),
+                    .fill(if standby {
+                        Color32::from_rgb(16, 19, 24)
+                    } else if glance_overlay {
+                        Color32::from_rgb(8, 14, 22)
+                    } else {
+                        BACKGROUND
+                    })
+                    .inner_margin(live_margin),
             )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, if in_live_session { 6.0 } else { 8.0 });
+                let mut show_view = |ui: &mut egui::Ui| {
                     if self.selected_server.is_some() {
                         self.show_server(ui);
                         return;
@@ -4697,7 +4917,12 @@ impl eframe::App for Dashboard {
                             self.manual_recording(ui);
                         }
                     }
-                });
+                };
+                if glance_overlay {
+                    show_view(ui);
+                } else {
+                    egui::ScrollArea::vertical().show(ui, show_view);
+                }
             });
     }
 }

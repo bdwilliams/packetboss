@@ -26,6 +26,16 @@ Glance mode is the default live layout for an at-a-glance read while gaming. Inv
 - **Down** — misses ≥ ⅔ of samples (minimum 1 sample).
 - **No data** — 0 samples.
 
+## Glance sizes
+
+| Size | Use |
+|------|-----|
+| **Full** | Large typography; fills the window for a second monitor. |
+| **Compact** | Single essentials bar (health, ping, loss, path lights, server RTT, Finish). Hides nav and footer. |
+| **Minimized** | Thinnest strip for corner overlay while playing. **Expand** / **Bar** / **Finish** on the bar. |
+
+Persisted in `work/packetboss-glance-density.txt` (`full` default). Switch during a live session via **Glance size** on the full layout or the bar buttons.
+
 ## Settings
 
 - **Glance layout (second monitor)** — `work/packetboss-glance-mode.txt` (`true` default).

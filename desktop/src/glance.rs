@@ -1,5 +1,57 @@
 use crate::monitor::{self, Burst, Probe, Severity};
 use eframe::egui::Color32;
+use std::str::FromStr;
+
+/// How much of the window the in-game glance layout uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GlanceDensity {
+    #[default]
+    Full,
+    Compact,
+    Minimized,
+}
+
+impl GlanceDensity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::Compact => "Compact",
+            Self::Minimized => "Minimized",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Full => "Large readout for a second monitor",
+            Self::Compact => "One-bar essentials while gaming",
+            Self::Minimized => "Thin strip · smallest footprint",
+        }
+    }
+
+    pub fn from_pref(text: &str) -> Self {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "compact" | "collapsed" | "bar" => Self::Compact,
+            "minimized" | "minimal" | "mini" => Self::Minimized,
+            _ => Self::Full,
+        }
+    }
+
+    pub fn to_pref(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Compact => "compact",
+            Self::Minimized => "minimized",
+        }
+    }
+}
+
+impl FromStr for GlanceDensity {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(Self::from_pref(text))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathLight {
@@ -59,6 +111,8 @@ pub struct PathSnapshot {
     pub router: PathLight,
     pub isp: PathLight,
     pub public: PathLight,
+    /// `(missed, total)` for ISP first hop and upstream probes in the window.
+    pub isp_hops: [(usize, usize); 2],
 }
 
 pub fn path_light(missed: usize, total: usize) -> PathLight {
@@ -95,6 +149,7 @@ pub fn path_snapshot(probes: &[Probe], end: monitor::Timestamp, seconds: i64) ->
         router: path_light(counts[0].0, counts[0].1),
         isp: path_light(counts[1].0 + counts[2].0, counts[1].1 + counts[2].1),
         public: path_light(counts[3].0, counts[3].1),
+        isp_hops: [(counts[1].0, counts[1].1), (counts[2].0, counts[2].1)],
     }
 }
 
@@ -186,6 +241,7 @@ mod tests {
             router: PathLight::Down,
             isp: PathLight::Ok,
             public: PathLight::Down,
+            isp_hops: [(0, 1), (0, 1)],
         };
         let (health, _) = compute_health(&path, false, true, None, false, None);
         assert_eq!(health, GlanceHealth::Spike);
@@ -197,6 +253,7 @@ mod tests {
             router: PathLight::Ok,
             isp: PathLight::Unknown,
             public: PathLight::Ok,
+            isp_hops: [(0, 0), (0, 0)],
         };
         let (health, _) = compute_health(&path, false, false, None, false, None);
         assert_eq!(health, GlanceHealth::Watch);
@@ -209,5 +266,18 @@ mod tests {
             Severity::Warning
         ));
         assert!(!event_is_spike_worthy("Game detected", Severity::Info));
+    }
+
+    #[test]
+    fn glance_density_pref() {
+        assert_eq!(
+            GlanceDensity::from_pref("compact"),
+            GlanceDensity::Compact
+        );
+        assert_eq!(
+            GlanceDensity::from_pref("minimized"),
+            GlanceDensity::Minimized
+        );
+        assert_eq!(GlanceDensity::from_pref("full"), GlanceDensity::Full);
     }
 }

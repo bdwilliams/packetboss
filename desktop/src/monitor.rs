@@ -1063,7 +1063,6 @@ impl Burst {
         }
     }
 
-    #[cfg(any(windows, test))]
     pub fn is_loss(self) -> bool {
         self != Self::LatencyIncrease
     }

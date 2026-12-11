@@ -3,7 +3,7 @@ use super::{
     MINT, MUTED, PANEL, RED, TEAL,
 };
 use monitor::Severity;
-use eframe::egui::{self, vec2, Color32, RichText, Stroke};
+use eframe::egui::{self, vec2, Align, Color32, Layout, RichText, Stroke};
 
 pub(super) fn page_heading(ui: &mut egui::Ui, title: &str) {
     ui.horizontal_wrapped(|ui| {
@@ -104,15 +104,120 @@ pub fn glance_header(
     detail: &str,
     match_label: &str,
     duration: &str,
+    game: &str,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(health.label()).size(38.0).strong().color(health.color()));
-        ui.label(RichText::new(match_label).size(18.0).strong().color(MUTED));
-        if !duration.is_empty() {
-            ui.label(RichText::new(duration).monospace().color(TEAL));
+    glance_status_card(ui, health, detail, match_label, duration, game, false);
+}
+
+pub fn glance_status_card(
+    ui: &mut egui::Ui,
+    health: glance::GlanceHealth,
+    detail: &str,
+    match_label: &str,
+    duration: &str,
+    game: &str,
+    hero: bool,
+) {
+    let accent = health.color();
+    let health_size = if hero { 76.0 } else { 56.0 };
+    let duration_size = if hero { 38.0 } else { 30.0 };
+    panel()
+        .inner_margin(egui::Margin::symmetric(if hero { 22 } else { 18 }, if hero { 18 } else { 14 }))
+        .fill(Color32::from_rgb(16, 28, 38))
+        .stroke(Stroke::new(1.5_f32, accent.gamma_multiply(0.45)))
+        .corner_radius(12)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(
+                        RichText::new(health.label())
+                            .size(health_size)
+                            .strong()
+                            .color(accent),
+                    );
+                    ui.label(
+                        RichText::new(detail)
+                            .size(if hero { 17.0 } else { 15.0 })
+                            .color(MUTED),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if !duration.is_empty() {
+                            ui.label(
+                                RichText::new(duration)
+                                    .size(duration_size)
+                                    .monospace()
+                                    .color(TEAL),
+                            );
+                        }
+                        ui.label(
+                            RichText::new(match_label)
+                                .size(if hero { 20.0 } else { 17.0 })
+                                .strong()
+                                .color(INK),
+                        );
+                        ui.label(RichText::new(game).small().color(MUTED));
+                    });
+                });
+            });
+        });
+}
+
+pub fn glance_metric_grid(ui: &mut egui::Ui, metrics: &[(&str, &str, Color32)]) {
+    glance_metric_grid_sized(ui, metrics, 26.0);
+}
+
+pub fn glance_metric_grid_sized(ui: &mut egui::Ui, metrics: &[(&str, &str, Color32)], value_size: f32) {
+    if metrics.is_empty() {
+        return;
+    }
+    let cols = metrics.len().clamp(1, 4);
+    ui.columns(cols, |columns| {
+        for (column, (label, value, color)) in columns.iter_mut().zip(metrics.iter()) {
+            standby_panel()
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(column, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(*label).small().color(MUTED));
+                    ui.label(RichText::new(*value).size(value_size).strong().color(*color));
+                });
         }
     });
-    ui.label(RichText::new(detail).color(MUTED));
+}
+
+pub fn glance_server_card(
+    ui: &mut egui::Ui,
+    endpoint: &str,
+    rtt: &str,
+    source: &str,
+) {
+    glance_server_card_sized(ui, endpoint, rtt, source, 36.0);
+}
+
+pub fn glance_server_card_sized(
+    ui: &mut egui::Ui,
+    endpoint: &str,
+    rtt: &str,
+    source: &str,
+    rtt_size: f32,
+) {
+    panel()
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("Server path").small().strong().color(MUTED));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(rtt).size(rtt_size).strong().color(MINT));
+                ui.label(RichText::new(source).color(MUTED));
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new(endpoint).monospace().color(INK));
+        });
 }
 
 pub fn glance_spike_banner(
@@ -266,6 +371,262 @@ pub fn glance_path_row(ui: &mut egui::Ui, path: &glance::PathSnapshot, probes: &
             ui.label(RichText::new(format!("Public · {detail}")).small().color(AMBER));
         }
     });
+}
+
+fn glance_path_tile(ui: &mut egui::Ui, label: &str, light: glance::PathLight) {
+    standby_panel()
+        .inner_margin(egui::Margin::symmetric(8, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let (dot, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 7.0, light.color());
+                ui.label(RichText::new(label).strong().color(MUTED));
+                ui.label(RichText::new(light.label()).size(15.0).strong().color(light.color()));
+            });
+        });
+}
+
+pub fn glance_path_dots(ui: &mut egui::Ui, path: &glance::PathSnapshot, dot_radius: f32) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        for (label, light) in [
+            ("Router", path.router),
+            ("ISP", path.isp),
+            ("Public", path.public),
+        ] {
+            ui.horizontal(|ui| {
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), dot_radius, light.color());
+                ui.label(RichText::new(label).small().color(MUTED));
+                resp.on_hover_text(format!("{} · {}", label, light.label()));
+            });
+        }
+    });
+}
+
+pub fn glance_density_picker(ui: &mut egui::Ui, density: &mut glance::GlanceDensity) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Glance size").small().strong().color(MUTED));
+        for option in [
+            glance::GlanceDensity::Full,
+            glance::GlanceDensity::Compact,
+            glance::GlanceDensity::Minimized,
+        ] {
+            let selected = *density == option;
+            if ui
+                .selectable_label(selected, option.label())
+                .on_hover_text(option.detail())
+                .clicked()
+                && !selected
+            {
+                *density = option;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+pub fn glance_path_row_compact(ui: &mut egui::Ui, path: &glance::PathSnapshot) {
+    glance_path_row_sized(ui, path, false);
+}
+
+pub fn glance_path_row_sized(ui: &mut egui::Ui, path: &glance::PathSnapshot, hero: bool) {
+    ui.label(
+        RichText::new("Independent path checks · last 15 s")
+            .small()
+            .strong()
+            .color(MUTED),
+    );
+    ui.add_space(6.0);
+    if hero {
+        ui.columns(3, |columns| {
+            for (column, (label, light)) in columns.iter_mut().zip([
+                ("Router", path.router),
+                ("ISP", path.isp),
+                ("Public", path.public),
+            ]) {
+                standby_panel()
+                    .inner_margin(egui::Margin::symmetric(10, 16))
+                    .show(column, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.vertical_centered(|ui| {
+                            let (dot, _) =
+                                ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 10.0, light.color());
+                            ui.label(RichText::new(label).strong().color(MUTED));
+                            ui.label(
+                                RichText::new(light.label())
+                                    .size(22.0)
+                                    .strong()
+                                    .color(light.color()),
+                            );
+                        });
+                    });
+            }
+        });
+    } else {
+        ui.columns(3, |columns| {
+            glance_path_tile(&mut columns[0], "Router", path.router);
+            glance_path_tile(&mut columns[1], "ISP", path.isp);
+            glance_path_tile(&mut columns[2], "Public", path.public);
+        });
+    }
+    if matches!(path.isp, glance::PathLight::Degraded | glance::PathLight::Down) {
+        ui.add_space(6.0);
+        let describe = |(misses, total)| {
+            if total == 0 {
+                "no samples".into()
+            } else {
+                format!("{misses}/{total} missed")
+            }
+        };
+        ui.label(
+            RichText::new(format!(
+                "ISP detail · First hop {} · Upstream {}",
+                describe(path.isp_hops[0]),
+                describe(path.isp_hops[1]),
+            ))
+            .small()
+            .color(AMBER),
+        );
+        if path.public == glance::PathLight::Ok {
+            ui.label(
+                RichText::new(
+                    "Public targets replied; the ISP hop may be rate-limiting ICMP to itself.",
+                )
+                .small()
+                .color(MUTED),
+            );
+        }
+    }
+}
+
+pub struct GlanceOverlayActions {
+    pub density: Option<glance::GlanceDensity>,
+    pub finish_session: bool,
+}
+
+pub fn glance_overlay_bar(
+    ui: &mut egui::Ui,
+    minimized: bool,
+    health: glance::GlanceHealth,
+    ping: &str,
+    loss: &str,
+    loss_color: Color32,
+    path: &glance::PathSnapshot,
+    server_rtt: &str,
+    duration: &str,
+    density: &mut glance::GlanceDensity,
+) -> GlanceOverlayActions {
+    let accent = health.color();
+    let mut actions = GlanceOverlayActions {
+        density: None,
+        finish_session: false,
+    };
+    let margin = if minimized {
+        egui::Margin::symmetric(10, 6)
+    } else {
+        egui::Margin::symmetric(12, 10)
+    };
+    panel()
+        .inner_margin(margin)
+        .fill(Color32::from_rgb(14, 24, 34))
+        .stroke(Stroke::new(1.5_f32, accent.gamma_multiply(0.5)))
+        .corner_radius(10)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let health_size = if minimized { 28.0 } else { 40.0 };
+                ui.label(
+                    RichText::new(health.label())
+                        .size(health_size)
+                        .strong()
+                        .color(accent),
+                );
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new("Ping").small().color(MUTED));
+                    ui.label(
+                        RichText::new(ping)
+                            .size(if minimized { 20.0 } else { 26.0 })
+                            .strong()
+                            .color(MINT),
+                    );
+                });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new("Loss").small().color(MUTED));
+                    ui.label(
+                        RichText::new(loss)
+                            .size(if minimized { 20.0 } else { 26.0 })
+                            .strong()
+                            .color(loss_color),
+                    );
+                });
+                if !minimized {
+                    ui.separator();
+                    glance_path_dots(ui, path, 5.0);
+                } else {
+                    ui.horizontal(|ui| {
+                        for light in [path.router, path.isp, path.public] {
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+                            ui.painter()
+                                .circle_filled(rect.center(), 4.0, light.color());
+                        }
+                    });
+                }
+                if !minimized {
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(RichText::new("Server").small().color(MUTED));
+                        ui.label(RichText::new(server_rtt).size(22.0).strong().color(TEAL));
+                    });
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Finish").strong().color(BACKGROUND),
+                            )
+                            .fill(RED.gamma_multiply(0.85)),
+                        )
+                        .clicked()
+                    {
+                        actions.finish_session = true;
+                    }
+                    if ui.button(if minimized { "Expand" } else { "Full" }).clicked() {
+                        actions.density = Some(glance::GlanceDensity::Full);
+                        *density = glance::GlanceDensity::Full;
+                    } else if ui.button(if minimized { "Bar" } else { "Minimize" }).clicked() {
+                        let next = if minimized {
+                            glance::GlanceDensity::Compact
+                        } else {
+                            glance::GlanceDensity::Minimized
+                        };
+                        actions.density = Some(next);
+                        *density = next;
+                    }
+                    if !duration.is_empty() && !minimized {
+                        ui.label(
+                            RichText::new(duration)
+                                .monospace()
+                                .size(18.0)
+                                .color(MUTED),
+                        );
+                    }
+                });
+            });
+        });
+    actions
 }
 
 pub(super) fn internet_probe_readings(
@@ -559,25 +920,50 @@ impl Dashboard {
         };
         let can_start = self.settings.is_some() && self.probe_engine.is_some() && self.saving.is_none();
         let mut confirm = false;
-        ui.horizontal(|ui| {
-            let (dot, _) = ui.allocate_exact_size(vec2(18.0, 28.0), egui::Sense::hover());
-            ui.painter().circle_filled(dot.center(), 5.0, if self.probe_engine.is_some() { MINT } else { AMBER });
-            let button_width = 130.0;
-            let reserved = if game_open { button_width + ui.spacing().item_spacing.x } else { 0.0 };
-            let width = (ui.available_width() - reserved).max(0.0);
-            ui.allocate_ui_with_layout(vec2(width, 50.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(egui::Label::new(RichText::new(title).size(29.0).strong()).truncate());
-                ui.add(egui::Label::new(RichText::new(subtitle).color(MUTED)).truncate());
+        let probe_ok = self.probe_engine.is_some();
+        let accent = if probe_ok { MINT } else { AMBER };
+        standby_panel()
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.35)))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.label(
+                            RichText::new(if probe_ok { "READY" } else { "SETUP" })
+                                .size(13.0)
+                                .strong()
+                                .color(accent),
+                        );
+                        ui.label(RichText::new(title).size(28.0).strong());
+                        ui.label(RichText::new(subtitle).color(MUTED));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if game_open {
+                            confirm = ui
+                                .add_enabled(
+                                    can_start,
+                                    egui::Button::new(
+                                        RichText::new("I’m in a match")
+                                            .strong()
+                                            .color(BACKGROUND),
+                                    )
+                                    .min_size(vec2(140.0, 36.0))
+                                    .fill(MINT),
+                                )
+                                .on_hover_text(
+                                    "Start recording and keep it open until you finish the session.",
+                                )
+                                .clicked();
+                        } else {
+                            let (dot, _) =
+                                ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 5.0, accent);
+                        }
+                    });
+                });
             });
-            if game_open {
-                confirm = ui.add_enabled(can_start,
-                    egui::Button::new(RichText::new("I’m in a match").strong().color(BACKGROUND))
-                        .min_size(vec2(button_width, 32.0)).fill(MINT)
-                ).on_hover_text("Start recording and keep it open until you finish the session.").clicked();
-            }
-        });
         #[cfg(windows)]
         if game_open {
             if let Some((_, phase)) = self.cod_ocr_phase.filter(|(time, _)| {
@@ -598,11 +984,11 @@ impl Dashboard {
                 return;
             }
         }
-        ui.add_space(12.0);
+        ui.add_space(10.0);
         self.network_kpis(ui, now);
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         self.readiness(ui, true);
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         standby_panel().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.collapsing("Collector details", |ui| {
