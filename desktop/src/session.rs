@@ -89,6 +89,7 @@ fn discover_unix(
     Ok(result)
 }
 
+#[cfg(windows)]
 fn parse_discovery_output(text: &str) -> LocalDiscovery {
     let mut result = LocalDiscovery::default();
     for line in text.lines() {
