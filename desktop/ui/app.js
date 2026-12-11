@@ -132,15 +132,17 @@ function applyPayload(data) {
   renderPaths(data.paths);
 
   const standby = $("standby-banner");
-  if (standby) standby.hidden = !data.standby;
+  if (standby) standby.hidden = !(data.standby && !match);
 
   const eventBanner = $("event-banner");
   if (eventBanner) {
-    if (data.recent_event) {
-      eventBanner.hidden = false;
+    const showEvent =
+      match && data.recent_event && (data.recent_event.body || "").trim().length > 0;
+    eventBanner.hidden = !showEvent;
+    if (showEvent) {
       setText("event-body", data.recent_event.body);
     } else {
-      eventBanner.hidden = true;
+      setText("event-body", "");
     }
   }
 
@@ -163,13 +165,10 @@ async function poll() {
 function wireControls() {
   const beginDrag = (event) => {
     if (event.button !== 0) return;
-    if (event.target.closest("button, .chrome-controls, .header-actions")) return;
+    if (event.target.closest("button, .header-actions")) return;
     post("drag-window");
   };
-  $("window-chrome")?.addEventListener("mousedown", beginDrag);
   document.querySelector(".page-header")?.addEventListener("mousedown", beginDrag);
-  $("btn-minimize")?.addEventListener("click", () => post("minimize"));
-  $("btn-close")?.addEventListener("click", () => post("close"));
   $("btn-finish")?.addEventListener("click", () => post("finish-session"));
   $("btn-details")?.addEventListener("click", () => post("toggle-details"));
   document.querySelectorAll(".nav-item[data-nav]").forEach((btn) => {

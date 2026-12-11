@@ -86,7 +86,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         packetboss_checks,
         paths,
         standby: !match_active,
-        recent_event: recent_event(app),
+        recent_event: recent_event(app, match_active),
         chart,
         monitoring_active: app.probe_engine.is_some(),
     }
@@ -291,7 +291,10 @@ fn chart_payload(app: &Dashboard, now: Timestamp, match_active: bool) -> ChartPa
     }
 }
 
-fn recent_event(app: &Dashboard) -> Option<RecentEvent> {
+fn recent_event(app: &Dashboard, match_active: bool) -> Option<RecentEvent> {
+    if !match_active {
+        return None;
+    }
     let event = app.notes.iter().find(|event| {
         glance::event_is_spike_worthy(&event.summary, event.severity)
             || event.summary.contains("Game-reported")

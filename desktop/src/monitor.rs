@@ -555,13 +555,17 @@ pub fn tcp_time(address: Ipv4Addr, port: u16) -> Option<f64> {
 }
 
 pub fn quiet(program: &str) -> Command {
-    let mut command = Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut command = Command::new(program);
         command.creation_flags(0x08000000);
+        command
     }
-    command
+    #[cfg(not(windows))]
+    {
+        Command::new(program)
+    }
 }
 
 #[cfg(windows)]

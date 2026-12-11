@@ -208,6 +208,7 @@ struct ServerProbeSample {
 }
 
 struct Dashboard {
+    #[allow(dead_code)]
     icon: Option<egui::TextureHandle>,
     workspace: Option<PathBuf>,
     settings: Option<monitor::Settings>,
@@ -2357,7 +2358,7 @@ impl Dashboard {
         });
     }
 
-    fn match_is_active(&self, now: Timestamp) -> bool {
+    fn match_is_active(&self, _now: Timestamp) -> bool {
         if self.manual_cod_match {
             return true;
         }
@@ -3588,7 +3589,7 @@ impl Dashboard {
         }
     }
 
-    fn glance_match_label(&self, time: Timestamp) -> (&'static str, Color32) {
+    fn glance_match_label(&self, _time: Timestamp) -> (&'static str, Color32) {
         if self.manual_cod_match {
             return ("In match", MINT);
         }
@@ -3887,6 +3888,7 @@ impl Dashboard {
             });
     }
 
+    #[allow(dead_code)]
     fn active_dashboard(&mut self, ui: &mut egui::Ui) {
         if self.glance_mode {
             self.glance_live_dashboard(ui);
@@ -3993,7 +3995,7 @@ impl Dashboard {
                                 .on_hover_text(&self.server_message);
                             }
                         }
-                        let target = LatencyTarget::from_key(&endpoint.key(), &endpoint.transport);
+                        let _target = LatencyTarget::from_key(&endpoint.key(), &endpoint.transport);
                         let (latency, source) = self.server_latency_for_map();
                         ui.label(format!("Server RTT · {latency} ({source})"));
                     } else {

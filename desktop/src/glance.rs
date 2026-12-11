@@ -185,7 +185,6 @@ pub fn compute_health(
                 )
             }
             None => "Path probes degraded on router and internet.".into(),
-            _ => "Network spike detected.".into(),
         };
         return (GlanceHealth::Spike, detail);
     }
