@@ -1,6 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(any(windows, test))]
 mod alerts;
 mod archive;
 #[cfg(windows)]
@@ -289,9 +288,7 @@ struct Dashboard {
     event_filter: Option<Severity>,
     desktop_alerts: bool,
     pending_attention: bool,
-    #[cfg(windows)]
     audio_alerts: bool,
-    #[cfg(windows)]
     audio_gate: alerts::AudioGate,
     router_status: String,
     router_online: Option<bool>,
@@ -403,7 +400,6 @@ impl Dashboard {
             .and_then(|value| value.isp_upstream)
             .map(|address| address.to_string())
             .unwrap_or_default();
-        #[cfg(windows)]
         let audio_alerts = preference_enabled(workspace.as_deref(), "audio-alerts");
         let desktop_alerts = preference_enabled(workspace.as_deref(), "desktop-alerts");
         #[cfg(windows)]
@@ -510,9 +506,7 @@ impl Dashboard {
             event_filter: None,
             desktop_alerts,
             pending_attention: false,
-            #[cfg(windows)]
             audio_alerts,
-            #[cfg(windows)]
             audio_gate: alerts::AudioGate::default(),
             router_status: String::new(),
             router_online: None,
@@ -1155,7 +1149,6 @@ impl Dashboard {
             if self.desktop_alerts && alert_during_session {
                 self.pending_attention = true;
             }
-            #[cfg(windows)]
             if self.audio_gate.allow(
                 self.audio_alerts,
                 alert_during_session,
@@ -2773,18 +2766,24 @@ impl Dashboard {
                     }
                 }
             }
-            #[cfg(windows)]
+            if ui
+                .checkbox(&mut self.audio_alerts, "Audible loss alerts")
+                .on_hover_text(
+                    "Plays the PacketBoss chime when a new probe or game-reported loss event occurs during a capture.",
+                )
+                .changed()
             {
-                if ui.checkbox(&mut self.audio_alerts, "Audible loss alerts")
-                    .on_hover_text("Plays the PacketBoss chime when a new probe or game-reported loss event occurs during a capture.").changed()
-                {
-                    if let Some(root) = &self.workspace {
-                        if let Err(error) = fs::write(root.join("work/packetboss-audio-alerts.txt"), self.audio_alerts.to_string()) {
-                            self.message = format!("Could not save sound preference: {error}");
-                        }
+                if let Some(root) = &self.workspace {
+                    if let Err(error) = fs::write(
+                        root.join("work/packetboss-audio-alerts.txt"),
+                        self.audio_alerts.to_string(),
+                    ) {
+                        self.message = format!("Could not save sound preference: {error}");
                     }
                 }
-                if ui.button("Test sound").clicked() { alerts::play_loss_alert(); }
+            }
+            if ui.button("Test sound").clicked() {
+                alerts::play_loss_alert();
             }
         });
     }
