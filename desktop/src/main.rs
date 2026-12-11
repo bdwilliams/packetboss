@@ -343,9 +343,7 @@ struct Dashboard {
     glance_mode: bool,
     glance_density: glance::GlanceDensity,
     live_session_details: bool,
-    #[cfg(feature = "web-ui")]
-    web_ui_enabled: bool,
-    #[cfg(feature = "web-ui")]
+    #[cfg(any(windows, feature = "web-ui"))]
     web_live: web_ui::LiveWebHost,
     spike_banner: Option<(Timestamp, String, Severity)>,
     location_attempts: BTreeSet<Ipv4Addr>,
@@ -428,8 +426,6 @@ impl Dashboard {
         let full_packet_capture_enabled =
             preference_enabled(workspace.as_deref(), "full-packet-capture");
         let glance_mode = preference_enabled(workspace.as_deref(), "glance-mode");
-        #[cfg(feature = "web-ui")]
-        let web_ui_enabled = web_ui::preference_enabled(workspace.as_deref());
         let glance_density = workspace
             .as_ref()
             .and_then(|root| fs::read_to_string(root.join("work/packetboss-glance-density.txt")).ok())
@@ -584,9 +580,7 @@ impl Dashboard {
             glance_mode,
             glance_density,
             live_session_details: false,
-            #[cfg(feature = "web-ui")]
-            web_ui_enabled,
-            #[cfg(feature = "web-ui")]
+            #[cfg(any(windows, feature = "web-ui"))]
             web_live: web_ui::LiveWebHost::new(),
             spike_banner: None,
             location_attempts: BTreeSet::new(),
@@ -1470,7 +1464,7 @@ impl Dashboard {
         let (sender, receiver) = mpsc::channel();
         self.packet_monitor_request = Some(receiver);
         self.packet_monitor_status = status.into();
-        let confirm_match = stamp.is_empty() || self.cod_hud_session;
+        let confirm_match = stamp.is_empty() || (self.cod_hud_session && self.packet_monitor_elevated);
         std::thread::spawn(move || {
             let result = if confirm_match {
                 packet_monitor::confirm_match(&folder)
@@ -1665,6 +1659,47 @@ impl Dashboard {
             .as_ref()
             .map(|session| session.endpoint.key())
             .or_else(|| self.candidate.as_ref().map(Endpoint::key));
+    }
+
+    #[cfg(windows)]
+    fn can_confirm_cod_match(&self) -> bool {
+        self.cod_running == Some(true)
+            && matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
+            && self.capture.is_none()
+            && self.external.is_none()
+            && self.saving.is_none()
+            && self.settings.is_some()
+            && self.probe_engine.is_some()
+            && !self.close_after_save
+    }
+
+    #[cfg(windows)]
+    fn confirm_cod_match(&mut self) -> bool {
+        if !self.can_confirm_cod_match() {
+            return false;
+        }
+        self.start();
+        if self.capture.is_none() {
+            return false;
+        }
+        self.manual_cod_match = true;
+        self.add_event(
+            "Match manually confirmed".into(),
+            Severity::Info,
+            "Recording began at the player's request. Waiting for evidence to identify the server.".into(),
+        );
+        true
+    }
+
+    fn report_not_in_game(&mut self) {
+        self.pending_restart = None;
+        self.suppress_current_endpoint();
+        self.add_event(
+            "Not in a game".into(),
+            Severity::Info,
+            "The player reported that this recording was outside a match.".into(),
+        );
+        self.finish();
     }
 
     pub(crate) fn finish(&mut self) {
@@ -2003,6 +2038,21 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn request_firewall_change(&mut self, action: firewall::Action, target: LatencyTarget) {
+        if self.firewall_result.is_some() {
+            return;
+        }
+        let key = format!("{}:{}", target.address, target.port);
+        let (tx, rx) = mpsc::channel();
+        self.firewall_result = Some(rx);
+        self.firewall_pending = Some((action, key));
+        self.server_message = "Waiting for Windows Firewall confirmation…".into();
+        std::thread::spawn(move || {
+            let _ = tx.send(firewall::change(action, target).map_err(|error| error.to_string()));
+        });
+    }
+
+    #[cfg(windows)]
     fn firewall_controls(&mut self, ui: &mut egui::Ui, target: LatencyTarget) {
         use firewall::Action;
         ui.horizontal_wrapped(|ui| {
@@ -2015,12 +2065,7 @@ impl Dashboard {
                 ).clicked();
                 if block || unblock {
                     let action = if block { Action::Block } else { Action::Unblock };
-                    let key = format!("{}:{}", target.address, target.port);
-                    let (tx, rx) = mpsc::channel();
-                    self.firewall_result = Some(rx);
-                    self.firewall_pending = Some((action, key));
-                    self.server_message = "Waiting for Windows Firewall confirmation…".into();
-                    std::thread::spawn(move || { let _ = tx.send(firewall::change(action, target).map_err(|error| error.to_string())); });
+                    self.request_firewall_change(action, target);
                 }
             });
         });
@@ -2377,18 +2422,6 @@ impl Dashboard {
         recording && self.match_is_active(now)
     }
 
-    #[cfg(feature = "web-ui")]
-    fn web_live_ui_active(&self) -> bool {
-        self.web_ui_enabled
-            && self.view == View::Live
-            && self.selected_server.is_none()
-            && !self.live_session_details
-            && !self.glance_in_game_overlay()
-            && self.settings.is_some()
-            && self.probe_engine.is_some()
-            && self.saving.is_none()
-    }
-
     fn live_session_phase(&self, now: Timestamp) -> live_session_ui::Phase {
         let recording = self.capture.is_some() || self.external.is_some();
         if recording && self.match_is_active(now) {
@@ -2703,18 +2736,19 @@ impl Dashboard {
     }
 
     fn apply_path_targets(&mut self) -> Result<(), String> {
-        let (Some(root), Some(settings)) = (&self.workspace, self.settings.as_mut()) else {
+        let Some(root) = &self.workspace else {
             return Err("Workspace settings are not available.".into());
         };
+        let mut settings = self.settings.clone().unwrap_or_default();
         let router = parse_required_ipv4(&self.path_router, "router LAN IP")?;
         let isp_first = parse_optional_ipv4(&self.path_isp_first, "ISP first hop")?;
         let isp_upstream = parse_optional_ipv4(&self.path_isp_upstream, "ISP upstream")?;
         settings.router = router;
         settings.isp_first_hop = isp_first;
         settings.isp_upstream = isp_upstream;
-        monitor::Settings::write(root, settings)?;
-        let restarted = settings.clone();
-        self.probe_engine = Some(ProbeEngine::start(restarted));
+        monitor::Settings::write(root, &settings)?;
+        self.probe_engine = Some(ProbeEngine::start(settings.clone()));
+        self.settings = Some(settings);
         Ok(())
     }
 
@@ -3459,7 +3493,7 @@ impl Dashboard {
                             format!(
                                 "{} in {} seconds. Previous endpoint: {previous}.",
                                 self.packet_monitor_status,
-                                if startup_check || self.cod_hud_session { packet_monitor::MATCH_CHECK_SECONDS } else { 20 }
+                                if startup_check || (self.cod_hud_session && self.packet_monitor_elevated) { packet_monitor::MATCH_CHECK_SECONDS } else { 20 }
                             ),
                         );
                     }
@@ -3501,25 +3535,33 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn can_check_match_server(&self) -> bool {
+        self.session_game() == "Call of Duty" && self.capture.is_some()
+            && self.packet_monitor_request.is_none() && self.full_packet_capture.is_none()
+    }
+
+    #[cfg(windows)]
+    fn check_match_server(&mut self) {
+        if self.can_check_match_server() {
+            if let Some(capture) = &self.capture {
+                self.request_packet_confirmation(
+                    capture.stamp.clone(), "Waiting for a Call of Duty traffic sample…",
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
     fn packet_monitor_controls(&mut self, ui: &mut egui::Ui) {
         if self.session_game() != "Call of Duty" {
             return;
         }
-        if let Some(capture) = &self.capture {
-            if ui.add_enabled(self.packet_monitor_request.is_none() && self.full_packet_capture.is_none(), egui::Button::new("Confirm server with Packet Monitor"))
+        if self.capture.is_some() {
+            if ui.add_enabled(self.can_check_match_server(), egui::Button::new("Confirm server with Packet Monitor"))
                 .on_hover_text("Captures 20 seconds of Call of Duty UDP traffic on port 3074. Windows asks for administrator approval.")
                 .clicked()
             {
-                let stamp = capture.stamp.clone();
-                let folder = std::env::temp_dir().join(format!(
-                    "PacketBoss-PktMon-{}", monitor::now().timestamp_nanos_opt().unwrap_or_default()
-                ));
-                let (sender, receiver) = mpsc::channel();
-                self.packet_monitor_request = Some(receiver);
-                self.packet_monitor_status = "Waiting for approval and a 20-second capture…".into();
-                std::thread::spawn(move || {
-                    let _ = sender.send((stamp, packet_monitor::capture(&folder)));
-                });
+                self.check_match_server();
             }
         }
         if !self.packet_monitor_status.is_empty() {
@@ -3676,14 +3718,7 @@ impl Dashboard {
             })
             .inner;
         if ended {
-            self.pending_restart = None;
-            self.suppress_current_endpoint();
-            self.add_event(
-                "Not in a game".into(),
-                Severity::Info,
-                "The player reported that this recording was outside a match.".into(),
-            );
-            self.finish();
+            self.report_not_in_game();
         } else if quiet && ui.button("Still in match · keep recording").clicked() {
             self.manual_cod_match = true;
             self.add_event(
@@ -4854,6 +4889,29 @@ impl Dashboard {
         });
     }
 
+    #[cfg(any(windows, feature = "web-ui"))]
+    fn lookup_web_map_locations(&mut self) {
+        let data = map::aggregate(&self.entries, &self.locations, self.map_period);
+        self.lookup_map_locations(data.missing);
+    }
+
+    fn lookup_map_locations(&mut self, addresses: BTreeSet<Ipv4Addr>) {
+        let missing: Vec<_> = addresses.into_iter().take(12).collect();
+        if missing.is_empty() || self.map_lookup.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.map_lookup = Some(rx);
+        self.map_message = format!("Looking up {} archived IPs…", missing.len());
+        std::thread::spawn(move || {
+            let locations = missing
+                .into_iter()
+                .filter_map(|ip| server::lookup(ip).ok().map(|location| (ip, location)))
+                .collect();
+            let _ = tx.send(locations);
+        });
+    }
+
     fn map(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("Server locations").size(33.0).strong());
         ui.label(
@@ -4911,17 +4969,7 @@ impl Dashboard {
                     )
                     .clicked()
                 {
-                    let missing: Vec<_> = data.missing.iter().copied().take(12).collect();
-                    let (tx, rx) = mpsc::channel();
-                    self.map_lookup = Some(rx);
-                    self.map_message = format!("Looking up {} archived IPs…", missing.len());
-                    std::thread::spawn(move || {
-                        let locations = missing
-                            .into_iter()
-                            .filter_map(|ip| server::lookup(ip).ok().map(|location| (ip, location)))
-                            .collect();
-                        let _ = tx.send(locations);
-                    });
+                    self.lookup_map_locations(data.missing.clone());
                 }
                 ui.label(
                     RichText::new("Sends up to 12 archived endpoint IPs per click.")
@@ -4973,10 +5021,9 @@ impl Dashboard {
 
 impl eframe::App for Dashboard {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        #[cfg(feature = "web-ui")]
-        if self.web_live_ui_active() {
-            return egui::Color32::from_rgb(9, 11, 15).to_normalized_gamma_f32();
-        }
+        #[cfg(any(windows, feature = "web-ui"))]
+        return egui::Color32::from_rgb(9, 11, 15).to_normalized_gamma_f32();
+        #[cfg(not(any(windows, feature = "web-ui")))]
         egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
     }
 
@@ -4999,6 +5046,7 @@ impl eframe::App for Dashboard {
             }
             self.message = "Saving session before closing…".into();
         }
+        #[cfg(not(any(windows, feature = "web-ui")))]
         self.router_wizard.ui(
             ctx,
             self.workspace.as_deref(),
@@ -5006,6 +5054,8 @@ impl eframe::App for Dashboard {
             &mut self.router_enrichment,
             &mut self.message,
         );
+        #[cfg(any(windows, feature = "web-ui"))]
+        self.router_wizard.poll_test();
         #[cfg(windows)]
         {
             self.refresh_cod_overlay();
@@ -5040,27 +5090,19 @@ impl eframe::App for Dashboard {
         if ctx.input(|input| input.viewport().minimized == Some(true)) {
             return;
         }
-        #[cfg(feature = "web-ui")]
+        #[cfg(any(windows, feature = "web-ui"))]
         {
-            let now = monitor::now();
-            if self.web_live_ui_active() {
-                self.web_live.sync(self, now);
-                match self.web_live.ensure(frame, ctx) {
-                    Ok(()) => {
-                        while let Some(action) = self.web_live.next_action() {
-                            web_ui::dispatch_web_action(ctx, self, action);
-                        }
-                        return;
-                    }
-                    Err(error) => {
-                        self.message = format!("Web Live UI failed: {error}");
-                        self.web_live.hide();
-                    }
-                }
-            } else {
-                self.web_live.hide();
+            if let Err(error) = self.web_live.ensure(frame, ctx) {
+                web_ui::startup_error(ctx, &error);
+                return;
             }
+            while let Some(action) = self.web_live.next_action() {
+                web_ui::dispatch_web_action(ctx, self, action);
+            }
+            self.web_live.sync(self, monitor::now());
         }
+        #[cfg(not(any(windows, feature = "web-ui")))]
+        {
         let glance_overlay = self.glance_in_game_overlay();
         if !glance_overlay {
             live_session_ui::sidebar_nav(self, ctx);
@@ -5172,6 +5214,7 @@ impl eframe::App for Dashboard {
                     egui::ScrollArea::vertical().show(ui, show_view);
                 }
             });
+        }
     }
 }
 

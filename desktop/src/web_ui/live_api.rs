@@ -7,6 +7,13 @@ use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LivePayload {
+    pub page: &'static str,
+    pub page_data: serde_json::Value,
+    pub message: String,
+    pub status: &'static str,
+    pub detection: Option<String>,
+    pub can_confirm: bool,
+    pub correcting_cod: bool,
     pub phase: &'static str,
     pub recording: Option<String>,
     pub recording_secs: Option<i64>,
@@ -76,8 +83,26 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
     let packetboss_checks = packetboss_checks(app, now, match_active);
     let paths = path_rows(app, now, match_active);
     let chart = chart_payload(app, now, match_active);
+    let (page, page_data) = super::pages::snapshot(app, now);
+    #[cfg(windows)]
+    let detection = matches!(app.game_profile, monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty)
+        .then(|| app.cod_detection_text(now));
+    #[cfg(not(windows))]
+    let detection = None;
 
     LivePayload {
+        page,
+        page_data,
+        message: app.message.clone(),
+        status: if app.saving.is_some() { "SAVING SESSION" } else if app.probe_engine.is_none() {
+            "SET UP MONITORING"
+        } else if match_active { "MATCH ACTIVE" } else { "WAITING FOR MATCH" },
+        detection,
+        #[cfg(windows)]
+        can_confirm: app.can_confirm_cod_match(),
+        #[cfg(not(windows))]
+        can_confirm: false,
+        correcting_cod: app.capture.is_some() && app.session_game() == "Call of Duty",
         phase,
         recording,
         recording_secs,
@@ -164,7 +189,7 @@ fn packetboss_checks(app: &Dashboard, now: Timestamp, match_active: bool) -> Pac
     }
 }
 
-fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec<PathRow> {
+pub(super) fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec<PathRow> {
     let path = glance::path_snapshot(&app.probes, now, 15);
     let pings = dashboard_ui::recent_path_pings(&app.probes, now);
     let counts = network_check_counts(&app.probes, now);
@@ -301,15 +326,10 @@ fn recent_event(app: &Dashboard, match_active: bool) -> Option<RecentEvent> {
     })?;
     let time = event.time.format("%I:%M:%S %p").to_string();
     let time = time.trim_start_matches('0').trim_start_matches(' ').to_string();
-    let body = if event.detail.starts_with("Call of Duty reported ") {
-        let headline = event
-            .detail
-            .strip_prefix("Call of Duty reported ")
-            .and_then(|s| s.split('.').next())
-            .unwrap_or(&event.detail);
-        format!("{time} · Game reported {headline} | Probe checks stayed clear at that time.")
-    } else {
+    let body = if event.detail.is_empty() {
         format!("{time} · {}", event.summary)
+    } else {
+        format!("{time} · {} · {}", event.summary, event.detail)
     };
     Some(RecentEvent { time, body })
 }

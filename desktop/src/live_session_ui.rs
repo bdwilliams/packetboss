@@ -18,7 +18,6 @@ const CARD_BORDER: Color32 = Color32::from_rgb(34, 40, 50);
 const LABEL: Color32 = Color32::from_rgb(118, 128, 142);
 const BODY: Color32 = Color32::from_rgb(226, 232, 240);
 const WAITING_DOT: Color32 = Color32::from_rgb(110, 118, 130);
-const NAV_MUTED: Color32 = Color32::from_rgb(186, 194, 204);
 const CARD_MIN_HEIGHT: f32 = 156.0;
 const SECTION_GAP: f32 = 24.0;
 
@@ -65,11 +64,13 @@ fn card_frame() -> egui::Frame {
 }
 
 fn metric_value(ui: &mut Ui, value: &str) {
-    let size = if value.chars().count() > 8 { 32.0 } else { 46.0 };
+    let size = (ui.available_width() / 3.0).clamp(20.0, 46.0);
     ui.add(
         egui::Label::new(dashboard_ui::counter(value, size).color(BODY))
+            .truncate()
             .selectable(false),
-    );
+    )
+    .on_hover_text(value);
 }
 
 fn outline_button(ui: &mut Ui, label: &str, min_w: f32) -> egui::Response {
@@ -96,31 +97,44 @@ fn draw_brand_logo(ui: &mut Ui) {
 }
 
 pub fn sidebar_nav(app: &mut Dashboard, ctx: &egui::Context) {
+    let sidebar_id = egui::Id::new("packetboss_sidebar_expanded");
+    let expanded = ctx.data(|data| data.get_temp::<bool>(sidebar_id).unwrap_or(false));
     egui::SidePanel::left("packetboss_nav")
         .resizable(false)
-        .exact_width(228.0)
+        .exact_width(if expanded { 208.0 } else { 60.0 })
         .frame(
             egui::Frame::new()
                 .fill(SIDEBAR_BG)
                 .stroke(Stroke::new(1.0_f32, SIDEBAR_LINE))
-                .inner_margin(egui::Margin::symmetric(16, 22)),
+                .inner_margin(egui::Margin::symmetric(if expanded { 12 } else { 7 }, 16)),
         )
         .show(ctx, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    draw_brand_logo(ui);
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("PacketBoss").size(17.0).strong().color(BODY));
-                });
-                ui.add_space(32.0);
+                if expanded {
+                    ui.horizontal(|ui| {
+                        draw_brand_logo(ui);
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("PacketBoss").size(17.0).strong().color(BODY));
+                    });
+                    ui.add_space(10.0);
+                }
+                let toggle_label = if expanded { "Collapse sidebar" } else { "Expand sidebar" };
+                let button_text = if expanded { "‹  Collapse sidebar" } else { "☰" };
+                if ui.add_sized(
+                    [ui.available_width(), 36.0],
+                    egui::Button::new(RichText::new(button_text).size(if expanded { 14.0 } else { 18.0 })),
+                ).on_hover_text(toggle_label).clicked() {
+                    ctx.data_mut(|data| data.insert_temp(sidebar_id, !expanded));
+                }
+                ui.add_space(16.0);
                 for (view, label, icon) in [
                     (View::Live, "Live", draw_live_icon as fn(&mut Ui, Color32)),
                     (View::History, "Sessions", draw_sessions_icon),
                     (View::Settings, "Settings", draw_settings_icon),
                 ] {
                     let selected = app.view == view && app.selected_server.is_none();
-                    if nav_item(ui, selected, label, |ui| icon(ui, nav_color(selected))).clicked()
+                    if nav_item(ui, selected, expanded, label, |ui| icon(ui, nav_color(selected))).clicked()
                     {
                         app.selected_server = None;
                         app.view = view;
@@ -133,37 +147,38 @@ pub fn sidebar_nav(app: &mut Dashboard, ctx: &egui::Context) {
 
 fn nav_color(selected: bool) -> Color32 {
     if selected {
-        BODY
+        Color32::from_rgb(4, 20, 14)
     } else {
-        NAV_MUTED
+        BODY
     }
 }
 
 fn nav_item(
     ui: &mut Ui,
     selected: bool,
+    expanded: bool,
     label: &str,
     icon: impl FnOnce(&mut Ui),
 ) -> egui::Response {
     egui::Frame::new()
         .fill(if selected { ACCENT } else { Color32::TRANSPARENT })
         .corner_radius(11)
-        .inner_margin(egui::Margin::symmetric(14, 12))
+        .inner_margin(egui::Margin::symmetric(if expanded { 12 } else { 0 }, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                icon(ui);
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new(label)
-                        .size(14.0)
-                        .strong()
-                        .color(nav_color(selected)),
-                );
-            });
+            if expanded {
+                ui.horizontal(|ui| {
+                    icon(ui);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(label).size(15.0).strong().color(nav_color(selected)));
+                });
+            } else {
+                ui.vertical_centered(icon);
+            }
         })
         .response
         .interact(Sense::click())
+        .on_hover_text(label)
 }
 
 fn draw_live_icon(ui: &mut Ui, color: Color32) {
@@ -213,7 +228,8 @@ fn metric_card(
         ui.set_min_height(CARD_MIN_HEIGHT);
         ui.spacing_mut().item_spacing.y = 8.0;
         section_heading(ui, title);
-        ui.label(RichText::new(subtitle).size(12.5).color(LABEL));
+        ui.add(egui::Label::new(RichText::new(subtitle).size(12.5).color(LABEL)).truncate())
+            .on_hover_text(subtitle);
         ui.add_space(18.0);
         ui.columns(2, |cols| {
             let metrics = [left, right];
@@ -221,7 +237,8 @@ fn metric_card(
                 col.set_width(col.available_width());
                 col.spacing_mut().item_spacing.y = 6.0;
                 metric_value(col, &value);
-                col.label(RichText::new(caption).size(12.0).color(LABEL));
+                col.add(egui::Label::new(RichText::new(caption).size(12.0).color(LABEL)).truncate())
+                    .on_hover_text(caption);
             }
         });
     });
@@ -321,18 +338,23 @@ fn signal_path_table(ui: &mut Ui, rows: &[PathRow]) {
     ui.add_space(12.0);
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        let path_w = (ui.available_width() * 0.38).clamp(180.0, 280.0);
-        let status_w = 110.0;
+        let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x).max(0.0);
+        let path_w = width * 0.32;
+        let status_w = width * 0.24;
+        let result_w = width - path_w - status_w;
         ui.horizontal(|ui| {
             ui.add_sized(
                 [path_w, 18.0],
-                egui::Label::new(RichText::new("PATH").size(11.0).strong().color(LABEL)),
+                egui::Label::new(RichText::new("PATH").size(11.0).strong().color(LABEL)).truncate(),
             );
             ui.add_sized(
                 [status_w, 18.0],
-                egui::Label::new(RichText::new("STATUS").size(11.0).strong().color(LABEL)),
+                egui::Label::new(RichText::new("STATUS").size(11.0).strong().color(LABEL)).truncate(),
             );
-            ui.label(RichText::new("RESULT").size(11.0).strong().color(LABEL));
+            ui.add_sized(
+                [result_w, 18.0],
+                egui::Label::new(RichText::new("RESULT").size(11.0).strong().color(LABEL)).truncate(),
+            );
         });
         ui.add_space(14.0);
         for (index, row) in rows.iter().enumerate() {
@@ -344,8 +366,8 @@ fn signal_path_table(ui: &mut Ui, rows: &[PathRow]) {
             ui.horizontal(|ui| {
                 ui.add_sized(
                     [path_w, 22.0],
-                    egui::Label::new(RichText::new(row.label).size(13.5).color(BODY)),
-                );
+                    egui::Label::new(RichText::new(row.label).size(13.5).color(BODY)).truncate(),
+                ).on_hover_text(row.label);
                 ui.allocate_ui_with_layout(
                     vec2(status_w, 22.0),
                     Layout::left_to_right(Align::Center),
@@ -353,18 +375,18 @@ fn signal_path_table(ui: &mut Ui, rows: &[PathRow]) {
                         let (dot, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
                         ui.painter()
                             .circle_filled(dot.center(), 4.5, row.status_color);
-                        ui.label(
+                        ui.add(egui::Label::new(
                             RichText::new(row.status)
                                 .size(12.0)
                                 .strong()
                                 .color(row.status_color),
-                        );
+                        ).truncate()).on_hover_text(row.status);
                     },
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new(&row.result).size(13.0).color(LABEL));
-                });
+                ui.add_sized(
+                    [result_w, 22.0],
+                    egui::Label::new(RichText::new(&row.result).size(13.0).color(LABEL)).truncate(),
+                ).on_hover_text(&row.result);
             });
         }
     });
@@ -400,8 +422,9 @@ fn recent_event_banner(ui: &mut Ui, app: &Dashboard) {
         .inner_margin(egui::Margin::symmetric(18, 16))
         .corner_radius(14)
         .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
+            ui.set_min_width(ui.available_width());
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
                 egui::Frame::new()
                     .fill(Color32::from_rgb(230, 72, 88))
                     .inner_margin(egui::Margin::symmetric(10, 5))
@@ -414,11 +437,9 @@ fn recent_event_banner(ui: &mut Ui, app: &Dashboard) {
                                 .color(BODY),
                         );
                     });
-                ui.label(
-                    RichText::new(recent_event_summary(event))
-                        .size(13.5)
-                        .color(BODY),
-                );
+                ui.add(egui::Label::new(
+                    RichText::new(recent_event_summary(event)).size(13.5).color(BODY),
+                ).wrap());
             });
         });
 }
@@ -435,11 +456,11 @@ fn standby_banner(ui: &mut Ui) {
                 ACCENT,
             );
             ui.add_space(16.0);
-            ui.label(
+            ui.add(egui::Label::new(
                 RichText::new("STANDBY  |  Waiting for game traffic · network checks are running")
                     .size(13.0)
                     .color(LABEL),
-            );
+            ).wrap());
         });
     });
 }
@@ -466,9 +487,8 @@ fn session_header(
     app: &mut Dashboard,
     details_open: &mut bool,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("LIVE SESSION").size(20.0).strong().color(BODY));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    let title = RichText::new("LIVE SESSION").size(20.0).strong().color(BODY);
+    let mut actions = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if outline_button(ui, "Full session details", 156.0)
                 .on_hover_text("Connection comparison, charts, map, and diagnostics")
@@ -484,10 +504,18 @@ fn session_header(
                 app.suppress_current_endpoint();
                 app.finish();
             }
+    };
+    if ui.available_width() >= 480.0 {
+        ui.horizontal(|ui| {
+            ui.label(title);
+            ui.with_layout(Layout::right_to_left(Align::Center), actions);
         });
-    });
+    } else {
+        ui.label(title);
+        ui.horizontal_wrapped(&mut actions);
+    }
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         let (dot_color, status) = match phase {
             Phase::MatchActive => (ACCENT, "MATCH ACTIVE"),
@@ -513,18 +541,59 @@ fn metric_pair<F>(ui: &mut Ui, mut build: F)
 where
     F: FnMut(&mut Ui, usize),
 {
-    let gap = 18.0;
-    let width = ui.available_width();
-    let half = ((width - gap) * 0.5).max(220.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
+    if ui.available_width() >= 560.0 {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            ui.columns(2, |columns| {
+                for (index, column) in columns.iter_mut().enumerate() {
+                    build(column, index);
+                }
+            });
+        });
+    } else {
         for index in 0..2 {
-            ui.push_id(egui::Id::new(("metric_card", index)), |ui| {
-                ui.set_width(half);
+            ui.push_id(("metric_card", index), |ui| {
                 build(ui, index);
             });
         }
-    });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn live_cards_and_path_stay_inside_narrow_and_wide_windows() {
+    let rows = [PathRow {
+        label: "Public internet",
+        status: "WAITING",
+        status_color: WAITING_DOT,
+        result: "12 missed probes · 9999 ms · endpoint confirmation pending".into(),
+    }];
+    for width in [340.0, 490.0, 620.0, 900.0] {
+        let ctx = egui::Context::default();
+        dashboard_ui::install_counter_font(&ctx);
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 700.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let right = ui.max_rect().right();
+                    metric_pair(ui, |ui, _| {
+                        metric_card(
+                            ui,
+                            "PACKETBOSS CHECKS",
+                            "Direct server probe · updated a moment ago",
+                            ("9999 ms".into(), "Probe latency (RTT)"),
+                            ("100%".into(), "Probe loss"),
+                        );
+                    });
+                    signal_path_table(ui, &rows);
+                    assert!(ui.min_rect().right() <= right + 0.5, "width {width}");
+                });
+            },
+        );
+    }
 }
 
 pub fn render(app: &mut Dashboard, ui: &mut Ui, phase: Phase, details_open: &mut bool) {
@@ -684,7 +753,7 @@ pub fn render(app: &mut Dashboard, ui: &mut Ui, phase: Phase, details_open: &mut
 }
 
 fn trend_chart(ui: &mut Ui, app: &Dashboard, now: Timestamp, phase: Phase, height: f32) {
-    let width = ui.available_width().max(260.0);
+    let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
     let right_pad = if phase == Phase::MatchActive { 48.0 } else { 14.0 };

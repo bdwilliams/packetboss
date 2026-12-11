@@ -1,10 +1,10 @@
-const LIVE_URL = "packetboss://localhost/api/live";
+const LIVE_URL = "api/live";
 const pollMs = 1000;
-const SIDEBAR_KEY = "packetboss-web-sidebar-collapsed";
+const SIDEBAR_KEY = "packetboss-nav-collapsed";
 
-function post(message) {
+function post(action, payload) {
   if (window.ipc && typeof window.ipc.postMessage === "function") {
-    window.ipc.postMessage(message);
+    window.ipc.postMessage(JSON.stringify({ action, ...payload }));
   }
 }
 
@@ -27,13 +27,14 @@ function renderPaths(rows) {
   body.innerHTML = "";
   for (const row of rows || []) {
     const tr = document.createElement("tr");
-    const status = document.createElement("td");
-    status.innerHTML = `<div class="status-cell ${row.status_kind}"><span class="dot"></span>${row.status}</div>`;
-    tr.innerHTML = `<td>${row.label}</td>`;
-    tr.appendChild(status);
-    const result = document.createElement("td");
-    result.textContent = row.result;
-    tr.appendChild(result);
+    tr.insertCell().textContent = row.label;
+    const status = document.createElement("div");
+    status.className = `status-cell ${row.status_kind}`;
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    status.append(dot, row.status);
+    tr.insertCell().append(status);
+    tr.insertCell().textContent = row.result;
     body.appendChild(tr);
   }
 }
@@ -109,11 +110,32 @@ function drawChart(canvas, chart, match) {
 }
 
 function applyPayload(data) {
+  const page = data.page || "live";
+  const live = page === "live";
+  $("web-live").hidden = !live;
+  $("web-pane").hidden = live;
+  const activeNav = page === "details" ? "live" : page === "server" ? "sessions" : page;
+  document.querySelectorAll(".nav-item[data-nav]").forEach((item) => {
+    const active = item.dataset.nav === activeNav;
+    item.classList.toggle("active", active);
+    if (active) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
+  setText("app-message", data.message);
+  $("app-message").hidden = !data.message;
+  if (!live) {
+    renderPage(page, data.page_data || {});
+    return;
+  }
+  leavePage();
   const match = data.phase === "match_active";
   document.body.classList.toggle("phase-match", match);
   document.body.classList.toggle("phase-waiting", !match);
 
-  setText("status-label", statusLabel(data.phase));
+  setText("status-label", data.status || statusLabel(data.phase));
+  setText("detection-status", data.detection);
+  $("detection-status").hidden = !data.detection;
+  $("btn-confirm").hidden = !data.can_confirm;
   const rec = $("recording");
   if (rec) {
     if (data.recording) {
@@ -125,7 +147,11 @@ function applyPayload(data) {
   }
 
   const finish = $("btn-finish");
-  if (finish) finish.hidden = !data.recording;
+  if (finish) {
+    finish.hidden = !data.recording;
+    finish.textContent = data.correcting_cod ? "Not in a game" : "Finish session";
+    finish.dataset.action = data.correcting_cod ? "not-in-game" : "finish-session";
+  }
 
   const details = $("btn-details");
   if (details) {
@@ -160,8 +186,10 @@ function applyPayload(data) {
     eventBanner.hidden = !showEvent;
     if (showEvent) {
       setText("event-body", data.recent_event.body);
+      $("event-body").title = data.recent_event.body;
     } else {
       setText("event-body", "");
+      $("event-body").removeAttribute("title");
     }
   }
 
@@ -200,6 +228,7 @@ function setSidebarCollapsed(collapsed) {
   if (toggle) {
     toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
     toggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
   }
   try {
     localStorage.setItem(SIDEBAR_KEY, collapsed ? "1" : "0");
@@ -209,11 +238,11 @@ function setSidebarCollapsed(collapsed) {
 }
 
 function initSidebar() {
-  let collapsed = false;
+  let collapsed = true;
   try {
-    collapsed = localStorage.getItem(SIDEBAR_KEY) === "1";
+    collapsed = localStorage.getItem(SIDEBAR_KEY) !== "0";
   } catch (_) {
-    collapsed = false;
+    /* Keep the default when storage is unavailable. */
   }
   setSidebarCollapsed(collapsed);
   $("sidebar-toggle")?.addEventListener("click", () => {
@@ -225,7 +254,7 @@ function initSidebar() {
 
 async function poll() {
   try {
-    const response = await fetch(LIVE_URL);
+    const response = await fetch(LIVE_URL, { cache: "no-store" });
     if (!response.ok) return;
     const data = await response.json();
     applyPayload(data);
@@ -241,13 +270,12 @@ function wireControls() {
     post("drag-window");
   };
   document.querySelector(".page-header")?.addEventListener("mousedown", beginDrag);
-  $("btn-finish")?.addEventListener("click", () => post("finish-session"));
+  $("btn-finish")?.addEventListener("click", (event) => post(event.currentTarget.dataset.action || "finish-session"));
+  $("btn-confirm")?.addEventListener("click", () => post("confirm-match"));
   $("btn-details")?.addEventListener("click", () => post("toggle-details"));
   document.querySelectorAll(".nav-item[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const nav = btn.getAttribute("data-nav");
-      if (nav === "sessions") post("nav:sessions");
-      if (nav === "settings") post("nav:settings");
+      post("navigate", { page: btn.dataset.nav });
     });
   });
 }

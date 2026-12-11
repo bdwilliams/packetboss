@@ -1,6 +1,6 @@
-use super::live_api;
-use crate::Dashboard;
+use super::{live_api, WebAction};
 use crate::monitor::Timestamp;
+use crate::Dashboard;
 use raw_window_handle::HasWindowHandle;
 use std::sync::{mpsc, Arc, RwLock};
 use wry::dpi::{LogicalPosition, LogicalSize};
@@ -10,17 +10,8 @@ use wry::{Rect, WebView, WebViewBuilder};
 const INDEX_HTML: &str = include_str!("../../ui/index.html");
 const STYLES_CSS: &str = include_str!("../../ui/styles.css");
 const APP_JS: &str = include_str!("../../ui/app.js");
-
-#[derive(Debug)]
-pub(crate) enum WebAction {
-    DragWindow,
-    Minimize,
-    Close,
-    FinishSession,
-    ToggleDetails,
-    NavSessions,
-    NavSettings,
-}
+const PAGES_JS: &str = include_str!("../../ui/pages.js");
+const WORLD_LAND: &str = include_str!("../world-land.txt");
 
 pub struct LiveWebHost {
     view: Option<WebView>,
@@ -54,22 +45,20 @@ impl LiveWebHost {
             }
             builder = builder
                 .with_background_color((9, 11, 15, 255))
+                .with_navigation_handler(|url| {
+                    matches!(
+                        url.as_str(),
+                        "about:blank" | "packetboss://localhost/" | "https://packetboss.localhost/"
+                    )
+                })
                 .with_custom_protocol("packetboss".into(), move |_id, request| {
                     serve_packetboss(request, &json_reader)
                 })
                 .with_ipc_handler(move |request| {
-                    let action = match request.body().as_str() {
-                        "drag-window" => Some(WebAction::DragWindow),
-                        "minimize" => Some(WebAction::Minimize),
-                        "close" => Some(WebAction::Close),
-                        "finish-session" => Some(WebAction::FinishSession),
-                        "toggle-details" => Some(WebAction::ToggleDetails),
-                        "nav:sessions" => Some(WebAction::NavSessions),
-                        "nav:settings" => Some(WebAction::NavSettings),
-                        _ => None,
-                    };
-                    if let Some(action) = action {
-                        let _ = action_tx.send(action);
+                    if request.body().len() <= 4096 {
+                        if let Ok(action) = serde_json::from_str(request.body()) {
+                            let _ = action_tx.send(action);
+                        }
                     }
                 });
             let view = builder
@@ -83,12 +72,6 @@ impl LiveWebHost {
             let _ = view.set_visible(true);
         }
         Ok(())
-    }
-
-    pub fn hide(&mut self) {
-        if let Some(view) = &self.view {
-            let _ = view.set_visible(false);
-        }
     }
 
     pub fn sync(&self, app: &Dashboard, now: Timestamp) {
@@ -138,6 +121,8 @@ fn serve_packetboss(
         "index.html" => text_response(INDEX_HTML, "text/html; charset=utf-8"),
         "styles.css" => text_response(STYLES_CSS, "text/css; charset=utf-8"),
         "app.js" => text_response(APP_JS, "text/javascript; charset=utf-8"),
+        "pages.js" => text_response(PAGES_JS, "text/javascript; charset=utf-8"),
+        "world-land.txt" => text_response(WORLD_LAND, "text/plain; charset=utf-8"),
         "api/live" => {
             let body = live_json
                 .read()
@@ -146,7 +131,7 @@ fn serve_packetboss(
             Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "application/json")
-                .header("Access-Control-Allow-Origin", "*")
+                .header("Cache-Control", "no-store")
                 .body(std::borrow::Cow::Owned(body))
                 .unwrap_or_else(|_| empty_404())
         }
@@ -156,22 +141,10 @@ fn serve_packetboss(
 
 /// Resolve custom-scheme URLs the way wry's examples do (path-based), plus host-only legacy URLs.
 fn asset_path(uri: &wry::http::Uri) -> &str {
-    let path = uri.path().trim_start_matches('/');
-    if path == "api/live" {
-        return "api/live";
+    match uri.path() {
+        "" | "/" => "index.html",
+        path => path.trim_start_matches('/'),
     }
-    if matches!(path, "styles.css" | "app.js" | "index.html") {
-        return path;
-    }
-    if let Some(host) = uri.host() {
-        if host == "api" && path == "live" {
-            return "api/live";
-        }
-        if matches!(host, "styles.css" | "app.js" | "index.html") {
-            return host;
-        }
-    }
-    "index.html"
 }
 
 fn text_response(
@@ -181,8 +154,47 @@ fn text_response(
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", content_type)
+        .header(
+            "Content-Security-Policy",
+            "default-src 'self'; object-src 'none'; base-uri 'none'",
+        )
         .body(std::borrow::Cow::Borrowed(body.as_bytes()))
         .unwrap_or_else(|_| empty_404())
+}
+
+#[cfg(test)]
+#[test]
+fn serves_embedded_assets_and_live_json_for_both_webview_origins() {
+    let cache = Arc::new(RwLock::new(br#"{"page":"sessions"}"#.to_vec()));
+    for origin in ["packetboss://localhost", "https://packetboss.localhost"] {
+        for path in [
+            "/",
+            "/styles.css",
+            "/app.js",
+            "/pages.js",
+            "/world-land.txt",
+            "/api/live",
+        ] {
+            let request = wry::http::Request::builder()
+                .uri(format!("{origin}{path}"))
+                .body(Vec::new())
+                .unwrap();
+            let response = serve_packetboss(request, &cache);
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            if path == "/api/live" {
+                assert_eq!(response.body().as_ref(), br#"{"page":"sessions"}"#);
+                assert_eq!(response.headers()["Cache-Control"], "no-store");
+            }
+        }
+        let request = wry::http::Request::builder()
+            .uri(format!("{origin}/unknown"))
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(
+            serve_packetboss(request, &cache).status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }
 
 fn empty_404() -> Response<std::borrow::Cow<'static, [u8]>> {

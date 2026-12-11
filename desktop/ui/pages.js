@@ -1,0 +1,509 @@
+"use strict";
+
+let currentPage = "";
+let pane;
+let pageParts;
+let pageData;
+let searchTimer;
+let worldLand;
+
+function node(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text != null) element.textContent = text;
+  if (className) element.className = className;
+  return element;
+}
+
+function button(label, onClick, className = "btn outline") {
+  const control = node("button", label, className);
+  control.type = "button";
+  control.addEventListener("click", onClick);
+  return control;
+}
+
+function action(label, name, payload, className) {
+  return button(label, () => post(name, payload), className);
+}
+
+function toolbar(...children) {
+  const bar = node("div", null, "page-toolbar");
+  bar.append(...children);
+  return bar;
+}
+
+function panel(title) {
+  const element = node("section", null, "pane-card");
+  if (title) element.append(node("h2", title));
+  return element;
+}
+
+function section(parent, title) {
+  const element = panel(title);
+  parent.append(element);
+  return element;
+}
+
+function title(value, ...buttons) {
+  pane.append(toolbar(node("h1", value), ...buttons));
+}
+
+function field(label, value, options = {}) {
+  const wrapper = node("label", label, "field");
+  const control = node("input");
+  Object.assign(control, { value: value ?? "", ...options });
+  wrapper.append(control);
+  return { wrapper, control };
+}
+
+function buildTable(columns, rows) {
+  const wrap = node("div", null, "pane-table-wrap");
+  const table = node("table", null, "pane-table");
+  const head = table.createTHead().insertRow();
+  for (const label of columns) {
+    const cell = node("th", label);
+    cell.scope = "col";
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) {
+      const cell = row.insertCell();
+      if (value instanceof Node) cell.append(value);
+      else cell.textContent = value ?? "—";
+    }
+  }
+  wrap.append(table);
+  return wrap;
+}
+
+function update(element, data, render) {
+  const signature = JSON.stringify(data);
+  if (element.rendered !== signature) {
+    element.replaceChildren(...render(data));
+    element.rendered = signature;
+  }
+}
+
+function lines(values = []) {
+  const list = node("ul", null, "pane-list");
+  for (const value of values) list.append(node("li", value));
+  return list;
+}
+
+function eventsList(events) {
+  if (!events?.length) return [node("p", "No matching events.", "muted")];
+  return events.map((event) => {
+    const disclosure = node("details", null, "event-detail");
+    disclosure.append(
+      node("summary", `${event.time} · ${event.severity} · ${event.summary}`),
+      node("p", [event.endpoint, event.detail].filter(Boolean).join(" · ")),
+    );
+    return disclosure;
+  });
+}
+
+function diagnosticPanel(parent) {
+  const wrapper = section(parent, "Data sources");
+  const rows = node("div");
+  const details = node("details");
+  const sockets = node("div");
+  details.append(node("summary", "Discovered game sockets"), sockets);
+  wrapper.append(rows, details);
+  return { rows, sockets, details };
+}
+
+function renderDiagnostics(target, data) {
+  update(target.rows, data.diagnostics || [], (rows) => [buildTable(
+    ["Collector", "Cadence", "Freshness", "Status"],
+    rows.map((row) => [row.name, row.cadence, row.age, row.status || "Waiting"]),
+  )]);
+  target.details.hidden = !data.sockets?.length;
+  update(target.sockets, data.sockets || [], (sockets) => [lines(sockets)]);
+}
+
+function mountSessions(data) {
+  title("Sessions", action("Export ISP report", "export-report", { copy: false }),
+    action("Copy ISP report", "export-report", { copy: true }));
+  const search = field("Search dates, servers, and findings", data.query, { type: "search" });
+  const filter = node("div", null, "page-toolbar");
+  const results = section(pane, "Recorded sessions");
+  const table = node("div");
+  const raw = node("details");
+  const rawRows = node("div");
+  raw.append(node("summary", "Raw probe captures"), rawRows);
+  const detail = section(pane);
+  const compare = section(pane, "Same-server comparison");
+  const compareRows = node("div");
+  compare.append(compareRows);
+  results.append(search.wrapper, filter, table, raw);
+  search.control.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => post("filter-sessions", {
+      query: search.control.value, endpoint: pageData.endpoint,
+    }), 240);
+  });
+  pageParts = { search, filter, table, raw, rawRows, detail, compare, compareRows };
+}
+
+function renderSessions(data) {
+  const { search, filter, table, raw, rawRows, detail, compare, compareRows } = pageParts;
+  const filterEndpoint = (endpoint) => post("filter-sessions", { query: search.control.value, endpoint });
+  update(filter, data.endpoint, (endpoint) => endpoint ? [
+    node("span", endpoint, "status-accent"), button("Show all servers", () => filterEndpoint(null)),
+  ] : []);
+  update(table, [data.rows || [], data.selected, data.raw_selected], ([rows, selected, rawSelected]) => {
+    if (!rows.length) return [node("p", "No sessions match this filter.", "muted")];
+    return [buildTable(["When", "Server", "Outcome", "Events", "Visits"], rows.map((row) => {
+      const select = action(row.when, "select-session", { index: row.id }, "table-button");
+      select.title = row.title;
+      select.setAttribute("aria-pressed", String(row.id === selected && !rawSelected));
+      const server = row.endpoint ? action(row.endpoint, "open-server", { endpoint: row.endpoint }, "table-button") : "Unidentified";
+      if (server instanceof Node) server.title = [row.hostname, row.location].filter(Boolean).join(" · ") || row.endpoint;
+      return [select, server, row.outcome, row.events,
+        row.endpoint ? button(String(row.visits), () => filterEndpoint(row.endpoint), "table-button") : "—"];
+    }))];
+  });
+  raw.hidden = Boolean(data.endpoint);
+  update(rawRows, data.raw || [], (stamps) => [toolbar(...stamps.map((stamp) =>
+    action(stamp, "select-capture", { stamp }, "table-button")))]);
+  update(detail, data.detail, (entry) => {
+    if (!entry) return [node("p", "Select a session or capture to see its details.", "muted")];
+    const children = [node("h2", entry.title)];
+    if (entry.endpoint) children.push(toolbar(
+      button("Same-server sessions", () => filterEndpoint(entry.endpoint)),
+      action("Server details", "open-server", { endpoint: entry.endpoint }),
+    ));
+    if (entry.points?.length) children.push(probeChart(entry.points));
+    children.push(lines(entry.details));
+    if (entry.events?.length) children.push(...eventsList(entry.events));
+    return children;
+  });
+  compare.hidden = !data.compare;
+  update(compareRows, data.compare, (value) => value ? [
+    node("p", `${value.visits} visits · ${value.loss} reported loss · ${value.clear} clear · ${value.unknown} unreported · ${value.events} loss events`),
+    buildTable(["Session", "Outcome", "Loss", "Probes", "Headline"], value.rows.map((row) =>
+      [row.title, row.outcome, row.loss, row.probes, row.headline])),
+  ] : []);
+}
+
+function probeChart(points) {
+  const canvas = node("canvas", null, "archive-chart");
+  canvas.width = 840;
+  canvas.height = 160;
+  canvas.setAttribute("aria-label", "Latency from archived probes");
+  const ctx = canvas.getContext("2d");
+  const first = points[0][0];
+  const duration = Math.max(1, points.at(-1)[0] - first);
+  const max = Math.max(1, ...points.map((item) => item[1]));
+  ctx.strokeStyle = "#2ee6a8";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  points.forEach(([time, ms], index) => {
+    const x = 8 + (time - first) / duration * 824;
+    const y = 150 - ms / max * 135;
+    if (index) ctx.lineTo(x, y);
+    else ctx.moveTo(x, y);
+  });
+  ctx.stroke();
+  return canvas;
+}
+
+function mountSettings(data) {
+  title("Settings", action("Start recording", "start-recording"), action("Test sound", "test-sound"));
+  const prefs = section(pane, "Monitoring and startup");
+  const controls = node("div", null, "settings-grid");
+  const detection = node("select");
+  const profileLabel = node("label", "Detection profile", "field");
+  profileLabel.append(detection);
+  const port = field("Game port", data.game_port, { type: "number", min: 1, max: 65535 });
+  const profileControls = toolbar(profileLabel, port.wrapper);
+  const path = section(pane, "Path probe targets");
+  const router = field("Router LAN IP", data.router);
+  const first = field("ISP first hop", data.isp_first);
+  const upstream = field("ISP upstream", data.isp_upstream);
+  const targets = (test) => post("path-targets", {
+    router: router.control.value, first: first.control.value, upstream: upstream.control.value, test,
+  });
+  const save = button("Save targets", () => targets(false));
+  const test = button("Test targets", () => targets(true));
+  const suggest = action("Suggest ISP hops", "suggest-hops");
+  const pathStatus = node("p", null, "muted");
+  const wizardHost = node("div");
+  prefs.append(profileControls, controls, action("Set up router SSH", "open-router"));
+  path.append(toolbar(router.wrapper, first.wrapper, upstream.wrapper), toolbar(save, test, suggest), pathStatus);
+  pane.append(wizardHost);
+  const setProfile = () => {
+    const profile = pageData.profiles.find((item) => item[0] === detection.value);
+    if (profile?.[2] != null && detection.value !== pageData.profile) port.control.value = profile[2];
+    post("set-profile", { profile: detection.value, port: Number(port.control.value) || 25565 });
+  };
+  detection.addEventListener("change", setProfile);
+  port.control.addEventListener("change", setProfile);
+  pageParts = { controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
+    wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
+}
+
+function renderSettings(data) {
+  const state = pageParts;
+  update(state.controls, data.toggles || [], (toggles) => toggles.map(([key, label, checked]) => {
+    const toggle = node("input");
+    toggle.type = "checkbox";
+    toggle.checked = checked;
+    toggle.addEventListener("change", () => post("set-preference", { key, value: toggle.checked }));
+    const row = node("label", null, "check-field");
+    row.append(toggle, node("span", label));
+    return row;
+  }));
+  update(state.detection, data.profiles || [], (profiles) => profiles.map(([name]) => new Option(name, name)));
+  state.detection.value = data.profile || "";
+  state.detection.disabled = !data.editable_detection;
+  if (document.activeElement !== state.port.control) state.port.control.value = data.game_port ?? "";
+  state.port.wrapper.hidden = !data.profiles?.find(([profile]) => profile === data.profile)?.[1];
+  state.port.control.disabled = !data.editable_detection;
+  for (const [key, value] of [
+    ["router", data.router], ["first", data.isp_first], ["upstream", data.isp_upstream],
+  ]) {
+    const control = state[key].control;
+    if (control.lastSnapshot !== value && document.activeElement !== control) control.value = value ?? "";
+    control.lastSnapshot = value;
+  }
+  state.save.disabled = !data.editable_detection;
+  state.test.disabled = state.suggest.disabled = Boolean(data.path_busy);
+  state.pathStatus.textContent = data.path_status || "";
+  renderDiagnostics(state.diagnostics, data);
+  renderRouterWizard(state, data.wizard);
+}
+
+function renderRouterWizard(state, wizard) {
+  if (!wizard) {
+    state.wizardHost.replaceChildren();
+    state.wizard = null;
+    return;
+  }
+  if (!state.wizard) {
+    const card = panel("Router SSH setup");
+    const fields = Object.fromEntries([
+      ["router", "Router LAN IP"], ["client", "Gaming PC LAN IP"], ["username", "SSH user"],
+      ["port", "SSH port"], ["key", "Private key file name"], ["hosts", "Known hosts file name"],
+    ].map(([key, label]) => [key, field(label, wizard[key])]));
+    const command = (name) => post("router-command", {
+      command: name,
+      ...Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value.control.value.trim()])),
+    });
+    const buttons = [
+      ["Generate keypair", "generate"], ["Fetch router host key", "host-key"],
+      ["Copy public key", "copy-key"], ["Test connection", "test"],
+      ["Enable router enrichment", "enable"], ["Close setup", "close"],
+    ].map(([label, name]) => button(label, () => command(name)));
+    const publicKey = node("pre", null, "public-key");
+    const status = node("p", null, "muted");
+    card.append(toolbar(...Object.values(fields).map((value) => value.wrapper)),
+      node("p", "Add the public key to the router account before testing.", "muted"),
+      publicKey, toolbar(...buttons), status);
+    state.wizardHost.append(card);
+    state.wizard = { buttons, status, publicKey };
+  }
+  const { buttons, status, publicKey } = state.wizard;
+  status.textContent = wizard.status || "";
+  publicKey.textContent = wizard.public_key || "";
+  publicKey.hidden = !wizard.public_key;
+  for (let i = 0; i < buttons.length - 1; i++) buttons[i].disabled = wizard.busy;
+  buttons[4].disabled ||= !wizard.verified;
+}
+
+function serverInfo(data) {
+  const caption = node("p", [data.hostname, data.location].filter(Boolean).join(" · "), "muted");
+  const previous = node("p", `${data.sessions || 0} sessions · ${data.loss_sessions || 0} reported loss`);
+  return [node("h2", data.key), caption,
+    node("p", [data.latency, data.source].filter(Boolean).join(" · ")), previous,
+    node("p", [data.observed && "Observed " + data.observed, data.grade, data.jitter, data.loss].filter(Boolean).join(" · "), "muted"),
+    data.note ? node("p", data.note) : node("p", data.blocked ? "Endpoint blocked" : ""),
+    toolbar(
+      action("Same-server sessions", "filter-sessions", { query: "", endpoint: data.key }),
+      action("Server details", "open-server", { endpoint: data.key }),
+    )];
+}
+
+function renderServer(data) {
+  update(pageParts.body, data, (server) => [
+    ...serverInfo(server),
+    toolbar(action("Resolve hostname and location", "server-command", { command: "locate" }),
+      action("Remember as bad", "server-command", { command: "mark-bad" }),
+      action("Forget server", "server-command", { command: "forget" }),
+      action(server.blocked ? "Unblock endpoint" : "Block endpoint", "server-command",
+        { command: server.blocked ? "unblock" : "block" })),
+    node("p", server.message, "muted"),
+  ]);
+}
+
+function mapPanel(parent, live = false) {
+  const box = section(parent, live ? "Game server location" : "Server locations");
+  const canvas = node("canvas", null, "map-canvas");
+  canvas.width = 900;
+  canvas.height = 400;
+  canvas.setAttribute("aria-label", "Map of detected server locations");
+  const list = node("div");
+  const summary = node("p", null, "muted");
+  const state = { canvas, list, summary, live, zoom: 1, heat: false, fit: true };
+  const zoom = (factor) => { state.zoom = Math.max(1, Math.min(8, state.zoom * factor)); drawMap(state); };
+  const controls = toolbar(
+    button("Zoom in", () => zoom(1.4)), button("Zoom out", () => zoom(1 / 1.4)),
+    button("Reset map", () => { state.zoom = 1; state.fit = false; drawMap(state); }),
+    button("Toggle heat map", (event) => {
+      state.heat = !state.heat;
+      event.currentTarget.setAttribute("aria-pressed", String(state.heat));
+      drawMap(state);
+    }),
+  );
+  if (!live) controls.append(
+    action("All time", "map-range", { range: "all" }), action("7 days", "map-range", { range: "7" }),
+    action("30 days", "map-range", { range: "30" }), action("Locate unmapped servers", "locate-servers"),
+  );
+  box.append(controls, canvas, summary, list);
+  worldLand ||= fetch("world-land.txt").then((response) => response.text()).then((text) =>
+    text.trim().split(/\r?\n/).map((line) => line.split(/\s+/).map((point) => point.split(",").map(Number)))
+  ).catch(() => []);
+  worldLand.then((land) => { state.land = land; drawMap(state); });
+  return state;
+}
+
+function renderMap(state, data) {
+  const signature = JSON.stringify(data);
+  if (state.signature === signature) return;
+  state.signature = signature;
+  state.data = data;
+  state.summary.textContent = `${data.mapped || 0} mapped sessions · ${data.unmapped || 0} unmapped${data.message ? " · " + data.message : ""}`;
+  update(state.list, data.points || [], (points) => points.length ? [buildTable(
+    ["Location", "Sessions", "Reported loss", "Endpoints"],
+    points.map((point) => [point.current ? point.label + " · Current" : point.label,
+      point.sessions, point.spikes,
+      toolbar(...point.endpoints.map((key) => action(key, "open-server", { endpoint: key }, "table-button")))]),
+  )] : []);
+  drawMap(state);
+}
+
+function drawMap(state) {
+  const ctx = state.canvas.getContext("2d");
+  const { width, height } = state.canvas;
+  const points = state.data?.points || [];
+  const active = points.find((point) => point.current);
+  const focus = state.live && state.fit && active;
+  const zoom = state.zoom * (focus ? 2.5 : 1);
+  const centerLon = focus ? active.lon : 0;
+  const centerLat = focus ? active.lat : 8;
+  const project = (lon, lat) => [
+    width / 2 + (lon - centerLon) * width / 360 * zoom,
+    height / 2 - (lat - centerLat) * height / 180 * zoom,
+  ];
+  ctx.fillStyle = "#101923";
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = "#263640";
+  ctx.strokeStyle = "#455460";
+  for (const polygon of state.land || []) {
+    ctx.beginPath();
+    polygon.forEach(([lon, lat], index) => {
+      const [x, y] = project(lon, lat);
+      if (index) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+    });
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  for (const point of [...points].sort((a, b) => Number(a.current) - Number(b.current))) {
+    const [x, y] = project(point.lon, point.lat);
+    const radius = state.heat ? Math.min(24, 5 + Math.sqrt(point.sessions) * 3) : 5;
+    ctx.fillStyle = point.current ? "#2ee6a8" : state.heat ? "#e3a76480" : "#94a6b2";
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function mountDetails() {
+  title("Session details", action("Back to Live", "toggle-details"), action("Copy last spike", "copy-spike"));
+  const endpoint = section(pane, "Match endpoint");
+  const path = section(pane, "Network path evidence");
+  const recorder = section(pane, "Session annotations");
+  const loss = field("In-game packet loss (%)", 0, { type: "number", min: 0, max: 100, step: "0.1" });
+  const mark = button("Record loss", () => post("mark-loss", { percent: Number(loss.control.value) }));
+  const clear = node("input");
+  clear.type = "checkbox";
+  clear.addEventListener("change", () => post("mark-clear", { clear: clear.checked }));
+  const clearLabel = node("label", null, "check-field");
+  clearLabel.append(clear, node("span", "Session felt clear"));
+  const confirm = action("Confirm server with Packet Monitor", "confirm-server");
+  recorder.append(toolbar(loss.wrapper, mark, clearLabel, action("Retry OCR", "retry-ocr"),
+    confirm, action("Finish session", "finish-session")));
+  pageParts = { endpoint, path, map: mapPanel(pane, true), diagnostics: diagnosticPanel(pane),
+    events: section(pane, "Session events"), recorder, clear, confirm };
+}
+
+function renderDetails(data) {
+  update(pageParts.endpoint, data.endpoint, (endpoint) => endpoint ? serverInfo(endpoint) : [
+    node("h2", "Match endpoint"), node("p", "Waiting for a confirmed server.", "muted"),
+  ]);
+  update(pageParts.path, data.path || [], (rows) => [node("h2", "Network path evidence"),
+    buildTable(["Path", "Status", "Result"], rows.map((row) => [row.label, row.status, row.result]))]);
+  pageParts.recorder.hidden = !data.recording;
+  pageParts.clear.checked = Boolean(data.clear);
+  pageParts.confirm.hidden = !data.can_confirm_server;
+  renderMap(pageParts.map, data.map || {});
+  renderDiagnostics(pageParts.diagnostics, data);
+  update(pageParts.events, data.events || [], (events) => [node("h2", "Session events"), ...eventsList(events)]);
+}
+
+function leavePage() {
+  if (!currentPage) return;
+  clearTimeout(searchTimer);
+  currentPage = "";
+  pageParts = null;
+}
+
+function renderPage(name, data) {
+  pageData = data;
+  if (currentPage !== name) {
+    leavePage();
+    currentPage = name;
+    pane = document.getElementById("web-pane");
+    pane.replaceChildren();
+    pane.closest("main").scrollTop = 0;
+    switch (name) {
+      case "sessions": mountSessions(data); break;
+      case "settings": mountSettings(data); break;
+      case "details": mountDetails(); break;
+      case "map":
+        title("Server map");
+        pageParts = { map: mapPanel(pane) };
+        break;
+      case "events": {
+        title("Events");
+        const severity = node("select");
+        severity.append(...["All", "Info", "Warning", "High"].map((name) => new Option(name)));
+        severity.setAttribute("aria-label", "Filter by event severity");
+        pane.append(toolbar(severity));
+        pageParts = { severity, list: section(pane) };
+        severity.addEventListener("change", () => renderPage(name, pageData));
+        break;
+      }
+      case "server":
+        title("Server details", action("Back to Sessions", "navigate", { page: "sessions" }));
+        pageParts = { body: section(pane) };
+        break;
+    }
+  }
+  switch (name) {
+    case "sessions": renderSessions(data); break;
+    case "settings": renderSettings(data); break;
+    case "details": renderDetails(data); break;
+    case "map": renderMap(pageParts.map, data); break;
+    case "events": {
+      const selected = pageParts.severity.value;
+      const filtered = (data.events || []).filter((item) => selected === "All" || item.severity === selected);
+      update(pageParts.list, filtered, eventsList);
+      break;
+    }
+    case "server": renderServer(data); break;
+  }
+}

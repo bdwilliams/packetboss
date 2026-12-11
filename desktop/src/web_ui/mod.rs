@@ -1,49 +1,492 @@
-//! Embedded WebView live dashboard (`packetboss://` assets + JSON API).
+//! Embedded PacketBoss desktop views and their in-process commands.
 
+#[cfg(any(windows, feature = "web-ui"))]
 mod live_api;
-
-#[cfg(feature = "web-ui")]
+#[cfg(any(windows, feature = "web-ui"))]
+mod pages;
+#[cfg(any(windows, feature = "web-ui"))]
 mod shell;
 
-#[cfg(feature = "web-ui")]
+#[cfg(any(windows, feature = "web-ui"))]
 pub use shell::LiveWebHost;
 
-#[cfg(feature = "web-ui")]
-pub fn dispatch_web_action(
-    ctx: &eframe::egui::Context,
-    app: &mut crate::Dashboard,
-    action: shell::WebAction,
-) {
-    use eframe::egui::ViewportCommand;
-    use shell::WebAction;
-    use crate::View;
-    match action {
-        WebAction::DragWindow => {
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+#[cfg(any(windows, feature = "web-ui"))]
+mod commands {
+    use crate::{alerts, archive, map, monitor::GameProfile, server, Dashboard, View};
+    use eframe::egui::{Context, ViewportCommand, WindowLevel};
+    use serde::Deserialize;
+    use std::path::{Component, Path};
+
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "action", rename_all = "kebab-case")]
+    pub(crate) enum WebAction {
+        DragWindow,
+        Minimize,
+        Close,
+        FinishSession,
+        NotInGame,
+        ConfirmMatch,
+        StartRecording,
+        ToggleDetails,
+        Navigate {
+            page: String,
+        },
+        FilterSessions {
+            query: String,
+            endpoint: Option<String>,
+        },
+        SelectSession {
+            index: usize,
+        },
+        SelectCapture {
+            stamp: String,
+        },
+        ExportReport {
+            copy: bool,
+        },
+        OpenServer {
+            endpoint: String,
+        },
+        ServerCommand {
+            command: String,
+        },
+        MapRange {
+            range: String,
+        },
+        LocateServers,
+        SetPreference {
+            key: String,
+            value: bool,
+        },
+        SetProfile {
+            profile: String,
+            port: u16,
+        },
+        PathTargets {
+            router: String,
+            first: String,
+            upstream: String,
+            test: bool,
+        },
+        SuggestHops,
+        TestSound,
+        OpenRouter,
+        RouterCommand {
+            command: String,
+            router: String,
+            client: String,
+            username: String,
+            port: String,
+            key: String,
+            hosts: String,
+        },
+        CopySpike,
+        MarkLoss {
+            percent: f32,
+        },
+        MarkClear {
+            clear: bool,
+        },
+        RetryOcr,
+        ConfirmServer,
+    }
+
+    pub(crate) fn dispatch_web_action(ctx: &Context, app: &mut Dashboard, action: WebAction) {
+        if let Err(error) = dispatch(ctx, app, action) {
+            app.message = error;
         }
-        WebAction::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-        WebAction::Close => ctx.send_viewport_cmd(ViewportCommand::Close),
-        WebAction::FinishSession => {
-            if app.capture.is_some() {
+    }
+
+    fn dispatch(ctx: &Context, app: &mut Dashboard, action: WebAction) -> Result<(), String> {
+        match action {
+            WebAction::DragWindow => {
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+            WebAction::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+            WebAction::Close => ctx.send_viewport_cmd(ViewportCommand::Close),
+            WebAction::FinishSession if app.capture.is_some() => {
                 app.suppress_current_endpoint();
                 app.finish();
             }
+            WebAction::NotInGame if app.capture.is_some() => app.report_not_in_game(),
+            WebAction::ConfirmMatch => {
+                #[cfg(windows)]
+                app.confirm_cod_match();
+            }
+            WebAction::StartRecording if can_reconfigure(app) => app.start(),
+            WebAction::ToggleDetails => app.live_session_details = !app.live_session_details,
+            WebAction::Navigate { page } => {
+                app.view = match page.as_str() {
+                    "live" => View::Live,
+                    "sessions" => View::History,
+                    "settings" => View::Settings,
+                    "map" => View::Map,
+                    "events" => View::Events,
+                    _ => return Err("Unknown PacketBoss page.".into()),
+                };
+                app.selected_server = None;
+                app.live_session_details = false;
+            }
+            WebAction::FilterSessions { query, endpoint } => {
+                app.view = View::History;
+                app.selected_server = None;
+                app.query = query.chars().take(200).collect();
+                app.history_endpoint = endpoint.filter(|key| known_endpoint(app, key));
+                app.selected_capture = None;
+            }
+            WebAction::SelectSession { index } if app.entries.get(index).is_some() => {
+                app.selected_entry = Some(index);
+                app.selected_capture = None;
+            }
+            WebAction::SelectCapture { stamp } if app.stamps.contains(&stamp) => {
+                if let Some(root) = &app.workspace {
+                    app.history_probe = archive::capture_probes(root, &stamp, false);
+                    app.selected_capture = Some(stamp);
+                    app.selected_entry = None;
+                }
+            }
+            WebAction::ExportReport { copy } => {
+                let selected: Vec<_> = app
+                    .entries
+                    .iter()
+                    .filter(|entry| {
+                        crate::matches_session(entry, &app.query, app.history_endpoint.as_deref())
+                    })
+                    .cloned()
+                    .collect();
+                if selected.is_empty() {
+                    return Err("No matching sessions to report.".into());
+                }
+                if copy {
+                    ctx.copy_text(archive::isp_report_markdown(&selected));
+                    app.message = format!("Copied ISP report for {} sessions.", selected.len());
+                } else if let Some(root) = &app.workspace {
+                    let report = archive::report(root, &selected).map_err(|e| e.to_string())?;
+                    app.message = format!("Saved {}", report.display());
+                }
+            }
+            WebAction::OpenServer { endpoint } if known_endpoint(app, &endpoint) => {
+                app.selected_server = Some(endpoint);
+                app.server_message.clear();
+            }
+            WebAction::ServerCommand { command } => server_command(app, &command)?,
+            WebAction::MapRange { range } => {
+                app.map_period = match range.as_str() {
+                    "7" => map::Period::Week,
+                    "30" => map::Period::Month,
+                    _ => map::Period::All,
+                };
+            }
+            WebAction::LocateServers if app.map_lookup.is_none() => app.lookup_web_map_locations(),
+            WebAction::SetPreference { key, value } => set_preference(ctx, app, &key, value)?,
+            WebAction::SetProfile { profile, port } if can_reconfigure(app) => {
+                let selected = GameProfile::OPTIONS
+                    .into_iter()
+                    .find(|item| item.name() == profile)
+                    .ok_or_else(|| "Unknown detection profile.".to_owned())?;
+                app.game_profile = selected;
+                app.game_port = port.max(1);
+                app.watch.reset();
+                app.auto_suppressed = None;
+            }
+            WebAction::PathTargets {
+                router,
+                first,
+                upstream,
+                test,
+            } => {
+                if !test && !can_reconfigure(app) {
+                    return Err("Finish the current recording before changing path targets.".into());
+                }
+                app.path_router = router;
+                app.path_isp_first = first;
+                app.path_isp_upstream = upstream;
+                if test {
+                    if app.path_test_request.is_none() {
+                        app.start_path_target_test();
+                    }
+                } else {
+                    app.apply_path_targets()?;
+                    app.path_test_status = "Path targets saved.".into();
+                }
+            }
+            WebAction::SuggestHops if app.path_test_request.is_none() => {
+                app.start_isp_hop_suggest()
+            }
+            WebAction::TestSound => alerts::play_loss_alert(),
+            WebAction::OpenRouter if can_reconfigure(app) => {
+                let settings = app
+                    .settings
+                    .as_ref()
+                    .ok_or_else(|| "Workspace settings are unavailable.".to_owned())?;
+                app.router_wizard.open_with_settings(settings);
+                if let Some(root) = &app.workspace {
+                    let work = root.join("work");
+                    if settings.ssh_private_key.is_none()
+                        && work.join("routeradmin_ed25519").is_file()
+                    {
+                        app.router_wizard.key_name = "routeradmin_ed25519".into();
+                    }
+                    app.router_wizard.refresh_public_key(&work);
+                }
+            }
+            WebAction::RouterCommand {
+                command,
+                router,
+                client,
+                username,
+                port,
+                key,
+                hosts,
+            } => {
+                if command == "close" {
+                    app.router_wizard.open = false;
+                    return Ok(());
+                }
+                if !can_reconfigure(app) {
+                    return Err("Finish the current recording before changing router setup.".into());
+                }
+                let work = app
+                    .workspace
+                    .as_ref()
+                    .ok_or_else(|| "Workspace is unavailable.".to_owned())?
+                    .join("work");
+                let name = |value: &str| {
+                    matches!(
+                        Path::new(value).components().collect::<Vec<_>>().as_slice(),
+                        [Component::Normal(_)]
+                    ) && !value.contains(['/', '\\', ':'])
+                        && value.len() <= 120
+                };
+                if !name(&key) || !name(&hosts) {
+                    return Err("Use a file name within the workspace for each SSH file.".into());
+                }
+                let wizard = &mut app.router_wizard;
+                if !wizard.open || wizard.setup_request.is_some() || wizard.test_request.is_some() {
+                    return Ok(());
+                }
+                if (
+                    &wizard.router,
+                    &wizard.client,
+                    &wizard.ssh_user,
+                    &wizard.ssh_port,
+                    &wizard.key_name,
+                    &wizard.hosts_name,
+                ) != (&router, &client, &username, &port, &key, &hosts)
+                {
+                    wizard.step = 2;
+                }
+                wizard.router = router;
+                wizard.client = client;
+                wizard.ssh_user = username;
+                wizard.ssh_port = port;
+                wizard.key_name = key;
+                wizard.hosts_name = hosts;
+                match command.as_str() {
+                    "generate" => wizard.generate_keypair(&work),
+                    "host-key" => wizard.fetch_host_key(&work),
+                    "test" => wizard.run_test(app.workspace.as_deref(), &mut app.settings),
+                    "copy-key" => {
+                        wizard.refresh_public_key(&work);
+                        if !wizard.public_key.is_empty() {
+                            ctx.copy_text(wizard.public_key.clone());
+                        }
+                    }
+                    "enable" if wizard.step == 3 => {
+                        set_preference(ctx, app, "router-enrichment", true)?;
+                        app.router_wizard.open = false;
+                    }
+                    _ => {
+                        return Err("Test the router connection before enabling enrichment.".into())
+                    }
+                }
+            }
+            WebAction::CopySpike => ctx.copy_text(app.spike_summary_text()),
+            WebAction::MarkLoss { percent }
+                if app.capture.is_some()
+                    && percent.is_finite()
+                    && (0.0..=100.0).contains(&percent) =>
+            {
+                app.add_event(
+                    format!("Reported in-game loss {percent:.1}%"),
+                    if percent >= 10.0 {
+                        crate::Severity::High
+                    } else {
+                        crate::Severity::Warning
+                    },
+                    "Manually recorded from the game's telemetry.".into(),
+                );
+            }
+            WebAction::MarkClear { clear } if app.capture.is_some() => app.clear = clear,
+            WebAction::RetryOcr => {
+                #[cfg(windows)]
+                {
+                    app.cod_ocr_failed = false;
+                    app.cod_ocr_worker = None;
+                }
+            }
+            WebAction::ConfirmServer => {
+                #[cfg(windows)]
+                app.check_match_server();
+            }
+            _ => {}
         }
-        WebAction::ToggleDetails => {
-            app.live_session_details = !app.live_session_details;
+        Ok(())
+    }
+
+    fn can_reconfigure(app: &Dashboard) -> bool {
+        app.capture.is_none()
+            && app.external.is_none()
+            && app.saving.is_none()
+            && !app.close_after_save
+    }
+
+    fn known_endpoint(app: &Dashboard, key: &str) -> bool {
+        server::endpoint_address(key).is_some()
+            && (app
+                .candidate
+                .as_ref()
+                .is_some_and(|endpoint| endpoint.key() == key)
+                || app
+                    .entries
+                    .iter()
+                    .any(|entry| entry.endpoint.as_deref() == Some(key))
+                || app.server_memory.get(key).is_some())
+    }
+
+    fn server_command(app: &mut Dashboard, command: &str) -> Result<(), String> {
+        let key = app
+            .selected_server
+            .clone()
+            .ok_or_else(|| "Open a server first.".to_owned())?;
+        match command {
+            "mark-bad" => {
+                app.server_memory.mark_bad(&key, "Marked as a bad server.");
+                app.persist_server_memory();
+                app.server_message = format!("Remembered {key} as a bad server.");
+            }
+            "forget" => {
+                if app
+                    .server_memory
+                    .get(&key)
+                    .is_some_and(|entry| entry.blocked)
+                {
+                    return Err("Unblock this endpoint before forgetting it.".into());
+                }
+                app.server_memory.forget(&key);
+                app.memory_warned.remove(&key);
+                app.persist_server_memory();
+                app.server_message = format!("Forgot {key}.");
+            }
+            "locate" => {
+                if let Some(ip) = server::endpoint_address(&key) {
+                    if app.location_request.is_none() {
+                        app.request_location(ip);
+                    }
+                    app.request_hostname(ip);
+                }
+            }
+            #[cfg(windows)]
+            "block" | "unblock" => {
+                let transport = app
+                    .candidate
+                    .as_ref()
+                    .filter(|endpoint| endpoint.key() == key)
+                    .map(|endpoint| endpoint.transport.as_str())
+                    .or_else(|| {
+                        app.entries
+                            .iter()
+                            .find(|entry| entry.endpoint.as_deref() == Some(key.as_str()))
+                            .and_then(|entry| entry.server_transport.as_deref())
+                    });
+                let target = server::LatencyTarget::from_key(&key, transport.unwrap_or("udp"))
+                    .ok_or_else(|| "Invalid game server endpoint.".to_owned())?;
+                let action = if command == "block" {
+                    crate::firewall::Action::Block
+                } else {
+                    crate::firewall::Action::Unblock
+                };
+                app.request_firewall_change(action, target);
+            }
+            _ => return Err("Unknown server action.".into()),
         }
-        WebAction::NavSessions => app.view = View::History,
-        WebAction::NavSettings => app.view = View::Settings,
+        Ok(())
+    }
+
+    fn set_preference(
+        ctx: &Context,
+        app: &mut Dashboard,
+        key: &str,
+        value: bool,
+    ) -> Result<(), String> {
+        if key == "auto-detect" {
+            app.auto_detect = value;
+            app.watch.reset();
+            return Ok(());
+        }
+        #[cfg(windows)]
+        if key == "start-with-windows" {
+            crate::startup::set_enabled(value).map_err(|error| error.to_string())?;
+            app.start_with_windows = Ok(value);
+            return Ok(());
+        }
+        let field = match key {
+            "router-enrichment" => &mut app.router_enrichment,
+            "auto-locate" => &mut app.auto_locate,
+            "desktop-alerts" => &mut app.desktop_alerts,
+            "audio-alerts" => &mut app.audio_alerts,
+            "always-on-top" => &mut app.pin,
+            #[cfg(windows)]
+            "launch-admin" => &mut app.launch_admin,
+            #[cfg(windows)]
+            "cod-ocr" => &mut app.cod_ocr_enabled,
+            #[cfg(windows)]
+            "full-packet-capture" => &mut app.full_packet_capture_enabled,
+            _ => return Err("Unknown PacketBoss setting.".into()),
+        };
+        if let Some(root) = &app.workspace {
+            std::fs::write(
+                root.join("work").join(format!("packetboss-{key}.txt")),
+                value.to_string(),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        *field = value;
+        if key == "always-on-top" {
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if value {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            }));
+        }
+        Ok(())
     }
 }
 
-#[cfg(feature = "web-ui")]
-pub fn preference_enabled(workspace: Option<&std::path::Path>) -> bool {
-    crate::preference_enabled(workspace, "web-ui")
-}
+#[cfg(any(windows, feature = "web-ui"))]
+pub(crate) use commands::{dispatch_web_action, WebAction};
 
-#[cfg(not(feature = "web-ui"))]
-pub fn preference_enabled(_workspace: Option<&std::path::Path>) -> bool {
-    false
+#[cfg(any(windows, feature = "web-ui"))]
+pub fn startup_error(ctx: &eframe::egui::Context, error: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let message: Vec<u16> = format!("PacketBoss could not start WebView2.\n\n{error}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let title: Vec<u16> = "PacketBoss".encode_utf16().chain([0]).collect();
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            )
+        };
+    }
+    #[cfg(not(windows))]
+    eprintln!("PacketBoss could not start the WebView: {error}");
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
 }

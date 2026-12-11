@@ -9,22 +9,24 @@ The project started with intermittent Warzone packet-loss spikes above 20% on a 
 ## Run a session
 
 1. Download the package for your platform from [GitHub Releases](https://github.com/bdwilliams/packetboss/releases) when a release is published. **Glance layout**, **Always on top**, **Auto-detect games**, and (on Windows) **Call of Duty telemetry OCR**, **audible/desktop loss alerts**, and **full-match Packet Monitor capture** default to on; disable them in **Settings** if you prefer. Choose **Minimize to taskbar** to keep monitoring with the window out of the way.
-2. Choose the game profile in **Live**. PacketBoss includes Call of Duty (including Multiplayer, DMZ, and Warzone), Minecraft Java (TCP 25565), Minecraft Bedrock (UDP 19132), and custom TCP or UDP profiles. Use the actual server port when it differs from the default.
+2. Choose the game profile in **Settings**. PacketBoss includes Call of Duty (including Multiplayer, DMZ, and Warzone), Minecraft Java (TCP 25565), Minecraft Bedrock (UDP 19132), and custom TCP or UDP profiles. Use the actual server port when it differs from the default.
 3. With **Auto-detect games** enabled, PacketBoss watches **game sockets on this PC** (about every four seconds) and can start a capture when it sees repeated activity. **Router enrichment** (optional, under **Settings**) adds SSH conntrack on supported routers for stronger NAT-side server identification and WAN-side ICMP. Network path probes run from your PC as soon as PacketBoss opens. Captures archive after 60 seconds without game socket or router activity. You can also finish early.
 4. Record the percentage shown in your game with **Mark in-game loss**. Expand a session event to see its severity, time, and measurement details. On Windows, **Audible loss alerts** plays a short three-note chime for new probe loss or game-reported loss during a capture, with at most one sound per 30 seconds. Use **Test sound** to check your audio.
 5. Use **Sessions** to search reviewed captures and export Markdown reports. Choose **Same server** to compare sessions on the exact IP and port. Router readiness checks are available in **Settings**. **Archive Map** fits all known pins in the selected date range. The current server is green and previous locations are gray. Select a location and choose **Zoom here**, or use **Fit all pins** to return to the overview. Capture times include the local UTC offset.
 
 Only one PacketBoss window per OS user can run, even across capture workspaces.
 
-### Experimental web Live UI (`feature/web-ui`)
+### Embedded Web UI
 
-On the `feature/web-ui` branch you can try the HTML/CSS Live mockup inside an embedded system WebView. From the `desktop/` folder:
+Windows builds use Microsoft Edge WebView2 to display Live, session details, Sessions, Settings, Events, and the server map. The sidebar starts collapsed on first launch. Use the toggle at the top to expand it. Windows requires the WebView2 Runtime.
+
+To opt into the same interface on macOS or Linux, build with the `web-ui` feature and the system WebView dependencies for your platform:
 
 ```bash
 cargo run --features web-ui
 ```
 
-The page loads from the in-process `packetboss://` scheme and polls `packetboss://api/live` for JSON (no localhost TCP server). **Full session details** switches back to the existing egui inspector; **Sessions** and **Settings** in the sidebar hand off to the native views. To return to the egui Live page while testing the branch, write `false` to `work/packetboss-web-ui.txt` in your workspace.
+Assets and collector data are served inside the WebView through an in-process protocol. PacketBoss does not open a TCP listener for the interface.
 
 ## Understand the measurements
 

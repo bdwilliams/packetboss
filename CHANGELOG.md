@@ -28,6 +28,12 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.70] - 2026-12-11
+
+- Start with a compact sidebar and keep its expand or collapse control at the top of Live navigation.
+- Keep live telemetry cards, path results, and event text within the available dashboard width.
+- Use the WebView for every Windows app screen, including Sessions, Settings, the session inspector, Events, and the server map.
+
 ## [3.0.0-alpha.69] - 2026-12-11
 
 - End Call of Duty recordings after a recognized post-match screen or sustained loss of the HUD in foreground game frames without recent match traffic.

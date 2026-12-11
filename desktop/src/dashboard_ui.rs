@@ -940,7 +940,7 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
-    pub(super) fn cod_detection_status(&self, ui: &mut egui::Ui, now: monitor::Timestamp) {
+    pub(crate) fn cod_detection_text(&self, now: monitor::Timestamp) -> String {
         let state = match self.cod_running {
             None => "Game process unknown",
             Some(false) => "Game closed",
@@ -977,6 +977,12 @@ impl Dashboard {
             status.push_str(" · ");
             status.push_str(&hud);
         }
+        status
+    }
+
+    #[cfg(windows)]
+    pub(super) fn cod_detection_status(&self, ui: &mut egui::Ui, now: monitor::Timestamp) {
+        let status = self.cod_detection_text(now);
         ui.add(egui::Label::new(RichText::new(&status).small().color(MUTED)).truncate())
             .on_hover_text(status);
     }
@@ -1067,14 +1073,9 @@ impl Dashboard {
                 ui.label(RichText::new(&self.packet_monitor_status).color(MUTED).small());
             }
         }
-        if confirm {
-            self.start();
-            if self.capture.is_some() {
-                self.manual_cod_match = true;
-                self.add_event("Match manually confirmed".into(), Severity::Info,
-                    "Recording began at the player's request. Waiting for evidence to identify the server.".into());
-                return;
-            }
+        #[cfg(windows)]
+        if confirm && self.confirm_cod_match() {
+            return;
         }
         ui.add_space(10.0);
         self.network_kpis(ui, now);

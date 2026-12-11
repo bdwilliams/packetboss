@@ -111,7 +111,7 @@ impl RouterWizard {
         }
     }
 
-    fn refresh_public_key(&mut self, work: &Path) {
+    pub(crate) fn refresh_public_key(&mut self, work: &Path) {
         let public = work.join(format!("{}.pub", self.key_name.trim()));
         self.public_key = fs::read_to_string(public)
             .map(|text| text.trim().to_owned())
@@ -323,7 +323,7 @@ impl RouterWizard {
             });
     }
 
-    fn generate_keypair(&mut self, work: &Path) {
+    pub(crate) fn generate_keypair(&mut self, work: &Path) {
         let key_name = self.key_name.trim().to_owned();
         if key_name.is_empty() || key_name.contains(['/', '\\']) {
             self.status = "Private key file must be a simple name under work/.".into();
@@ -338,7 +338,7 @@ impl RouterWizard {
         });
     }
 
-    fn fetch_host_key(&mut self, work: &Path) {
+    pub(crate) fn fetch_host_key(&mut self, work: &Path) {
         let router = match parse_ipv4(&self.router, "router IP") {
             Ok(address) => address,
             Err(error) => {
@@ -367,7 +367,7 @@ impl RouterWizard {
         });
     }
 
-    fn run_test(&mut self, workspace: Option<&Path>, settings: &mut Option<Settings>) {
+    pub(crate) fn run_test(&mut self, workspace: Option<&Path>, settings: &mut Option<Settings>) {
         let (Some(root), Some(settings)) = (workspace, settings.as_mut()) else {
             self.status = "Workspace settings are not available.".into();
             return;
