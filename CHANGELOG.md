@@ -12,6 +12,11 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.59] - 2026-12-10
+
+- Check for an existing Call of Duty match on elevated launch even when full-match capture is off.
+- Increase the four KPI values and spacing, and remove the Recent signals list from Glance.
+
 ## [3.0.0-alpha.58] - 2026-12-10
 
 - Bring standby closer to the design mockup with a four-column strip at normal window widths, aligned status rows, and secondary controls tucked into Collector details.

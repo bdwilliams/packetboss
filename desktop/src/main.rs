@@ -2643,10 +2643,11 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn check_for_existing_match(&mut self) {
-        if self.last_idle_packet_check.is_some_and(|last| last.elapsed() < Duration::from_secs(75))
+        if self.last_idle_packet_check.is_some_and(|last| {
+            !self.full_packet_capture_enabled || last.elapsed() < Duration::from_secs(75)
+        })
             || self.capture.is_some()
             || !self.auto_detect
-            || !self.full_packet_capture_enabled
             || !self.packet_monitor_elevated
             || self.cod_running != Some(true)
             || self.external.is_some()
@@ -2676,7 +2677,6 @@ impl Dashboard {
                 if startup_check {
                     if !self.auto_detect || self.capture.is_some() || self.external.is_some()
                         || self.saving.is_some() || self.cod_running != Some(true)
-                        || !self.full_packet_capture_enabled
                         || !matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
                     {
                         self.packet_monitor_status.clear();
