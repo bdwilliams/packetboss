@@ -1,6 +1,6 @@
 [package]
 name = "packetboss"
-version = "3.0.0-alpha.61"
+version = "3.0.0-alpha.62"
 edition = "2021"
 rust-version = "1.89"
 publish = false

@@ -428,25 +428,43 @@ impl Dashboard {
             ui.heading("Collector readiness");
             #[cfg(windows)]
             let ocr = if !self.cod_ocr_enabled {
-                "Off in Settings"
+                ("Off in Settings", MUTED)
             } else if self.cod_ocr_failed {
-                "Check setup"
-            } else if self.cod_ocr_worker.is_some() {
-                "Reading overlay"
+                ("Collector error", AMBER)
+            } else if self.cod_ocr_worker.is_none() {
+                ("Waiting for game", MUTED)
             } else {
-                "Waiting for game"
+                match (self.cod_ocr_latest.latency(now), self.cod_ocr_latest.loss(now)) {
+                    (Some(_), Some(_)) => ("Ping and loss live", MINT),
+                    (Some(_), None) => ("Ping only · loss unreadable", AMBER),
+                    (None, Some(_)) => ("Loss only · ping unreadable", AMBER),
+                    (None, None) => ("Waiting for readable values", MUTED),
+                }
             };
             #[cfg(not(windows))]
-            let ocr = "Unavailable on this platform";
-            let server = if self.candidate.is_none() {
-                ("Waiting for endpoint", MUTED)
-            } else if self.server_ping.is_some_and(|(_, ms, time, _)| {
-                ms.is_some() && (0..=20).contains(&(now - time).num_seconds())
-            }) {
-                ("Reply received", MINT)
-            } else {
-                ("Awaiting reply", MUTED)
+            let ocr = ("Unavailable on this platform", MUTED);
+
+            let target = self.candidate.as_ref().and_then(|endpoint| {
+                super::LatencyTarget::from_key(&endpoint.key(), &endpoint.transport)
+            });
+            let probe = self.server_probe_history.iter().rev()
+                .find(|sample| Some(sample.target) == target);
+            let server = match (target, probe) {
+                (None, _) => ("Waiting for endpoint", MUTED),
+                (_, None) => ("Waiting for first check", MUTED),
+                (_, Some(sample)) if !(0..=20).contains(&(now - sample.time).num_seconds()) => {
+                    ("Last check stale", AMBER)
+                }
+                (_, Some(sample)) if sample.ms.is_some() => ("Fresh reply", MINT),
+                (_, Some(sample)) if sample.method == super::ProbeMethod::Unmeasurable => {
+                    ("No ICMP reply · UDP server", AMBER)
+                }
+                _ => ("No probe response", AMBER),
             };
+            let probe_detail = target.map_or_else(
+                || "Direct probes need an identified server endpoint.".to_owned(),
+                |target| format!("{}:{} · {}. These checks measure direct probe responses.", target.address, target.port, server.0),
+            );
             let rows = [
                 ("Network probes", ready(probes_ready)),
                 (
@@ -458,8 +476,8 @@ impl Dashboard {
                     },
                 ),
                 ("Router enrichment", router),
-                ("Game overlay OCR", (ocr, MUTED)),
-                ("Server probes", server),
+                ("Game overlay OCR", ocr),
+                ("Direct server probes", server),
             ];
             for (label, (value, color)) in rows {
                 if standby && label == "PC game discovery" {
@@ -481,6 +499,13 @@ impl Dashboard {
                     router_detail.as_str()
                 } else if label == "PC game discovery" {
                     self.pc_detection_status.as_str()
+                } else if label == "Direct server probes" {
+                    probe_detail.as_str()
+                } else if label == "Game overlay OCR" {
+                    #[cfg(windows)]
+                    { self.cod_ocr_status.as_str() }
+                    #[cfg(not(windows))]
+                    { value }
                 } else {
                     value
                 });
