@@ -239,6 +239,11 @@ struct Dashboard {
     auto_detect: bool,
     router_enrichment: bool,
     router_wizard: router_wizard::RouterWizard,
+    path_router: String,
+    path_isp_first: String,
+    path_isp_upstream: String,
+    path_test_request: Option<mpsc::Receiver<String>>,
+    path_test_status: String,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
     last_auto_poll: Instant,
     last_router_observation: Option<Timestamp>,
@@ -375,6 +380,20 @@ impl Dashboard {
             })
             .and_then(|text| text.trim().parse().ok());
         let probe_engine = settings.clone().map(ProbeEngine::start);
+        let path_router = settings
+            .as_ref()
+            .map(|value| value.router.to_string())
+            .unwrap_or_default();
+        let path_isp_first = settings
+            .as_ref()
+            .and_then(|value| value.isp_first_hop)
+            .map(|address| address.to_string())
+            .unwrap_or_default();
+        let path_isp_upstream = settings
+            .as_ref()
+            .and_then(|value| value.isp_upstream)
+            .map(|address| address.to_string())
+            .unwrap_or_default();
         #[cfg(windows)]
         let audio_alerts = preference_enabled(workspace.as_deref(), "audio-alerts");
         let desktop_alerts = preference_enabled(workspace.as_deref(), "desktop-alerts");
@@ -433,6 +452,11 @@ impl Dashboard {
             auto_detect: true,
             router_enrichment,
             router_wizard: router_wizard::RouterWizard::default(),
+            path_router: path_router.clone(),
+            path_isp_first: path_isp_first.clone(),
+            path_isp_upstream: path_isp_upstream.clone(),
+            path_test_request: None,
+            path_test_status: String::new(),
             auto_poll: None,
             last_auto_poll: Instant::now() - monitor::ROUTER_POLL_INTERVAL,
             last_router_observation: None,
@@ -555,6 +579,19 @@ impl Dashboard {
     }
 
     fn refresh(&mut self) {
+        if let Some(result) = self.path_test_request.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok(status) => {
+                    self.path_test_status = status;
+                    self.path_test_request = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.path_test_status = "Path probe test stopped unexpectedly.".into();
+                    self.path_test_request = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if let Some(result) = self
             .local_discovery_request
             .as_ref()
@@ -2267,7 +2304,119 @@ impl Dashboard {
         }
     }
 
+    fn apply_path_targets(&mut self) -> Result<(), String> {
+        let (Some(root), Some(settings)) = (&self.workspace, self.settings.as_mut()) else {
+            return Err("Workspace settings are not available.".into());
+        };
+        let router = parse_required_ipv4(&self.path_router, "router LAN IP")?;
+        let isp_first = parse_optional_ipv4(&self.path_isp_first, "ISP first hop")?;
+        let isp_upstream = parse_optional_ipv4(&self.path_isp_upstream, "ISP upstream")?;
+        settings.router = router;
+        settings.isp_first_hop = isp_first;
+        settings.isp_upstream = isp_upstream;
+        monitor::Settings::write(root, settings)?;
+        let restarted = settings.clone();
+        self.probe_engine = Some(ProbeEngine::start(restarted));
+        Ok(())
+    }
+
+    fn start_path_target_test(&mut self) {
+        let router = parse_required_ipv4(&self.path_router, "router LAN IP");
+        let isp_first = parse_optional_ipv4(&self.path_isp_first, "ISP first hop");
+        let isp_upstream = parse_optional_ipv4(&self.path_isp_upstream, "ISP upstream");
+        let (router, isp_first, isp_upstream) = match (router, isp_first, isp_upstream) {
+            (Ok(router), Ok(isp_first), Ok(isp_upstream)) => (router, isp_first, isp_upstream),
+            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+                self.path_test_status = error;
+                return;
+            }
+        };
+        let (tx, rx) = mpsc::channel();
+        self.path_test_request = Some(rx);
+        self.path_test_status = "Testing path targets…".into();
+        std::thread::spawn(move || {
+            let format_ping = |label: &str, address: Ipv4Addr| match monitor::ping(address) {
+                Some(ms) => format!("{label} {address}: {ms:.1} ms"),
+                None => format!("{label} {address}: no reply"),
+            };
+            let mut lines = vec![format_ping("Router", router)];
+            match isp_first {
+                Some(address) => lines.push(format_ping("ISP first hop", address)),
+                None => lines.push("ISP first hop: not set".into()),
+            }
+            match isp_upstream {
+                Some(address) => lines.push(format_ping("ISP upstream", address)),
+                None => lines.push("ISP upstream: not set".into()),
+            }
+            let _ = tx.send(lines.join(" · "));
+        });
+    }
+
+    fn path_probe_controls(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Path probe targets").strong());
+        ui.label(
+            RichText::new(
+                "Router is required. Set ISP hops so the ISP KPI can separate first-hop and upstream loss from the public internet.",
+            )
+            .small()
+            .color(MUTED),
+        );
+        egui::Grid::new("path_probe_targets")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Router LAN IP");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.path_router).desired_width(160.0),
+                );
+                ui.end_row();
+                ui.label("ISP first hop");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.path_isp_first)
+                        .hint_text("optional")
+                        .desired_width(160.0),
+                );
+                ui.end_row();
+                ui.label("ISP upstream");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.path_isp_upstream)
+                        .hint_text("optional")
+                        .desired_width(160.0),
+                );
+                ui.end_row();
+            });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Save path targets")
+                .on_hover_text("Writes these addresses and restarts continuous path probes.")
+                .clicked()
+            {
+                match self.apply_path_targets() {
+                    Ok(()) => {
+                        self.message =
+                            "Path targets saved. Continuous probes now use the new addresses.".into();
+                        self.path_test_status.clear();
+                    }
+                    Err(error) => self.message = error,
+                }
+            }
+            let testing = self.path_test_request.is_some();
+            if ui
+                .add_enabled(!testing, egui::Button::new("Test path targets"))
+                .on_hover_text("ICMP each configured address once.")
+                .clicked()
+            {
+                self.start_path_target_test();
+            }
+        });
+        if !self.path_test_status.is_empty() {
+            ui.label(RichText::new(&self.path_test_status).small().color(MUTED));
+        }
+        ui.add_space(8.0);
+    }
+
     fn setup_controls(&mut self, ui: &mut egui::Ui) {
+        self.path_probe_controls(ui);
         #[cfg(windows)]
         if ui.checkbox(&mut self.launch_admin, "Request administrator access on launch")
             .on_hover_text("Windows asks for approval when PacketBoss opens. If declined, PacketBoss opens as a standard user.")
@@ -4247,6 +4396,24 @@ fn matches_entry(entry: &Entry, query: &str) -> bool {
 
 fn matches_session(entry: &Entry, query: &str, endpoint: Option<&str>) -> bool {
     endpoint.is_none_or(|key| entry.endpoint.as_deref() == Some(key)) && matches_entry(entry, query)
+}
+
+fn parse_required_ipv4(value: &str, label: &str) -> Result<Ipv4Addr, String> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| format!("Invalid {label}"))
+}
+
+fn parse_optional_ipv4(value: &str, label: &str) -> Result<Option<Ipv4Addr>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .parse()
+        .map(Some)
+        .map_err(|_| format!("Invalid {label}"))
 }
 
 #[cfg(test)]

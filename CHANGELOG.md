@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Export and copy an ISP-facing investigation report from Sessions, with a game-vs-path timeline for each capture.
+- Configure router and ISP path-probe hops in Settings, with a one-shot ICMP test before they join continuous monitoring.
 - PC-first auto-detect: identify game servers from local sockets and probes by default; optional router SSH enrichment wizard in Settings.
 - Add glance layout for live sessions: OK/WATCH/SPIKE health, path traffic lights, sticky spike banner, and collapsed full-session details.
 - Default on: glance layout, always on top, CoD OCR, full-match Packet Monitor capture, auto-locate, desktop and audible loss alerts (opt out via Settings or `work/packetboss-*.txt`).
