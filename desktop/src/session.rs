@@ -12,32 +12,165 @@ pub struct LocalDiscovery {
 
 pub fn discover_local_game() -> Result<LocalDiscovery, String> {
     #[cfg(windows)]
-    let output = crate::monitor::quiet("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "$p=Get-Process cod -ErrorAction SilentlyContinue; $p | ForEach-Object { 'PROCESS|' + $_.Id + '|'+$_.ProcessName }; if($p){ Get-NetTCPConnection -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object { 'SOCKET|tcp|' + $_.LocalAddress + ':' + $_.LocalPort + '|' + $_.RemoteAddress + ':' + $_.RemotePort }; Get-NetUDPEndpoint -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object { 'SOCKET|udp|' + $_.LocalAddress + ':' + $_.LocalPort + '|*' } }"])
-        .output();
+    {
+        return discover_windows();
+    }
     #[cfg(target_os = "linux")]
-    let output = std::process::Command::new("sh")
-        .args(["-c", "pids=$(pgrep -x cod.exe || true); for p in $pids; do echo 'PROCESS|'$p'|cod.exe'; done; ss -tunp 2>/dev/null | grep -i cod.exe | sed 's/^/SOCKET|/' || true"])
-        .output();
+    {
+        return discover_unix(
+            r#"pgrep -af 'cod(\.exe)?|Call of Duty|minecraft|bedrock|javaw?' 2>/dev/null | head -40 | while IFS= read -r line; do pid=${line%% *}; name=${line#* }; name=${name%% *}; echo "PROCESS|$pid|$name"; done; ss -tunapH 2>/dev/null || true"#,
+            parse_ss_socket_line,
+        );
+    }
     #[cfg(target_os = "macos")]
-    let output = std::process::Command::new("sh")
-        .args(["-c", "pgrep -ifl 'cod|Call of Duty' | sed 's/^/PROCESS|/'; lsof -nP -iTCP -iUDP 2>/dev/null | grep -Ei 'cod|Call of Duty' | sed 's/^/SOCKET|/' || true"])
-        .output();
-    let output = output.map_err(|error| format!("Local discovery unavailable: {error}"))?;
+    {
+        return discover_unix(
+            r#"pgrep -ifl 'cod|Call of Duty|minecraft|bedrock|java' 2>/dev/null | head -40 | while IFS= read -r line; do pid=${line%% *}; name=${line#* }; echo "PROCESS|$pid|$name"; done; lsof -nP -iTCP -iUDP -sTCP:ESTABLISHED 2>/dev/null || true"#,
+            parse_lsof_socket_line,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn discover_windows() -> Result<LocalDiscovery, String> {
+    let output = crate::monitor::quiet("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+$names = @('cod','javaw','java','Minecraft','Minecraft.Windows','bedrock_server')
+$procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $names -contains $_.ProcessName }
+$procs | ForEach-Object { 'PROCESS|' + $_.Id + '|' + $_.ProcessName }
+foreach ($p in $procs) {
+  Get-NetTCPConnection -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {
+    'SOCKET|tcp|' + $_.LocalAddress + ':' + $_.LocalPort + '|' + $_.RemoteAddress + ':' + $_.RemotePort
+  }
+  Get-NetUDPEndpoint -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {
+    'SOCKET|udp|' + $_.LocalAddress + ':' + $_.LocalPort + '|*'
+  }
+}
+"#,
+        ])
+        .output()
+        .map_err(|error| format!("Local discovery unavailable: {error}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
+    let mut result = parse_discovery_output(&String::from_utf8_lossy(&output.stdout));
+    append_windows_netstat_sockets(&mut result);
+    Ok(result)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn discover_unix(
+    script: &str,
+    parse_socket: fn(&str) -> Option<String>,
+) -> Result<LocalDiscovery, String> {
+    let output = std::process::Command::new("sh")
+        .args(["-c", script])
+        .output()
+        .map_err(|error| format!("Local discovery unavailable: {error}"))?;
     let mut result = LocalDiscovery::default();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         if let Some(value) = line.strip_prefix("PROCESS|") {
             result.game_processes.push(value.to_owned());
-        } else if let Some(value) = line.strip_prefix("SOCKET|") {
-            result.sockets.push(value.to_owned());
+            continue;
+        }
+        if let Some(socket) = parse_socket(line) {
+            if !result.sockets.iter().any(|existing| existing == &socket) {
+                result.sockets.push(socket);
+            }
         }
     }
-    #[cfg(windows)]
-    append_windows_netstat_sockets(&mut result);
+    if result.game_processes.is_empty() && result.sockets.is_empty() && !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
     Ok(result)
+}
+
+fn parse_discovery_output(text: &str) -> LocalDiscovery {
+    let mut result = LocalDiscovery::default();
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("PROCESS|") {
+            result.game_processes.push(value.to_owned());
+        } else if line.starts_with("SOCKET|") {
+            result.sockets.push(line.to_owned());
+        }
+    }
+    result
+}
+
+fn interesting_game_port(proto: &str, local_port: u16, remote_port: u16) -> bool {
+    matches!(
+        (proto, local_port, remote_port),
+        ("udp", 3074, _) | ("tcp", _, 25565) | ("udp", _, 19132) | ("tcp", 25565, _) | ("udp", 19132, _)
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn parse_ss_socket_line(line: &str) -> Option<String> {
+    let parts: Vec<_> = line.split_whitespace().collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let proto = parts[0].to_ascii_lowercase();
+    if proto != "tcp" && proto != "udp" {
+        return None;
+    }
+    let local = parts[4];
+    let remote = parts.get(5).copied().unwrap_or("*:*");
+    let local_port = local.rsplit(':').next()?.parse().ok()?;
+    let remote_port = remote
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(0);
+    let users = line.contains("users:(");
+    if !users && !interesting_game_port(&proto, local_port, remote_port) {
+        return None;
+    }
+    if remote == "*:*" || remote.ends_with(":*") {
+        if interesting_game_port(&proto, local_port, 0) {
+            return format_socket_line(&proto, local, "*");
+        }
+        return None;
+    }
+    format_socket_line(&proto, local, remote)
+}
+
+#[cfg(target_os = "macos")]
+fn parse_lsof_socket_line(line: &str) -> Option<String> {
+    let parts: Vec<_> = line.split_whitespace().collect();
+    if parts.len() < 9 {
+        return None;
+    }
+    let name = parts[8];
+    let (proto, endpoint) = name.split_once(':').and_then(|(left, right)| {
+        if left.eq_ignore_ascii_case("TCP") || left.eq_ignore_ascii_case("UDP") {
+            Some((left.to_ascii_lowercase(), right))
+        } else {
+            None
+        }
+    })?;
+    let (local, remote) = match endpoint.split_once("->") {
+        Some((local, remote)) => (local, remote),
+        None => (endpoint, "*"),
+    };
+    let local_port = local.rsplit(':').next()?.parse().ok()?;
+    let remote_port = remote
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(0);
+    let command = parts.first()?.to_ascii_lowercase();
+    let game_process = ["cod", "java", "minecraft", "bedrock"]
+        .iter()
+        .any(|needle| command.contains(needle));
+    if !game_process && !interesting_game_port(&proto, local_port, remote_port) {
+        return None;
+    }
+    format_socket_line(&proto, local, remote)
 }
 
 #[cfg(windows)]
@@ -47,9 +180,6 @@ fn append_windows_netstat_sockets(result: &mut LocalDiscovery) {
         .iter()
         .filter_map(|entry| entry.split('|').next()?.parse::<u32>().ok())
         .collect();
-    if pids.is_empty() {
-        return;
-    }
     let Ok(output) = crate::monitor::quiet("netstat.exe").args(["-ano"]).output() else {
         return;
     };
@@ -58,9 +188,6 @@ fn append_windows_netstat_sockets(result: &mut LocalDiscovery) {
         let Some(pid) = parts.last().and_then(|value| value.parse::<u32>().ok()) else {
             continue;
         };
-        if !pids.contains(&pid) {
-            continue;
-        }
         let proto = match parts.first().copied() {
             Some("TCP") => "tcp",
             Some("UDP") => "udp",
@@ -72,6 +199,18 @@ fn append_windows_netstat_sockets(result: &mut LocalDiscovery) {
         let Some(remote) = parts.get(2).copied() else {
             continue;
         };
+        let local_port = local.rsplit(':').next().and_then(|port| port.parse().ok());
+        let remote_port = remote
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse().ok())
+            .unwrap_or(0);
+        let owned = pids.contains(&pid);
+        let interesting = local_port
+            .is_some_and(|port| interesting_game_port(proto, port, remote_port));
+        if !owned && !interesting {
+            continue;
+        }
         if remote == "*:*" || remote.contains('*') {
             continue;
         }
@@ -194,10 +333,7 @@ pub fn endpoints_from_local(
 }
 
 pub fn local_game_active(discovery: &LocalDiscovery, profile: GameProfile, port: u16) -> bool {
-    if discovery.game_processes.is_empty() {
-        return false;
-    }
-    match profile {
+    let has_socket = match profile {
         GameProfile::CallOfDuty | GameProfile::Automatic => discovery.sockets.iter().any(|line| {
             line.starts_with("SOCKET|udp|")
                 && line.split('|').nth(2).is_some_and(|local| {
@@ -207,16 +343,34 @@ pub fn local_game_active(discovery: &LocalDiscovery, profile: GameProfile, port:
         GameProfile::MinecraftJava => discovery
             .sockets
             .iter()
-            .any(|line| line.contains(":25565")),
+            .any(|line| line.starts_with("SOCKET|tcp|") && line.contains(":25565")),
         GameProfile::MinecraftBedrock => discovery
             .sockets
             .iter()
-            .any(|line| line.contains(":19132")),
-        GameProfile::CustomTcp | GameProfile::CustomUdp => discovery
+            .any(|line| line.starts_with("SOCKET|udp|") && line.contains(":19132")),
+        GameProfile::CustomTcp => discovery
             .sockets
             .iter()
-            .any(|line| line.ends_with(&format!(":{port}"))),
+            .any(|line| line.starts_with("SOCKET|tcp|") && line.ends_with(&format!(":{port}"))),
+        GameProfile::CustomUdp => discovery
+            .sockets
+            .iter()
+            .any(|line| line.starts_with("SOCKET|udp|") && line.ends_with(&format!(":{port}"))),
         GameProfile::Workspace => !discovery.sockets.is_empty(),
+    };
+    if !has_socket {
+        return false;
+    }
+    match profile {
+        GameProfile::CallOfDuty => !discovery.game_processes.is_empty(),
+        GameProfile::Automatic => {
+            !discovery.game_processes.is_empty()
+                || discovery.sockets.iter().any(|line| {
+                    line.starts_with("SOCKET|tcp|") && line.contains(":25565")
+                        || line.starts_with("SOCKET|udp|") && line.contains(":19132")
+                })
+        }
+        _ => true,
     }
 }
 
@@ -482,6 +636,34 @@ mod tests {
         assert_eq!(endpoints.len(), 1);
         assert_eq!(endpoints[0].address.to_string(), "203.0.113.42");
         assert_eq!(endpoints[0].port, 3074);
+    }
+
+    #[test]
+    fn minecraft_can_be_active_from_sockets_alone() {
+        let discovery = LocalDiscovery {
+            game_processes: Vec::new(),
+            sockets: vec!["SOCKET|tcp|192.168.1.30:52344|203.0.113.10:25565".into()],
+        };
+        assert!(local_game_active(
+            &discovery,
+            GameProfile::MinecraftJava,
+            25565
+        ));
+        assert!(!local_game_active(
+            &discovery,
+            GameProfile::CallOfDuty,
+            3074
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_ss_game_port_lines() {
+        let line = "udp   ESTAB 0 0 192.168.1.30:3074 203.0.113.42:3074 users:((\"cod\",pid=123,fd=10))";
+        assert_eq!(
+            parse_ss_socket_line(line).as_deref(),
+            Some("SOCKET|udp|192.168.1.30:3074|203.0.113.42:3074")
+        );
     }
 
     #[test]
