@@ -172,6 +172,68 @@ fn probe_target_counts<'a>(probes: impl Iterator<Item = &'a monitor::Probe>, onl
         .collect::<Vec<_>>().join(" · ")
 }
 
+pub fn glance_game_row(
+    ui: &mut egui::Ui,
+    loss: Option<f64>,
+    latency: Option<f64>,
+    source: &str,
+) {
+    panel().inner_margin(12).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new("Game").strong().color(MUTED));
+        ui.columns(2, |columns| {
+            let loss_color = if loss.is_some_and(|value| value > 0.0) {
+                AMBER
+            } else {
+                INK
+            };
+            columns[0].label(
+                RichText::new(loss.map_or_else(|| "—".into(), |value| format!("{value:.1}%")))
+                    .size(36.0)
+                    .strong()
+                    .color(loss_color),
+            );
+            columns[0].label(RichText::new("Packet loss").color(MUTED));
+            columns[1].label(
+                RichText::new(format_ms(latency))
+                    .size(36.0)
+                    .strong()
+                    .color(INK),
+            );
+            columns[1].label(RichText::new("Latency").color(MUTED));
+        });
+        if !source.is_empty() {
+            ui.label(RichText::new(source).small().color(MUTED));
+        }
+    });
+}
+
+pub fn glance_recent_signals(ui: &mut egui::Ui, events: &[(monitor::Timestamp, String, Severity)]) {
+    if events.is_empty() {
+        return;
+    }
+    ui.label(RichText::new("Recent signals").strong().color(MUTED));
+    panel().inner_margin(10).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        for (time, summary, severity) in events {
+            let color = match severity {
+                Severity::High => RED,
+                Severity::Warning => AMBER,
+                Severity::Info => TEAL,
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(time.format("%H:%M:%S").to_string())
+                        .monospace()
+                        .color(MUTED),
+                );
+                ui.label(RichText::new(severity.label()).strong().color(color));
+                ui.label(RichText::new(summary).color(INK));
+            });
+        }
+    });
+}
+
 pub fn glance_path_row(ui: &mut egui::Ui, path: &glance::PathSnapshot, probes: &[monitor::Probe], now: monitor::Timestamp) {
     let start = now - chrono::Duration::seconds(15);
     let window = probes.iter().filter(|row| (start..=now).contains(&row.time));

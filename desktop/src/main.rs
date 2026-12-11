@@ -3081,6 +3081,30 @@ impl Dashboard {
             }
             ui.add_space(10.0);
         }
+        let game_latency = self.overlay_latency();
+        let game_source = if game_loss.is_some() || game_latency.is_some() {
+            #[cfg(windows)]
+            {
+                if self.cod_ocr_enabled && self.session_game() == "Call of Duty" {
+                    "From Call of Duty overlay"
+                } else {
+                    "Game telemetry"
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                "Game telemetry"
+            }
+        } else if self.reported > 0.0 {
+            "Last marked in-game loss"
+        } else {
+            "Waiting for game readings"
+        };
+        let shown_loss = game_loss
+            .map(|(_, loss)| loss)
+            .or_else(|| (self.reported > 0.0).then_some(f64::from(self.reported)));
+        dashboard_ui::glance_game_row(ui, shown_loss, game_latency, game_source);
+        ui.add_space(8.0);
         #[cfg(windows)]
         self.game_capture_health(ui);
         ui.label(RichText::new("Independent checks · last 15 s").strong().color(MUTED));
@@ -3098,7 +3122,15 @@ impl Dashboard {
             ui.label(RichText::new(server_rtt).strong());
             ui.label(RichText::new(server_source).small().color(MUTED));
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
+        let recent: Vec<_> = self
+            .notes
+            .iter()
+            .filter(|event| glance::event_is_spike_worthy(&event.summary, event.severity))
+            .take(3)
+            .map(|event| (event.time, event.summary.clone(), event.severity))
+            .collect();
+        dashboard_ui::glance_recent_signals(ui, &recent);
         ui.add_space(12.0);
         egui::CollapsingHeader::new("Full session details")
             .default_open(false)
