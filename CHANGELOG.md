@@ -33,6 +33,7 @@
 - Start with a compact sidebar and keep its expand or collapse control at the top of Live navigation.
 - Keep live telemetry cards, path results, and event text within the available dashboard width.
 - Use the WebView for every Windows app screen, including Sessions, Settings, the session inspector, Events, and the server map.
+- Copy the matching WebView2 loader beside the executable in local Windows builds.
 
 ## [3.0.0-alpha.69] - 2026-12-11
 
