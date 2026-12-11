@@ -1806,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "packetboss"
-version = "3.0.0-alpha.64"
+version = "3.0.0-alpha.65"
 dependencies = [
  "chrono",
  "csv",

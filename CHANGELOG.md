@@ -24,6 +24,12 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.65] - 2026-12-11
+
+- Show Router, ISP, Public, and Game Ping together in Glance, with server latency sources in the details.
+- Use Barlow Semi Condensed for live ping, loss, and session timer numbers.
+- Left-align the Call of Duty session label.
+
 ## [3.0.0-alpha.64] - 2026-12-11
 
 - Move the Call of Duty **Not in a game** button to the right edge of the session banner.

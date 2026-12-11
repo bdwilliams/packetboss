@@ -5,6 +5,198 @@ use super::{
 use monitor::Severity;
 use eframe::egui::{self, vec2, Align, Color32, Layout, RichText, Stroke};
 
+const COUNTER_FONT: &str = "Barlow Semi Condensed";
+const PATH_LABELS: [&str; 3] = ["Router", "ISP", "Public"];
+
+pub(super) fn install_counter_font(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        COUNTER_FONT.into(),
+        egui::FontData::from_static(include_bytes!("../assets/BarlowSemiCondensed-Medium.ttf"))
+            .into(),
+    );
+    let mut counter_fonts = vec![COUNTER_FONT.into()];
+    counter_fonts.extend(fonts.families[&egui::FontFamily::Proportional].iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(COUNTER_FONT.into()), counter_fonts);
+    ctx.set_fonts(fonts);
+}
+
+fn counter(text: &str, size: f32) -> RichText {
+    RichText::new(text).font(egui::FontId::new(
+        size,
+        egui::FontFamily::Name(COUNTER_FONT.into()),
+    ))
+}
+
+fn recent_path_samples(
+    probes: &[monitor::Probe],
+    now: monitor::Timestamp,
+) -> [Vec<&monitor::Probe>; 3] {
+    let cutoff = now - chrono::Duration::seconds(15);
+    let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+    for sample in probes.iter().filter(|sample| {
+        sample.method == monitor::Method::Icmp && (cutoff..=now).contains(&sample.time)
+    }) {
+        let index = match sample.target.as_str() {
+            "Router" => 0,
+            "ISPFirstHop" | "ISPUpstream" => 1,
+            _ if monitor::public(sample) => 2,
+            _ => continue,
+        };
+        groups[index].push(sample);
+    }
+    groups
+}
+
+pub(super) fn recent_path_pings(
+    probes: &[monitor::Probe],
+    now: monitor::Timestamp,
+) -> [Option<f64>; 3] {
+    recent_path_samples(probes, now).map(|samples| median(samples.iter().filter_map(|p| p.ms)))
+}
+
+fn format_probe_ping(latency: Option<f64>) -> String {
+    match latency {
+        Some(ms) if ms < 1.0 => "<1 ms".into(),
+        _ => format_ms(latency),
+    }
+}
+
+struct PingKpi {
+    label: &'static str,
+    value: String,
+    detail: String,
+    alert: bool,
+}
+
+fn ping_kpi_grid(
+    ui: &mut egui::Ui,
+    cards: &[PingKpi; 4],
+    selected: &mut Option<usize>,
+) {
+    standby_panel()
+        .inner_margin(egui::Margin::symmetric(18, 14))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let count = if ui.available_width() >= 530.0 { 4 } else { 2 };
+            for (row, cards) in cards.chunks(count).enumerate() {
+                if row > 0 {
+                    ui.separator();
+                }
+                ui.columns(count, |columns| {
+                    for (offset, (column, card)) in columns.iter_mut().zip(cards).enumerate() {
+                        let index = row * count + offset;
+                        if offset > 0 {
+                            let rect = column.max_rect();
+                            let x = rect.left() - column.spacing().item_spacing.x * 0.5;
+                            column.painter().vline(
+                                x,
+                                rect.top()..=rect.top() + 100.0,
+                                Stroke::new(1.0_f32, BORDER),
+                            );
+                        }
+                        let response = column.scope(|ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.set_min_height(100.0);
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            let heading = if *selected == Some(index) { MINT } else { MUTED };
+                            ui.add(egui::Label::new(
+                                RichText::new(card.label).size(17.0).strong().color(heading),
+                            ).truncate());
+                            let size = (ui.available_width() / 3.3).clamp(22.0, 45.0);
+                            ui.add(egui::Label::new(counter(&card.value, size)).truncate());
+                            let color = if card.alert { AMBER } else { MUTED };
+                            ui.add(egui::Label::new(
+                                RichText::new(&card.detail).size(14.0).color(color),
+                            ).truncate()).on_hover_text(&card.detail);
+                        }).response.interact(egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(if index == 3 {
+                                "Game-reported ping from the overlay. Click for connection details."
+                            } else {
+                                "Median ICMP round-trip time. Click for probe targets and loss."
+                            });
+                        response.widget_info(|| egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            true,
+                            *selected == Some(index),
+                            card.label,
+                        ));
+                        if response.clicked() {
+                            *selected = (*selected != Some(index)).then_some(index);
+                        }
+                    }
+                });
+            }
+        });
+}
+
+#[cfg(test)]
+#[test]
+fn ping_kpis_use_only_recent_icmp_and_align_at_both_widths() {
+    let now = monitor::now();
+    let probe = |target: &str, seconds, method, ms| monitor::Probe {
+        time: now - chrono::Duration::seconds(seconds),
+        target: target.into(),
+        method,
+        address: std::net::Ipv4Addr::LOCALHOST,
+        ms,
+    };
+    use monitor::Method::{Icmp, Tcp};
+    let probes = [
+        probe("Router", 0, Icmp, Some(0.5)),
+        probe("Router", 16, Icmp, Some(500.0)),
+        probe("Router", 0, Tcp, Some(500.0)),
+        probe("ISPFirstHop", 15, Icmp, Some(8.0)),
+        probe("ISPUpstream", 0, Icmp, None),
+        probe("Cloudflare", 5, Icmp, Some(22.0)),
+        probe("Cloudflare", -1, Icmp, Some(500.0)),
+    ];
+    let pings = recent_path_pings(&probes, now);
+    assert_eq!(pings, [Some(0.5), Some(8.0), Some(22.0)]);
+
+    let cards = ["Router", "ISP", "Public", "Game Ping"].map(|label| PingKpi {
+        label,
+        value: "9999 ms".into(),
+        detail: "A very long probe or game overlay status".into(),
+        alert: false,
+    });
+    for (width, columns) in [(500.0, 2), (960.0, 4)] {
+        let ctx = egui::Context::default();
+        install_counter_font(&ctx);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 500.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let right = ui.max_rect().right();
+                    ping_kpi_grid(ui, &cards, &mut None);
+                    assert!(ui.min_rect().right() <= right + 0.5);
+                });
+            },
+        );
+        let headings: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if cards.iter().any(|card| card.label == text.galley.job.text) => {
+                Some(text.pos)
+            }
+            _ => None,
+        }).collect();
+        assert_eq!(headings.len(), 4);
+        for row in headings.chunks(columns) {
+            assert!(row.iter().all(|heading| (heading.y - row[0].y).abs() <= 0.5));
+        }
+        if columns == 2 {
+            assert!((headings[0].x - headings[2].x).abs() <= 0.5);
+            assert!((headings[1].x - headings[3].x).abs() <= 0.5);
+            assert!(headings[2].y > headings[0].y);
+        }
+    }
+}
+
 pub(super) fn page_heading(ui: &mut egui::Ui, title: &str) {
     ui.horizontal_wrapped(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(25.0, 28.0), egui::Sense::hover());
@@ -149,10 +341,11 @@ pub fn glance_status_card(
                     if !duration.is_empty() {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(duration)
-                                    .size(duration_size.min((ui.available_width() / 5.0).max(16.0)))
-                                    .monospace()
-                                    .color(TEAL),
+                                counter(
+                                    duration,
+                                    duration_size.min((ui.available_width() / 5.0).max(16.0)),
+                                )
+                                .color(TEAL),
                             )
                             .truncate(),
                         );
@@ -167,34 +360,6 @@ pub fn glance_status_card(
                 });
             });
         });
-}
-
-pub fn glance_metric_grid(ui: &mut egui::Ui, metrics: &[(&str, &str, Color32)]) {
-    glance_metric_grid_sized(ui, metrics, 26.0);
-}
-
-pub fn glance_metric_grid_sized(ui: &mut egui::Ui, metrics: &[(&str, &str, Color32)], value_size: f32) {
-    if metrics.is_empty() {
-        return;
-    }
-    let cols = metrics.len().clamp(1, 4);
-    ui.columns(cols, |columns| {
-        for (column, (label, value, color)) in columns.iter_mut().zip(metrics.iter()) {
-            standby_panel()
-                .inner_margin(egui::Margin::symmetric(12, 10))
-                .show(column, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(egui::Label::new(RichText::new(*label).small().color(MUTED)).truncate());
-                    let size = (ui.available_width() / 4.0).clamp(16.0, value_size);
-                    ui.add(
-                        egui::Label::new(RichText::new(*value).size(size).strong().color(*color))
-                            .truncate(),
-                    )
-                    .on_hover_text(*value);
-                });
-        }
-    });
 }
 
 pub fn glance_spike_banner(
@@ -365,26 +530,6 @@ fn glance_path_tile(ui: &mut egui::Ui, label: &str, light: glance::PathLight) {
         });
 }
 
-pub fn glance_path_dots(ui: &mut egui::Ui, path: &glance::PathSnapshot, dot_radius: f32) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        for (label, light) in [
-            ("Router", path.router),
-            ("ISP", path.isp),
-            ("Public", path.public),
-        ] {
-            ui.horizontal(|ui| {
-                let (rect, resp) =
-                    ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(rect.center(), dot_radius, light.color());
-                ui.label(RichText::new(label).small().color(MUTED));
-                resp.on_hover_text(format!("{} · {}", label, light.label()));
-            });
-        }
-    });
-}
-
 pub fn glance_density_picker(ui: &mut egui::Ui, density: &mut glance::GlanceDensity) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
@@ -409,129 +554,6 @@ pub fn glance_density_picker(ui: &mut egui::Ui, density: &mut glance::GlanceDens
     changed
 }
 
-pub fn glance_path_grid(
-    ui: &mut egui::Ui,
-    path: &glance::PathSnapshot,
-    endpoint: &str,
-    rtt: &str,
-    source: &str,
-) {
-    ui.label(
-        RichText::new("Independent path checks · last 15 s")
-            .small()
-            .strong()
-            .color(MUTED),
-    );
-    ui.add_space(6.0);
-    let cards = [
-        ("Router", path.router.label(), path.router.color(), "", ""),
-        ("ISP", path.isp.label(), path.isp.color(), "", ""),
-        ("Public", path.public.label(), path.public.color(), "", ""),
-        ("Server path", rtt, MINT, source, endpoint),
-    ];
-    let count = if ui.available_width() >= 760.0 { 4 } else { 2 };
-    for (index, row) in cards.chunks(count).enumerate() {
-        if index > 0 {
-            ui.add_space(6.0);
-        }
-        ui.columns(count, |columns| {
-            for (column, &(label, value, color, detail, endpoint)) in columns.iter_mut().zip(row) {
-                standby_panel()
-                    .inner_margin(egui::Margin::symmetric(12, 10))
-                    .show(column, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.set_min_height(96.0);
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.add(egui::Label::new(RichText::new(label).strong().color(MUTED)).truncate());
-                        let size = (ui.available_width() / 5.0).clamp(16.0, 32.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(value).size(size).strong().color(color))
-                                .truncate(),
-                        )
-                        .on_hover_text(value);
-                        if !endpoint.is_empty() || !detail.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(detail).small().color(MUTED)).truncate())
-                                .on_hover_text(detail);
-                            ui.add(egui::Label::new(RichText::new(endpoint).monospace().color(INK)).truncate())
-                                .on_hover_text(endpoint);
-                        }
-                    });
-            }
-        });
-    }
-    if matches!(path.isp, glance::PathLight::Degraded | glance::PathLight::Down) {
-        ui.add_space(6.0);
-        let describe = |(misses, total)| {
-            if total == 0 {
-                "no samples".into()
-            } else {
-                format!("{misses}/{total} missed")
-            }
-        };
-        ui.label(
-            RichText::new(format!(
-                "ISP detail · First hop {} · Upstream {}",
-                describe(path.isp_hops[0]),
-                describe(path.isp_hops[1]),
-            ))
-            .small()
-            .color(AMBER),
-        );
-        if path.public == glance::PathLight::Ok {
-            ui.label(
-                RichText::new(
-                    "Public targets replied; the ISP hop may be rate-limiting ICMP to itself.",
-                )
-                .small()
-                .color(MUTED),
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn glance_path_cards_align_and_fit_with_long_server_details() {
-    let path = glance::PathSnapshot {
-        router: glance::PathLight::Ok,
-        isp: glance::PathLight::Degraded,
-        public: glance::PathLight::Ok,
-        isp_hops: [(2, 15), (0, 15)],
-    };
-    for (width, columns) in [(500.0, 2), (960.0, 4)] {
-        let ctx = egui::Context::default();
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 500.0))),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let right = ui.max_rect().right();
-                    glance_path_grid(
-                        ui,
-                        &path,
-                        "a-very-long-game-server-hostname.example.com:30123",
-                        "No reply",
-                        "Passive estimate from the latest paired game traffic",
-                    );
-                    assert!(ui.min_rect().right() <= right + 0.5);
-                });
-            },
-        );
-        let card_fill = standby_panel().fill;
-        let cards: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
-            egui::Shape::Rect(rect) if rect.fill == card_fill => Some(rect.rect),
-            _ => None,
-        }).collect();
-        assert_eq!(cards.len(), 4);
-        for (index, card) in cards.iter().enumerate() {
-            assert!((card.size() - cards[0].size()).abs().max_elem() < 1.0);
-            assert!((card.top() - cards[index / columns * columns].top()).abs() < 1.0);
-        }
-    }
-}
-
 pub struct GlanceOverlayActions {
     pub density: Option<glance::GlanceDensity>,
     pub finish_session: bool,
@@ -545,7 +567,7 @@ pub fn glance_overlay_bar(
     loss: &str,
     loss_color: Color32,
     path: &glance::PathSnapshot,
-    server_rtt: &str,
+    path_pings: Option<[Option<f64>; 3]>,
     duration: &str,
     density: &mut glance::GlanceDensity,
 ) -> GlanceOverlayActions {
@@ -566,7 +588,7 @@ pub fn glance_overlay_bar(
         .corner_radius(10)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let health_size = if minimized { 28.0 } else { 40.0 };
                 ui.label(
                     RichText::new(health.label())
@@ -575,30 +597,36 @@ pub fn glance_overlay_bar(
                         .color(accent),
                 );
                 ui.separator();
+                if let Some(pings) = path_pings {
+                    for ((label, ping), light) in PATH_LABELS.into_iter().zip(pings).zip([
+                        path.router, path.isp, path.public,
+                    ]) {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(RichText::new(label).small().color(MUTED));
+                            ui.label(counter(&format_probe_ping(ping), 22.0).color(light.color()))
+                                .on_hover_text(format!(
+                                    "{} · Median ICMP latency over the last 15 seconds",
+                                    light.label()
+                                ));
+                        });
+                    }
+                }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new("Ping").small().color(MUTED));
+                    ui.label(RichText::new("Game Ping").small().color(MUTED));
                     ui.label(
-                        RichText::new(ping)
-                            .size(if minimized { 20.0 } else { 26.0 })
-                            .strong()
-                            .color(MINT),
+                        counter(ping, if minimized { 20.0 } else { 26.0 }).color(MINT),
                     );
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(RichText::new("Loss").small().color(MUTED));
                     ui.label(
-                        RichText::new(loss)
-                            .size(if minimized { 20.0 } else { 26.0 })
-                            .strong()
-                            .color(loss_color),
+                        counter(loss, if minimized { 20.0 } else { 26.0 }).color(loss_color),
                     );
                 });
-                if !minimized {
-                    ui.separator();
-                    glance_path_dots(ui, path, 5.0);
-                } else {
+                if minimized {
                     ui.horizontal(|ui| {
                         for light in [path.router, path.isp, path.public] {
                             let (rect, _) =
@@ -606,14 +634,6 @@ pub fn glance_overlay_bar(
                             ui.painter()
                                 .circle_filled(rect.center(), 4.0, light.color());
                         }
-                    });
-                }
-                if !minimized {
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new("Server").small().color(MUTED));
-                        ui.label(RichText::new(server_rtt).size(22.0).strong().color(TEAL));
                     });
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -641,12 +661,7 @@ pub fn glance_overlay_bar(
                         *density = next;
                     }
                     if !duration.is_empty() && !minimized {
-                        ui.label(
-                            RichText::new(duration)
-                                .monospace()
-                                .size(18.0)
-                                .color(MUTED),
-                        );
+                        ui.label(counter(duration, 18.0).color(MUTED));
                     }
                 });
             });
@@ -1030,90 +1045,56 @@ impl Dashboard {
         let game_ping = if in_session { self.overlay_latency() } else { None };
         #[cfg(windows)]
         let game_loss = (in_session && self.cod_ocr_enabled && self.session_game() == "Call of Duty")
-            .then(|| self.cod_ocr_latest.loss(now)).flatten();
+            .then(|| self.cod_ocr_latest.loss(now))
+            .flatten();
         #[cfg(not(windows))]
         let game_loss: Option<f64> = None;
-        let cutoff = now - chrono::Duration::seconds(15);
-        let mut probes = [Vec::new(), Vec::new(), Vec::new()];
-        for sample in self.probes.iter().filter(|sample| {
-            sample.method == monitor::Method::Icmp && (cutoff..=now).contains(&sample.time)
-        }) {
-            let index = match sample.target.as_str() {
-                "Router" => 0,
-                "ISPFirstHop" | "ISPUpstream" => 1,
-                _ if monitor::public(sample) => 2,
-                _ => continue,
-            };
-            probes[index].push(sample);
-        }
-        let items = ["Router", "ISP", "Public", "Game"];
-        let selection_id = egui::Id::new("packetboss-network-kpi-details");
-        let mut selected = ui.data(|data| data.get_temp::<usize>(selection_id));
-        standby_panel().inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let count = if ui.available_width() >= 530.0 { 4 } else { 2 };
-            let value_size = if ui.available_width() >= 680.0 { 49.0 } else { 40.0 };
-            for start in (0..items.len()).step_by(count) {
-                if start > 0 { ui.separator(); }
-                ui.columns(count, |columns| {
-                    for (offset, column) in columns.iter_mut().enumerate() {
-                        let index = start + offset;
-                        if offset > 0 {
-                            let rect = column.max_rect();
-                            let x = rect.left() - column.spacing().item_spacing.x * 0.5;
-                            column.painter().vline(x, rect.top()..=rect.top() + value_size + 49.0, Stroke::new(1.0_f32, BORDER));
-                        }
-                        let response = column.scope(|column| {
-                        column.set_min_width(column.available_width());
-                        column.spacing_mut().item_spacing.y = 8.0;
-                        column.label(RichText::new(items[index]).size(19.0).strong().color(if selected == Some(index) { MINT } else { MUTED }));
-                        if let Some(samples) = probes.get(index) {
-                            let latency = median(samples.iter().filter_map(|sample| sample.ms));
-                            let formatted = match latency {
-                                Some(ms) if ms < 1.0 => "<1 ms".into(),
-                                _ => format_ms(latency),
-                            };
-                            column.label(RichText::new(&formatted).size(if formatted.len() >= 6 { value_size - 5.0 } else { value_size }).strong());
-                            let detail = if samples.is_empty() {
-                                "Waiting for probes".into()
-                            } else {
-                                let missed = samples.iter().filter(|sample| sample.ms.is_none()).count();
-                                format!("{:.0}% probe loss", 100.0 * missed as f64 / samples.len() as f64)
-                            };
-                            column.label(RichText::new(detail).size(15.0).color(MUTED))
-                                                                .on_hover_text({
-                                    let detail = probe_target_counts(samples.iter().copied(), true);
-                                    if detail.is_empty() { "Median latency and missed ICMP replies over the last 15 seconds.".into() }
-                                    else { format!("Last 15 seconds · {detail}") }
-                                });
-                        } else {
-                            column.label(RichText::new(format_ms(game_ping)).size(value_size)
-                                .color(if game_ping.is_some() { INK } else { MUTED }).strong());
-                            let detail = if !in_session {
-                                "Waiting for match".into()
-                            } else {
-                                game_loss.map_or_else(|| "Game loss unavailable".into(), |loss| format!("{loss:.1}% game loss"))
-                            };
-                            column.label(RichText::new(detail).size(15.0).color(if game_loss.is_some_and(|loss| loss > 0.0) { AMBER } else { MUTED }))
-                                .on_hover_text("Ping and packet loss reported by the game overlay.");
-                        }
-                        }).response.interact(egui::Sense::click())
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!("Show {} details", items[index]));
-                        response.widget_info(|| egui::WidgetInfo::selected(
-                            egui::WidgetType::SelectableLabel, true, selected == Some(index), items[index],
-                        ));
-                        if response.clicked() {
-                            selected = if selected == Some(index) { None } else { Some(index) };
-                        }
-                    }
-                });
+        let probes = recent_path_samples(&self.probes, now);
+        let cards = std::array::from_fn(|index| {
+            if let Some(samples) = probes.get(index) {
+                let latency = median(samples.iter().filter_map(|sample| sample.ms));
+                let missed = samples.iter().filter(|sample| sample.ms.is_none()).count();
+                let detail = if samples.is_empty() {
+                    "Waiting for probes".into()
+                } else {
+                    format!("{:.0}% probe loss", 100.0 * missed as f64 / samples.len() as f64)
+                };
+                PingKpi {
+                    label: PATH_LABELS[index],
+                    value: format_probe_ping(latency),
+                    detail,
+                    alert: missed > 0,
+                }
+            } else {
+                let detail = if in_session {
+                    game_loss.map_or_else(
+                        || "Game loss unavailable".into(),
+                        |loss| format!("{loss:.1}% game loss"),
+                    )
+                } else {
+                    "Waiting for match".into()
+                };
+                PingKpi {
+                    label: "Game Ping",
+                    value: format_ms(game_ping),
+                    detail,
+                    alert: game_loss.is_some_and(|loss| loss > 0.0),
+                }
             }
         });
+
+        ui.label(RichText::new("Network probes · 15 s median").small().color(MUTED));
+        let selection_id = egui::Id::new("packetboss-network-kpi-details");
+        let mut selected = ui.data(|data| data.get_temp::<usize>(selection_id));
+        ping_kpi_grid(ui, &cards, &mut selected);
         ui.data_mut(|data| {
-            if let Some(index) = selected { data.insert_temp(selection_id, index); }
-            else { data.remove::<usize>(selection_id); }
+            if let Some(index) = selected {
+                data.insert_temp(selection_id, index);
+            } else {
+                data.remove::<usize>(selection_id);
+            }
         });
+
         if let Some(index) = selected {
             ui.add_space(8.0);
             if index == 3 && in_session {
@@ -1121,11 +1102,21 @@ impl Dashboard {
             } else {
                 standby_panel().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.strong(format!("{} details", items[index]));
+                    ui.strong(format!("{} details", cards[index].label));
                     if let Some(samples) = probes.get(index) {
                         let detail = probe_target_counts(samples.iter().copied(), false);
-                        if detail.is_empty() { ui.label("No probe samples in the last 15 seconds."); }
-                        else { ui.label(detail); }
+                        if detail.is_empty() {
+                            ui.label("No probe samples in the last 15 seconds.");
+                        } else {
+                            ui.label(detail);
+                            if index == 1
+                                && samples.iter().any(|sample| sample.ms.is_none())
+                                && !probes[2].is_empty()
+                                && probes[2].iter().all(|sample| sample.ms.is_some())
+                            {
+                                ui.label("Public targets replied. The ISP hop may be rate-limiting ICMP replies.");
+                            }
+                        }
                     } else {
                         ui.label("Game readings will appear after a match starts.");
                     }

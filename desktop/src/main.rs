@@ -355,6 +355,7 @@ struct Dashboard {
 
 impl Dashboard {
     fn new(ctx: &egui::Context) -> Self {
+        dashboard_ui::install_counter_font(ctx);
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BACKGROUND;
         visuals.window_fill = PANEL;
@@ -2137,7 +2138,7 @@ impl Dashboard {
             }
             #[cfg(windows)]
             if let Some(ms) = self.overlay_latency() {
-                return (format!("{ms:.0} ms"), "Game overlay (same path)");
+                return (format!("{ms:.0} ms"), "Game overlay (same reading)");
             }
             #[cfg(windows)]
             if let Some((time, ms, _)) = self.udp_flow_rtt.filter(|(time, _, _)| {
@@ -3410,7 +3411,14 @@ impl Dashboard {
                 let button_width = width.min(126.0);
                 let label_width = width - button_width - ui.spacing().item_spacing.x;
                 if label_width > 0.0 {
-                    ui.add_sized([label_width, 26.0], egui::Label::new(status).truncate());
+                    ui.allocate_ui_with_layout(
+                        vec2(label_width, 26.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(label_width);
+                            ui.add(egui::Label::new(status).truncate());
+                        },
+                    );
                 }
                 ui.add_sized([button_width, 26.0], egui::Button::new("Not in a game").truncate())
                     .clicked()
@@ -3485,17 +3493,11 @@ impl Dashboard {
         let loss_color = game_loss_value
             .map(|loss| if loss > 0.0 { AMBER } else { MINT })
             .unwrap_or(MUTED);
-        let end = game_loss.map_or(now, |(time, _)| time);
-        let (server_rtt, server_source) = self.server_latency_primary(end);
-        let server_key = self
-            .candidate
-            .as_ref()
-            .map(Endpoint::key)
-            .unwrap_or_else(|| "Waiting for server".into());
-
         match self.glance_density {
             glance::GlanceDensity::Compact | glance::GlanceDensity::Minimized => {
                 let minimized = self.glance_density == glance::GlanceDensity::Minimized;
+                let path_pings = (!minimized)
+                    .then(|| dashboard_ui::recent_path_pings(&self.probes, now));
                 let actions = dashboard_ui::glance_overlay_bar(
                     ui,
                     minimized,
@@ -3504,7 +3506,7 @@ impl Dashboard {
                     &loss_text,
                     loss_color,
                     &path,
-                    &server_rtt,
+                    path_pings,
                     &duration,
                     &mut self.glance_density,
                 );
@@ -3598,22 +3600,7 @@ impl Dashboard {
                         if self.session_game() == "Call of Duty" {
                             ui.add_space(8.0);
                         }
-                        dashboard_ui::glance_metric_grid_sized(
-                            ui,
-                            &[
-                                ("Game ping", ping_text.as_str(), MINT),
-                                ("Game loss", loss_text.as_str(), loss_color),
-                            ],
-                            48.0,
-                        );
-                        ui.add_space(14.0);
-                        dashboard_ui::glance_path_grid(
-                            ui,
-                            &path,
-                            &server_key,
-                            &server_rtt,
-                            &server_source,
-                        );
+                        self.network_kpis(ui, now);
                         #[cfg(windows)]
                         if self.session_game() == "Call of Duty" {
                             ui.add_space(8.0);
@@ -4875,6 +4862,9 @@ impl eframe::App for Dashboard {
                             ui.add_space(12.0);
                             self.setup_controls(ui);
                             self.manual_recording(ui);
+                            ui.collapsing("Font license", |ui| {
+                                ui.label(include_str!("../assets/Barlow-OFL.txt"));
+                            });
                         }
                     }
                 };
