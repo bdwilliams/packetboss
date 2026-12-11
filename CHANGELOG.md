@@ -7,6 +7,7 @@
 - Restore Glance's large game loss/latency row and up to three recent loss signals.
 - Compare same-server visits in Sessions with outcome rates, loss/probe event counts, and a visit strip.
 - Generate the router SSH keypair and fetch the host key from the enrichment wizard, with copyable public key text.
+- Remember lossy or blocked game servers and warn when the same IP:port returns.
 - PC-first auto-detect: identify game servers from local sockets and probes by default; optional router SSH enrichment wizard in Settings.
 - Add glance layout for live sessions: OK/WATCH/SPIKE health, path traffic lights, sticky spike banner, and collapsed full-session details.
 - Default on: glance layout, always on top, CoD OCR, full-match Packet Monitor capture, auto-locate, desktop and audible loss alerts (opt out via Settings or `work/packetboss-*.txt`).

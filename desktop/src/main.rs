@@ -10,6 +10,7 @@ mod glance;
 #[cfg(windows)]
 mod firewall;
 mod map;
+mod memory;
 mod monitor;
 #[cfg(windows)]
 mod packet_monitor;
@@ -345,6 +346,10 @@ struct Dashboard {
     map_selected: Option<String>,
     map_lookup: Option<mpsc::Receiver<Vec<(Ipv4Addr, server::Location)>>>,
     map_message: String,
+    server_memory: memory::ServerMemory,
+    memory_warned: BTreeSet<String>,
+    #[cfg(windows)]
+    firewall_pending: Option<(firewall::Action, String)>,
 }
 
 impl Dashboard {
@@ -371,6 +376,10 @@ impl Dashboard {
         let hostnames = workspace
             .as_deref()
             .map(server::load_hostnames)
+            .unwrap_or_default();
+        let server_memory = workspace
+            .as_deref()
+            .map(memory::ServerMemory::load)
             .unwrap_or_default();
         let auto_locate = preference_enabled(workspace.as_deref(), "auto-locate");
         let router_last_verified = workspace
@@ -557,6 +566,10 @@ impl Dashboard {
             map_selected: None,
             map_lookup: None,
             map_message: String::new(),
+            server_memory,
+            memory_warned: BTreeSet::new(),
+            #[cfg(windows)]
+            firewall_pending: None,
         };
         app.reload();
         app
@@ -569,8 +582,46 @@ impl Dashboard {
                 Err(error) => self.message = format!("History unavailable: {error}"),
             }
             self.stamps = archive::stamps(root);
+            self.server_memory.sync_from_entries(&self.entries);
+            if let Err(error) = self.server_memory.save(root) {
+                self.message = format!("Could not save server memory: {error}");
+            }
         }
         self.refresh_live_map_points();
+    }
+
+    fn persist_server_memory(&mut self) {
+        if let Some(root) = &self.workspace {
+            if let Err(error) = self.server_memory.save(root) {
+                self.message = format!("Could not save server memory: {error}");
+            }
+        }
+    }
+
+    fn warn_remembered_server(&mut self, endpoint: &str) {
+        let Some(warning) = self.server_memory.warning(endpoint) else {
+            return;
+        };
+        if !self.memory_warned.insert(endpoint.to_owned()) {
+            return;
+        }
+        let blocked = self
+            .server_memory
+            .get(endpoint)
+            .is_some_and(|entry| entry.blocked);
+        self.add_event(
+            if blocked {
+                "Remembered bad server".into()
+            } else {
+                "Remembered lossy server".into()
+            },
+            if blocked {
+                Severity::Warning
+            } else {
+                Severity::Info
+            },
+            format!("{warning}. Endpoint {endpoint}."),
+        );
     }
 
     fn refresh_live_map_points(&mut self) {
@@ -671,13 +722,36 @@ impl Dashboard {
         if let Some(result) = self.firewall_result.as_ref().map(mpsc::Receiver::try_recv) {
             match result {
                 Ok(result) => {
-                    self.server_message = result
-                        .map(|()| "Windows Firewall updated.".into())
-                        .unwrap_or_else(|error| format!("Firewall change failed: {error}"));
+                    match result {
+                        Ok(()) => {
+                            if let Some((action, key)) = self.firewall_pending.take() {
+                                self.server_memory.set_blocked(
+                                    &key,
+                                    matches!(action, firewall::Action::Block),
+                                );
+                                self.persist_server_memory();
+                                self.server_message = match action {
+                                    firewall::Action::Block => {
+                                        format!("Blocked and remembered {key}.")
+                                    }
+                                    firewall::Action::Unblock => {
+                                        format!("Unblocked {key}. Remembrance cleared of block flag.")
+                                    }
+                                };
+                            } else {
+                                self.server_message = "Windows Firewall updated.".into();
+                            }
+                        }
+                        Err(error) => {
+                            self.firewall_pending = None;
+                            self.server_message = format!("Firewall change failed: {error}");
+                        }
+                    }
                     self.firewall_result = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.firewall_result = None;
+                    self.firewall_pending = None;
                     self.server_message = "Firewall request ended without confirmation.".into();
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -775,7 +849,15 @@ impl Dashboard {
                 Ok(result) => {
                     self.saving = None;
                     self.message = match result {
-                        Ok((_, html)) => format!("Session archived. {}", html.unwrap_or_default()),
+                        Ok((entry, html)) => {
+                            if entry.outcome.as_deref() == Some("spike") {
+                                if let Some(endpoint) = entry.endpoint.as_deref() {
+                                    self.server_memory.note_spike(endpoint, &entry.title);
+                                    self.persist_server_memory();
+                                }
+                            }
+                            format!("Session archived. {}", html.unwrap_or_default())
+                        }
                         Err(error) => {
                             format!("Raw capture retained. Archive update failed: {error}")
                         }
@@ -962,6 +1044,9 @@ impl Dashboard {
             self.endpoint_hold = session::EndpointHold::default();
             None
         };
+        if let Some(key) = self.candidate.as_ref().map(Endpoint::key) {
+            self.warn_remembered_server(&key);
+        }
         if let Some(address) = self.candidate.as_ref().map(|endpoint| endpoint.address) {
             self.request_hostname(address);
             if self.auto_locate
@@ -1592,18 +1677,8 @@ impl Dashboard {
             });
             if let Some(endpoint) = &self.candidate {
                 let key = endpoint.key();
-                let spikes = server::associated(&self.entries, &key)
-                    .filter(|entry| entry.outcome.as_deref() == Some("spike"))
-                    .count();
-                if spikes > 0 {
-                    ui.label(
-                        RichText::new(format!(
-                            "Watch: {spikes} prior {} with reported loss on this endpoint",
-                            if spikes == 1 { "session" } else { "sessions" }
-                        ))
-                        .color(AMBER)
-                        .strong(),
-                    );
+                if let Some(warning) = self.server_memory.warning(&key) {
+                    ui.label(RichText::new(warning).color(AMBER).strong());
                 }
             }
         });
@@ -1734,6 +1809,7 @@ impl Dashboard {
                 );
                 #[cfg(windows)]
                 self.firewall_controls(ui, target);
+                self.memory_controls(ui, &key);
                 if !self.server_message.is_empty() {
                     ui.label(RichText::new(&self.server_message).color(AMBER));
                 }
@@ -1788,12 +1864,63 @@ impl Dashboard {
                 ).clicked();
                 if block || unblock {
                     let action = if block { Action::Block } else { Action::Unblock };
+                    let key = format!("{}:{}", target.address, target.port);
                     let (tx, rx) = mpsc::channel();
                     self.firewall_result = Some(rx);
+                    self.firewall_pending = Some((action, key));
                     self.server_message = "Waiting for Windows Firewall confirmation…".into();
                     std::thread::spawn(move || { let _ = tx.send(firewall::change(action, target).map_err(|error| error.to_string())); });
                 }
             });
+        });
+    }
+
+    fn memory_controls(&mut self, ui: &mut egui::Ui, key: &str) {
+        let remembered = self.server_memory.get(key).cloned();
+        if let Some(entry) = &remembered {
+            ui.label(
+                RichText::new(if entry.blocked {
+                    format!(
+                        "Remembered as bad · {} loss session{}",
+                        entry.spikes,
+                        if entry.spikes == 1 { "" } else { "s" }
+                    )
+                } else {
+                    format!(
+                        "Remembered · {} loss session{}",
+                        entry.spikes,
+                        if entry.spikes == 1 { "" } else { "s" }
+                    )
+                })
+                .color(AMBER),
+            );
+            if !entry.note.is_empty() {
+                ui.label(RichText::new(&entry.note).small().color(MUTED));
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if remembered.as_ref().is_none_or(|entry| !entry.blocked)
+                && ui
+                    .button("Mark as bad server")
+                    .on_hover_text("Remember this endpoint and warn if it returns.")
+                    .clicked()
+            {
+                self.server_memory
+                    .mark_bad(key, "Marked as a bad server.");
+                self.persist_server_memory();
+                self.server_message = format!("Remembered {key} as a bad server.");
+            }
+            if remembered.is_some()
+                && ui
+                    .button("Forget server")
+                    .on_hover_text("Clear remembered spike and block history for this endpoint.")
+                    .clicked()
+            {
+                self.server_memory.forget(key);
+                self.memory_warned.remove(key);
+                self.persist_server_memory();
+                self.server_message = format!("Forgot remembered history for {key}.");
+            }
         });
     }
 
