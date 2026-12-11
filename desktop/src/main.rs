@@ -891,7 +891,9 @@ impl Dashboard {
                         }
                     };
                     self.reload();
-                    if let Some(endpoint) = self.pending_restart.take() {
+                    if let Some(endpoint) = self.pending_restart.take().filter(|endpoint| {
+                        self.auto_detect && !self.close_after_save && self.auto_capture_allowed(endpoint)
+                    }) {
                         let time = monitor::now();
                         self.begin_auto_session(
                             endpoint.clone(),
@@ -1216,7 +1218,8 @@ impl Dashboard {
         }
         #[cfg(windows)]
         {
-            return self.cod_running == Some(true);
+            return self.cod_running == Some(true)
+                && self.cod_pre_match_phase(monitor::now()).is_none();
         }
         #[cfg(not(windows))]
         {
@@ -1336,7 +1339,7 @@ impl Dashboard {
         let startup = self.started_at.elapsed() < Duration::from_secs(45);
         let endpoint = self
             .watch
-            .preferred_with_urgency(&activity, startup)
+            .preferred(&activity)
             .cloned()
             .or_else(|| {
                 startup
@@ -1349,8 +1352,7 @@ impl Dashboard {
                 return;
             }
             if !self.auto_capture_allowed(&endpoint) {
-                let message =
-                    "Call of Duty process not running · skipped auto-recording".to_string();
+                let message = "Waiting for Call of Duty match confirmation".to_string();
                 if from_router {
                     self.router_status = message;
                 } else {
@@ -1440,7 +1442,12 @@ impl Dashboard {
         self.packet_monitor_request = Some(receiver);
         self.packet_monitor_status = status.into();
         std::thread::spawn(move || {
-            let _ = sender.send((stamp, packet_monitor::capture(&folder)));
+            let result = if stamp.is_empty() {
+                packet_monitor::confirm_match(&folder)
+            } else {
+                packet_monitor::capture(&folder)
+            };
+            let _ = sender.send((stamp, result));
         });
     }
 
@@ -3082,11 +3089,23 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn cod_pre_match_phase(&self, now: Timestamp) -> Option<&'static str> {
+        if !self.cod_ocr_enabled || self.cod_running != Some(true) {
+            return None;
+        }
+        self.cod_ocr_phase
+            .filter(|(time, _)| (0..=4).contains(&(now - *time).num_seconds()))
+            .map(|(_, label)| label)
+    }
+
+    #[cfg(windows)]
     fn check_for_existing_match(&mut self) {
-        if self.startup_match_checked
-            || self.last_idle_packet_check.is_some_and(|last| {
-                !self.full_packet_capture_enabled || last.elapsed() < Duration::from_secs(75)
-            })
+        let now = monitor::now();
+        let hud_visible = self.cod_ocr_enabled
+            && self.cod_ocr_latest.latency(now).is_some()
+            && self.cod_ocr_latest.loss(now).is_some();
+        let interval = Duration::from_secs(if hud_visible { 15 } else { 32 });
+        if self.last_idle_packet_check.is_some_and(|last| last.elapsed() < interval)
             || self.capture.is_some()
             || !self.auto_detect
             || !self.packet_monitor_elevated
@@ -3094,12 +3113,18 @@ impl Dashboard {
             || self.external.is_some()
             || self.saving.is_some()
             || self.packet_monitor_request.is_some()
+            || self.cod_pre_match_phase(now).is_some()
             || !matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
         {
             return;
         }
         self.last_idle_packet_check = Some(Instant::now());
-        self.request_packet_confirmation(String::new(), "Checking for a match already in progress…");
+        let status = if hud_visible {
+            "Game telemetry visible · verifying match traffic…"
+        } else {
+            "Checking for sustained match traffic…"
+        };
+        self.request_packet_confirmation(String::new(), status);
     }
 
     #[cfg(windows)]
@@ -3118,6 +3143,7 @@ impl Dashboard {
                 if startup_check {
                     if !self.auto_detect || self.capture.is_some() || self.external.is_some()
                         || self.saving.is_some() || self.cod_running != Some(true)
+                        || self.cod_pre_match_phase(monitor::now()).is_some()
                         || !matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
                     {
                         self.packet_monitor_status.clear();
@@ -3127,9 +3153,7 @@ impl Dashboard {
                         self.packet_monitor_status = "No match confirmed by the traffic check.".into();
                         return;
                     };
-                    // A few matchmaking packets should not start a recording.
-                    if flow.port == 3074 || flow.incoming < 20 || flow.outgoing < 20
-                        || self.auto_suppressed.as_deref() == Some(format!("{}:{}", flow.address, flow.port).as_str())
+                    if self.auto_suppressed.as_deref() == Some(format!("{}:{}", flow.address, flow.port).as_str())
                     {
                         self.packet_monitor_status = "No sustained match flow found.".into();
                         return;
@@ -3183,7 +3207,7 @@ impl Dashboard {
                                 "Game detected".into(),
                                 Severity::Info,
                                 format!(
-                                    "Packet Monitor found an already-active match on {} while PacketBoss was starting.",
+                                    "Packet Monitor confirmed sustained two-way gameplay traffic on {}.",
                                     endpoint.key()
                                 ),
                             );
@@ -3211,8 +3235,9 @@ impl Dashboard {
                             "Endpoint checked with Packet Monitor".into(),
                             Severity::Info,
                             format!(
-                                "{} in 20 seconds. Previous endpoint: {previous}.",
-                                self.packet_monitor_status
+                                "{} in {} seconds. Previous endpoint: {previous}.",
+                                self.packet_monitor_status,
+                                if startup_check { packet_monitor::MATCH_CHECK_SECONDS } else { 20 }
                             ),
                         );
                     }
@@ -4746,6 +4771,8 @@ impl eframe::App for Dashboard {
             &mut self.router_enrichment,
             &mut self.message,
         );
+        #[cfg(windows)]
+        self.refresh_cod_overlay();
         self.refresh();
         if self.close_after_save {
             if self.saving.is_none() {
@@ -4757,7 +4784,6 @@ impl eframe::App for Dashboard {
         self.check_for_existing_match_pc();
         #[cfg(windows)]
         {
-            self.refresh_cod_overlay();
             self.check_packet_monitor();
             self.check_for_existing_match();
             self.refresh_full_packet_capture();

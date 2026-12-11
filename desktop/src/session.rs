@@ -326,6 +326,10 @@ pub fn endpoints_from_local(
         .filter_map(|line| parse_socket_endpoint(line, profile, port, time))
         .collect::<Vec<_>>();
     for endpoint in &mut endpoints {
+        if endpoint.game == Some(GameProfile::CallOfDuty) {
+            // A persistent socket is a hint, not a count of packets transmitted.
+            continue;
+        }
         let tick = packet_ticks.entry(endpoint.key()).or_insert(0);
         *tick += 1;
         endpoint.packets = Some(*tick);
@@ -479,45 +483,62 @@ impl GameWatch {
         });
         self.new_flows
             .retain(|_, seen| (time - *seen).num_seconds() <= 12);
-        let active: Vec<_> = current
-            .iter()
-            .filter_map(|(key, (expires, endpoint))| {
-                let Some((_, last_expiry)) = self.previous.get(key) else {
-                    if has_baseline {
-                        self.new_flows.insert(key.clone(), time);
-                    }
-                    return None;
-                };
-                let counters_advanced = self.counters.get(key).is_some_and(
-                    |(prev_packets, prev_bytes, prev_reply_packets, prev_reply_bytes)| {
-                        endpoint
-                            .packets
-                            .zip(*prev_packets)
+        let mut active = Vec::new();
+        for (key, (expires, endpoint)) in &current {
+            let Some((_, last_expiry)) = self.previous.get(key) else {
+                if has_baseline {
+                    self.new_flows.insert(key.clone(), time);
+                }
+                continue;
+            };
+            let counters_advanced = self.counters.get(key).is_some_and(
+                |(prev_packets, prev_bytes, prev_reply_packets, prev_reply_bytes)| {
+                    endpoint
+                        .packets
+                        .zip(*prev_packets)
+                        .is_some_and(|(next, old)| next > old)
+                        || endpoint
+                            .bytes
+                            .zip(*prev_bytes)
                             .is_some_and(|(next, old)| next > old)
-                            || endpoint
-                                .bytes
-                                .zip(*prev_bytes)
-                                .is_some_and(|(next, old)| next > old)
-                            || endpoint
-                                .reply_packets
-                                .zip(*prev_reply_packets)
-                                .is_some_and(|(next, old)| next > old)
-                            || endpoint
-                                .reply_bytes
-                                .zip(*prev_reply_bytes)
-                                .is_some_and(|(next, old)| next > old)
-                    },
-                );
-                let confirmed_new = self.new_flows.remove(key).is_some()
-                    && endpoint.game != Some(crate::monitor::GameProfile::CallOfDuty);
-                // A UDP entry that only counts down can survive well beyond the match.
-                (counters_advanced
-                    || confirmed_new
-                    || endpoint.transport == "tcp"
-                    || (*expires - *last_expiry).num_seconds() >= 2)
-                    .then(|| endpoint.clone())
-            })
-            .collect();
+                        || endpoint
+                            .reply_packets
+                            .zip(*prev_reply_packets)
+                            .is_some_and(|(next, old)| next > old)
+                        || endpoint
+                            .reply_bytes
+                            .zip(*prev_reply_bytes)
+                            .is_some_and(|(next, old)| next > old)
+                },
+            );
+            let confirmed_new = self.new_flows.remove(key).is_some()
+                && endpoint.game != Some(crate::monitor::GameProfile::CallOfDuty);
+            // A UDP entry that only counts down can survive well beyond the match.
+            let active_now = counters_advanced
+                || confirmed_new
+                || endpoint.transport == "tcp"
+                || (*expires - *last_expiry).num_seconds() >= 2;
+            if active_now {
+                active.push(endpoint.clone());
+            }
+            let can_confirm = if endpoint.game == Some(GameProfile::CallOfDuty) {
+                self.counters.get(key).is_some_and(|(outbound, _, inbound, _)| {
+                    let grew = |current: Option<u64>, previous: Option<u64>| {
+                        current.zip(previous).is_some_and(|(current, previous)| {
+                            current.saturating_sub(previous) >= 16
+                        })
+                    };
+                    grew(endpoint.packets, *outbound) && grew(endpoint.reply_packets, *inbound)
+                })
+            } else {
+                active_now
+            };
+            if can_confirm {
+                self.renewals.entry(key.clone()).or_default().push_back(time);
+            } else if endpoint.game == Some(GameProfile::CallOfDuty) {
+                self.renewals.remove(key);
+            }
+        }
         self.counters.extend(current.iter().map(|(key, (_, endpoint))| {
             (
                 key.clone(),
@@ -529,12 +550,6 @@ impl GameWatch {
                 ),
             )
         }));
-        for endpoint in &active {
-            self.renewals
-                .entry(endpoint.key())
-                .or_default()
-                .push_back(time);
-        }
         self.previous.extend(
             current
                 .into_iter()
@@ -544,28 +559,8 @@ impl GameWatch {
     }
 
     pub fn preferred<'a>(&self, activity: &'a [Endpoint]) -> Option<&'a Endpoint> {
-        self.preferred_with_urgency(activity, false)
-    }
-
-    /// During the first seconds after launch, accept a single renewal for an
-    /// already-established non-lobby flow so an in-progress match is not missed.
-    pub fn preferred_with_urgency<'a>(
-        &self,
-        activity: &'a [Endpoint],
-        startup: bool,
-    ) -> Option<&'a Endpoint> {
         let renewals_needed = |endpoint: &Endpoint| {
-            if endpoint.game == Some(crate::monitor::GameProfile::CallOfDuty) {
-                if startup {
-                    1
-                } else {
-                    2
-                }
-            } else if startup {
-                1
-            } else {
-                1
-            }
+            if endpoint.game == Some(GameProfile::CallOfDuty) { 2 } else { 1 }
         };
         if let [endpoint] = activity {
             let needed = renewals_needed(endpoint);
@@ -601,7 +596,7 @@ impl GameWatch {
     }
 }
 
-/// Strong already-in-match evidence from a single local/router poll.
+/// Fast startup detection for games whose endpoints can be identified from one poll.
 pub fn established_match_endpoint(rows: &[Endpoint]) -> Option<Endpoint> {
     let candidates: Vec<_> = rows
         .iter()
@@ -610,6 +605,7 @@ pub fn established_match_endpoint(rows: &[Endpoint]) -> Option<Endpoint> {
                 && !endpoint.address.is_loopback()
                 && endpoint.port != 0
                 && endpoint.game.is_some()
+                && endpoint.game != Some(GameProfile::CallOfDuty)
         })
         .cloned()
         .collect();
@@ -744,14 +740,14 @@ mod tests {
     }
 
     #[test]
-    fn call_of_duty_requires_two_udp_refreshes_to_confirm_a_match() {
+    fn call_of_duty_lobby_refreshes_need_two_sustained_two_way_packet_samples() {
         let start = crate::monitor::now();
         let mut watch = GameWatch::default();
         watch.observe(start, &[]);
         let mut row = Endpoint {
             time: start + chrono::Duration::seconds(4),
             address: "203.0.113.42".parse().unwrap(),
-            port: 3074,
+            port: 44998,
             game: Some(crate::monitor::GameProfile::CallOfDuty),
             transport: "udp".into(),
             ttl: 30,
@@ -772,8 +768,19 @@ mod tests {
         let activity = watch.observe(row.time, std::slice::from_ref(&row));
         assert!(watch.preferred(&activity).is_none());
         row.time += chrono::Duration::seconds(4);
-        let activity = watch.observe(row.time, std::slice::from_ref(&row));
-        assert!(watch.preferred(&activity).is_some());
+        for _ in 0..4 {
+            row.time += chrono::Duration::seconds(4);
+            let activity = watch.observe(row.time, std::slice::from_ref(&row));
+            assert!(watch.preferred(&activity).is_none(), "TTL alone confirmed a match");
+        }
+        assert!(established_match_endpoint(std::slice::from_ref(&row)).is_none());
+        for (i, (sent, received)) in [(100, 100), (200, 101), (240, 140), (280, 180)].into_iter().enumerate() {
+            row.time += chrono::Duration::seconds(4);
+            row.packets = Some(sent);
+            row.reply_packets = Some(received);
+            let activity = watch.observe(row.time, std::slice::from_ref(&row));
+            assert_eq!(watch.preferred(&activity).is_some(), i == 3);
+        }
     }
 
     #[test]

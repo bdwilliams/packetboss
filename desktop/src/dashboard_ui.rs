@@ -951,8 +951,12 @@ impl Dashboard {
             && matches!(self.game_profile, monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty);
         #[cfg(not(windows))]
         let game_open = false;
+        #[cfg(windows)]
+        let phase = self.cod_pre_match_phase(now);
+        #[cfg(not(windows))]
+        let phase: Option<&str> = None;
         let subtitle = if game_open {
-            "Call of Duty is open · No match detected"
+            phase.unwrap_or("Call of Duty is open · No match confirmed")
         } else if self.auto_detect {
             "Automatic detection is on"
         } else {

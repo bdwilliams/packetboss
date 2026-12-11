@@ -12,6 +12,7 @@ use std::{
 pub const GAME_UDP_PORT: u16 = 3074;
 const PORT: u16 = GAME_UDP_PORT;
 const CAPTURE_SECONDS: u64 = 20;
+pub const MATCH_CHECK_SECONDS: u64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UdpRttEstimate {
@@ -45,6 +46,53 @@ pub fn capture(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)> {
     })?;
     let rtt = estimate_udp_rtt(&data, flow.address, flow.port);
     Ok((flow, rtt))
+}
+
+pub fn confirm_match(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)> {
+    fs::create_dir(folder)?;
+    let result = (|| {
+        capture_elevated(folder, MATCH_CHECK_SECONDS)?;
+        let data = fs::read(folder.join("match.pcapng"))?;
+        let no_match = || io::Error::other("No sustained two-way match flow.");
+        let events = collect_packet_events(&data).ok_or_else(no_match)?;
+        let flow = strongest_flow_from_events(&events)
+            .filter(|flow| flow.port != PORT && sustained_match_traffic(&events, flow))
+            .ok_or_else(no_match)?;
+        let rtt = median_reply_rtt(&events, flow.address, flow.port);
+        Ok((flow, rtt))
+    })();
+    let _ = fs::remove_dir_all(folder);
+    result
+}
+
+fn sustained_match_traffic(events: &[PacketEvent], flow: &Flow) -> bool {
+    let mut seconds = BTreeMap::<u64, (usize, usize)>::new();
+    for event in events.iter().filter(|event| {
+        event.address == flow.address && event.port == flow.port
+    }) {
+        let counts = seconds.entry((event.time_ms / 1_000.0) as u64).or_default();
+        if event.incoming {
+            counts.0 += 1;
+        } else {
+            counts.1 += 1;
+        }
+    }
+    let mut previous = None;
+    let mut consecutive = 0;
+    for (second, (inbound, outbound)) in seconds {
+        if inbound >= 6 && outbound >= 6 {
+            consecutive = if previous.is_some_and(|last| last + 1 == second) {
+                consecutive + 1
+            } else {
+                1
+            };
+            if consecutive >= 8 {
+                return true;
+            }
+            previous = Some(second);
+        }
+    }
+    false
 }
 
 pub fn helper(args: &[String]) -> Option<i32> {
@@ -457,10 +505,13 @@ impl Drop for UdpRttSampler {
 }
 
 fn strongest_flow(data: &[u8]) -> Option<Flow> {
-    let mut events = collect_packet_events(data)?;
+    strongest_flow_from_events(&collect_packet_events(data)?)
+}
+
+fn strongest_flow_from_events(events: &[PacketEvent]) -> Option<Flow> {
     let mut flows = BTreeMap::<_, (usize, usize)>::new();
     let mut arrival_times = BTreeMap::<_, Vec<f64>>::new();
-    for event in events.drain(..) {
+    for event in events {
         let counts = flows.entry((event.address, event.port)).or_default();
         if event.incoming {
             counts.0 += 1;
@@ -481,6 +532,34 @@ fn strongest_flow(data: &[u8]) -> Option<Flow> {
             .max_by(f64::total_cmp);
     }
     Some(flow)
+}
+
+#[test]
+fn match_confirmation_rejects_lobby_keepalives_and_one_second_bursts() {
+    let flow = Flow {
+        address: Ipv4Addr::new(203, 0, 113, 10),
+        port: 44998,
+        incoming: 48,
+        outgoing: 48,
+        longest_inbound_gap_ms: None,
+    };
+    let frame = |second: u32, i: u32, incoming| PacketEvent {
+        time_ms: f64::from(second * 1_000 + i * 10),
+        address: flow.address,
+        port: flow.port,
+        incoming,
+    };
+    let lobby: Vec<_> = (0..6)
+        .flat_map(|second| [frame(second, 0, true), frame(second, 0, false)])
+        .collect();
+    let traffic = |seconds| {
+        (0..48).flat_map(|i| [frame(i % seconds, i, true), frame(i % seconds, i, false)])
+            .collect::<Vec<_>>()
+    };
+    assert!(!sustained_match_traffic(&lobby, &flow));
+    assert!(!sustained_match_traffic(&traffic(1), &flow));
+    assert!(!sustained_match_traffic(&traffic(5), &flow));
+    assert!(sustained_match_traffic(&traffic(8), &flow));
 }
 
 fn dominant(flows: BTreeMap<(Ipv4Addr, u16), (usize, usize)>) -> Option<Flow> {

@@ -24,6 +24,11 @@
 - Prefer game overlay, UDP flow RTT, and router ICMP when direct server probes are unavailable. Surface path probes separately with router median latency.
 - Sample passive UDP flow RTT during elevated Call of Duty captures and ping the game server from the router over SSH.
 
+## [3.0.0-alpha.66] - 2026-12-11
+
+- Require sustained two-way Call of Duty traffic before auto-recording. Router entry renewals and open sockets can also occur in the lobby.
+- Use readable overlay telemetry to check for a match sooner, and show recognized sign-in, matchmaking, and pregame phases while waiting.
+
 ## [3.0.0-alpha.65] - 2026-12-11
 
 - Show Router, ISP, Public, and Game Ping together in Glance, with server latency sources in the details.
