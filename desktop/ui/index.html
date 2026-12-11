@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PacketBoss Live</title>
+  <link rel="stylesheet" href="packetboss://localhost/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
+          <rect x="0" y="14" width="7" height="11" rx="2" fill="currentColor" />
+          <rect x="10" y="8" width="7" height="17" rx="2" fill="currentColor" />
+          <rect x="20" y="3" width="7" height="22" rx="2" fill="currentColor" />
+        </svg>
+        <span class="brand-name">PacketBoss</span>
+      </div>
+      <nav class="nav">
+        <button type="button" class="nav-item active" data-nav="live">
+          <svg class="nav-icon" viewBox="0 0 18 18" aria-hidden="true">
+            <path d="M2 10 L6 10 L7.5 4 L10.5 12 L12 7 L16 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          Live
+        </button>
+        <button type="button" class="nav-item" data-nav="sessions">
+          <svg class="nav-icon" viewBox="0 0 18 18" aria-hidden="true">
+            <circle cx="9" cy="9" r="6.5" fill="none" stroke="currentColor" stroke-width="1.4" />
+            <path d="M9 2.5 V10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+          Sessions
+        </button>
+        <button type="button" class="nav-item" data-nav="settings">
+          <svg class="nav-icon" viewBox="0 0 18 18" aria-hidden="true">
+            <circle cx="9" cy="9" r="3.2" fill="none" stroke="currentColor" stroke-width="1.3" />
+            <path d="M9 1.8v2 M9 14.2v2 M1.8 9h2 M14.2 9h2 M3.9 3.9l1.4 1.4 M12.7 12.7l1.4 1.4 M3.9 14.1l1.4-1.4 M12.7 5.3l1.4-1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+          </svg>
+          Settings
+        </button>
+      </nav>
+    </aside>
+    <main class="main">
+      <header class="page-header">
+        <div class="header-left">
+          <h1>LIVE SESSION</h1>
+          <div class="status-row">
+            <span class="status-pill" id="status-pill">
+              <span class="status-dot" id="status-dot"></span>
+              <span id="status-label">STANDBY</span>
+            </span>
+            <span class="recording" id="recording" hidden></span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn outline" id="btn-details">Full session details</button>
+          <button type="button" class="btn primary" id="btn-finish" hidden>Finish session</button>
+        </div>
+      </header>
+
+      <section class="metric-grid">
+        <article class="card">
+          <h2 class="card-title">GAME REPORTS</h2>
+          <p class="card-sub" id="game-sub"></p>
+          <div class="metric-pair">
+            <div class="metric">
+              <div class="metric-value" id="game-latency">—</div>
+              <div class="metric-label" id="game-latency-label">Ping</div>
+            </div>
+            <div class="metric">
+              <div class="metric-value" id="game-loss">—</div>
+              <div class="metric-label" id="game-loss-label">Packet loss</div>
+            </div>
+          </div>
+        </article>
+        <article class="card">
+          <h2 class="card-title">PACKETBOSS CHECKS</h2>
+          <p class="card-sub" id="checks-sub"></p>
+          <div class="metric-pair">
+            <div class="metric">
+              <div class="metric-value" id="check-primary">—</div>
+              <div class="metric-label" id="check-primary-label">Public latency</div>
+            </div>
+            <div class="metric">
+              <div class="metric-value" id="check-secondary">—</div>
+              <div class="metric-label" id="check-secondary-label">Probe loss</div>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <section class="section">
+        <h2 class="section-title">WHERE THE SIGNAL CHANGES</h2>
+        <div class="table-wrap">
+          <table class="path-table">
+            <thead>
+              <tr>
+                <th>PATH</th>
+                <th>STATUS</th>
+                <th>RESULT</th>
+              </tr>
+            </thead>
+            <tbody id="path-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <div class="standby-banner" id="standby-banner" hidden>
+        Network path probes are running. Waiting for in-game telemetry before labeling this a match.
+      </div>
+
+      <div class="event-banner" id="event-banner" hidden>
+        <span class="event-badge">GAME IMPACT</span>
+        <p class="event-body" id="event-body"></p>
+      </div>
+
+      <section class="section chart-section">
+        <h2 class="section-title" id="chart-title">NETWORK READINESS · LAST 3 MINUTES</h2>
+        <canvas id="chart" width="1100" height="260" role="img" aria-label="Last three minutes chart"></canvas>
+        <div class="legend">
+          <span><i class="swatch router"></i> Router RTT</span>
+          <span><i class="swatch public"></i> Public RTT</span>
+          <span class="match-only" id="legend-server"><i class="swatch server"></i> Server RTT</span>
+          <span class="match-only" id="legend-loss"><i class="swatch loss"></i> Game loss</span>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="packetboss://localhost/app.js"></script>
+</body>
+</html>

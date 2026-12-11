@@ -1,3 +1,5 @@
+#![allow(dead_code)] // Glance-era helpers kept while web Live shell is in development.
+
 use super::{
     format_ms, glance, median, monitor, panel, Dashboard, View, AMBER, BACKGROUND, BORDER, INK,
     MINT, MUTED, PANEL, RED, TEAL,

@@ -1,0 +1,395 @@
+use crate::{
+    dashboard_ui, format_duration, format_ms, glance, monitor, network_check_counts, Dashboard,
+};
+use crate::server::LatencyTarget;
+use monitor::{Method, Timestamp};
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LivePayload {
+    pub phase: &'static str,
+    pub recording: Option<String>,
+    pub recording_secs: Option<i64>,
+    pub details_open: bool,
+    pub game_reports: GameReports,
+    pub packetboss_checks: PacketbossChecks,
+    pub paths: Vec<PathRow>,
+    pub standby: bool,
+    pub recent_event: Option<RecentEvent>,
+    pub chart: ChartPayload,
+    pub monitoring_active: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct GameReports {
+    pub subtitle: String,
+    pub latency: String,
+    pub latency_label: String,
+    pub loss: String,
+    pub loss_label: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PacketbossChecks {
+    pub subtitle: String,
+    pub primary: String,
+    pub primary_label: String,
+    pub secondary: String,
+    pub secondary_label: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PathRow {
+    pub label: &'static str,
+    pub status: &'static str,
+    pub status_kind: &'static str,
+    pub result: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RecentEvent {
+    pub time: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ChartPayload {
+    pub title: String,
+    pub mode: &'static str,
+    pub router_rtt: Vec<[f64; 2]>,
+    pub public_rtt: Vec<[f64; 2]>,
+    pub server_rtt: Vec<[f64; 2]>,
+    pub game_loss: Vec<[f64; 2]>,
+}
+
+pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
+    let match_active = app.match_is_active_for_api(now);
+    let phase = if match_active {
+        "match_active"
+    } else {
+        "waiting"
+    };
+    let recording_secs = app.capture.as_ref().map(|c| (now - c.started).num_seconds());
+    let recording = recording_secs.map(|secs| format!("RECORDING {}", format_duration(secs)));
+
+    let game_reports = game_reports(app, now, match_active);
+    let packetboss_checks = packetboss_checks(app, now, match_active);
+    let paths = path_rows(app, now, match_active);
+    let chart = chart_payload(app, now, match_active);
+
+    LivePayload {
+        phase,
+        recording,
+        recording_secs,
+        details_open: app.live_session_details,
+        game_reports,
+        packetboss_checks,
+        paths,
+        standby: !match_active,
+        recent_event: recent_event(app, match_active),
+        chart,
+        monitoring_active: app.probe_engine.is_some(),
+    }
+}
+
+fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameReports {
+    if !match_active {
+        return GameReports {
+            subtitle: "Waiting for in-game telemetry".into(),
+            latency: "—".into(),
+            latency_label: "Ping".into(),
+            loss: "—".into(),
+            loss_label: "Packet loss".into(),
+        };
+    }
+    #[cfg(windows)]
+    let ago = (app.cod_ocr_enabled && app.session_game() == "Call of Duty")
+        .then(|| app.cod_ocr_latest.newest_time())
+        .flatten()
+        .map(|t| seconds_ago(now, t));
+    #[cfg(not(windows))]
+    let ago: Option<String> = None;
+    let game = app.session_game();
+    let subtitle = ago
+        .map(|a| format!("{game} telemetry · {a}"))
+        .unwrap_or_else(|| format!("{game} telemetry"));
+    #[cfg(windows)]
+    let loss = (app.cod_ocr_enabled && game == "Call of Duty")
+        .then(|| app.cod_ocr_latest.loss(now))
+        .flatten();
+    #[cfg(not(windows))]
+    let loss: Option<f64> = None;
+    GameReports {
+        subtitle,
+        latency: format_ms(app.overlay_latency()),
+        latency_label: "Game latency (RTT)".into(),
+        loss: loss
+            .map(|v| format!("{v:.0}%"))
+            .unwrap_or_else(|| "—".into()),
+        loss_label: "Packet loss".into(),
+    }
+}
+
+fn packetboss_checks(app: &Dashboard, now: Timestamp, match_active: bool) -> PacketbossChecks {
+    if !match_active {
+        let public = format_ms(dashboard_ui::recent_path_pings(&app.probes, now)[2]);
+        let ago = app
+            .probes
+            .iter()
+            .rev()
+            .find(|p| p.method == Method::Icmp && (0..=5).contains(&(now - p.time).num_seconds()))
+            .map(|p| seconds_ago(now, p.time))
+            .unwrap_or_else(|| "—".into());
+        return PacketbossChecks {
+            subtitle: format!("Network path probes · updated {ago}"),
+            primary: public,
+            primary_label: "Public latency".into(),
+            secondary: probe_loss_percent(app, now),
+            secondary_label: "Probe loss".into(),
+        };
+    }
+    let probe_ago = app
+        .server_probe_history
+        .iter()
+        .rev()
+        .find(|s| (0..=20).contains(&(now - s.time).num_seconds()))
+        .map(|s| seconds_ago(now, s.time))
+        .unwrap_or_else(|| "—".into());
+    PacketbossChecks {
+        subtitle: format!("Direct server probe · {probe_ago}"),
+        primary: probe_latency_display(app, now),
+        primary_label: "Probe latency (RTT)".into(),
+        secondary: server_probe_loss(app, now),
+        secondary_label: "Probe loss".into(),
+    }
+}
+
+fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec<PathRow> {
+    let path = glance::path_snapshot(&app.probes, now, 15);
+    let pings = dashboard_ui::recent_path_pings(&app.probes, now);
+    let counts = network_check_counts(&app.probes, now);
+    let labels = ["PC → Router", "ISP", "Public internet"];
+    let lights = [path.router, path.isp, path.public];
+    let mut rows = Vec::new();
+    for (gi, (label, light)) in labels.into_iter().zip(lights).enumerate() {
+        let (status, kind) = path_status(light);
+        let result = match pings[gi] {
+            Some(ms) if matches!(light, glance::PathLight::Degraded | glance::PathLight::Down) => {
+                let (missed, _) = counts[gi];
+                format!("{missed} missed probes · {ms:.0} ms")
+            }
+            Some(ms) => format!("{ms:.0} ms"),
+            None => "—".into(),
+        };
+        rows.push(PathRow {
+            label,
+            status,
+            status_kind: kind,
+            result,
+        });
+    }
+    let (status, kind, result) = if match_active && app.candidate.is_some() {
+        (
+            "OK",
+            "ok",
+            format!(
+                "{} · endpoint confirmed",
+                probe_latency_display(app, now)
+            ),
+        )
+    } else {
+        (
+            "WAITING",
+            "waiting",
+            "No match endpoint detected".to_owned(),
+        )
+    };
+    rows.push(PathRow {
+        label: "Game server",
+        status,
+        status_kind: kind,
+        result,
+    });
+    rows
+}
+
+fn chart_payload(app: &Dashboard, now: Timestamp, match_active: bool) -> ChartPayload {
+    let start = now - chrono::Duration::seconds(180);
+    let bucket_seconds = 15_i64;
+    let mut buckets: std::collections::BTreeMap<i64, Vec<&monitor::Probe>> =
+        std::collections::BTreeMap::new();
+    for probe in app
+        .probes
+        .iter()
+        .filter(|p| p.time >= start && p.method == Method::Icmp)
+    {
+        let offset = (probe.time - start).num_seconds();
+        let bucket = offset / bucket_seconds * bucket_seconds;
+        buckets.entry(bucket).or_default().push(probe);
+    }
+    let median_bucket =
+        |filter: fn(&&monitor::Probe) -> bool| -> Vec<[f64; 2]> {
+            buckets
+                .iter()
+                .filter_map(|(sec, rows)| {
+                    let values: Vec<f64> = rows
+                        .iter()
+                        .filter(|p| filter(p))
+                        .filter_map(|p| p.ms)
+                        .collect();
+                    if values.is_empty() {
+                        return None;
+                    }
+                    let mut values = values;
+                    values.sort_by(f64::total_cmp);
+                    let ms = values[values.len() / 2];
+                    Some([*sec as f64, ms])
+                })
+                .collect()
+        };
+    let router_rtt = median_bucket(|p| p.target == "Router");
+    let public_rtt = median_bucket(|p| monitor::public(p));
+    let target = app
+        .candidate
+        .as_ref()
+        .and_then(|e| LatencyTarget::from_key(&e.key(), &e.transport));
+    let server_rtt: Vec<[f64; 2]> = app
+        .server_probe_history
+        .iter()
+        .filter(|s| Some(s.target) == target && s.time >= start && s.ms.is_some())
+        .map(|s| {
+            [
+                (s.time - start).num_seconds() as f64,
+                s.ms.unwrap(),
+            ]
+        })
+        .collect();
+    let game_loss: Vec<[f64; 2]> = app
+        .notes
+        .iter()
+        .filter(|e| e.time >= start && e.summary.contains("Game-reported"))
+        .filter_map(|e| {
+            e.detail
+                .split_whitespace()
+                .find_map(|tok| tok.strip_suffix('%'))
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|loss| [(e.time - start).num_seconds() as f64, loss])
+        })
+        .collect();
+    let (title, mode) = if match_active {
+        ("LAST 3 MINUTES", "match")
+    } else {
+        ("NETWORK READINESS · LAST 3 MINUTES", "waiting")
+    };
+    ChartPayload {
+        title: title.into(),
+        mode,
+        router_rtt,
+        public_rtt,
+        server_rtt,
+        game_loss,
+    }
+}
+
+fn recent_event(app: &Dashboard, match_active: bool) -> Option<RecentEvent> {
+    if !match_active {
+        return None;
+    }
+    let event = app.notes.iter().find(|event| {
+        glance::event_is_spike_worthy(&event.summary, event.severity)
+            || event.summary.contains("Game-reported")
+    })?;
+    let time = event.time.format("%I:%M:%S %p").to_string();
+    let time = time.trim_start_matches('0').trim_start_matches(' ').to_string();
+    let body = if event.detail.starts_with("Call of Duty reported ") {
+        let headline = event
+            .detail
+            .strip_prefix("Call of Duty reported ")
+            .and_then(|s| s.split('.').next())
+            .unwrap_or(&event.detail);
+        format!("{time} · Game reported {headline} | Probe checks stayed clear at that time.")
+    } else {
+        format!("{time} · {}", event.summary)
+    };
+    Some(RecentEvent { time, body })
+}
+
+fn path_status(light: glance::PathLight) -> (&'static str, &'static str) {
+    match light {
+        glance::PathLight::Ok => ("OK", "ok"),
+        glance::PathLight::Degraded | glance::PathLight::Down => ("WATCH", "watch"),
+        glance::PathLight::Unknown => ("WAITING", "waiting"),
+    }
+}
+
+fn seconds_ago(now: Timestamp, sample: Timestamp) -> String {
+    let seconds = (now - sample).num_seconds().max(0);
+    if seconds <= 1 {
+        "1s ago".into()
+    } else {
+        format!("{seconds}s ago")
+    }
+}
+
+fn probe_loss_percent(app: &Dashboard, end: Timestamp) -> String {
+    let start = end - chrono::Duration::seconds(15);
+    let window: Vec<_> = app
+        .probes
+        .iter()
+        .filter(|p| (start..=end).contains(&p.time) && p.method == Method::Icmp)
+        .collect();
+    if window.is_empty() {
+        return "—".into();
+    }
+    let missed = window.iter().filter(|p| p.ms.is_none()).count();
+    format!("{:.0}%", 100.0 * missed as f64 / window.len() as f64)
+}
+
+fn probe_latency_display(app: &Dashboard, now: Timestamp) -> String {
+    let target = app
+        .candidate
+        .as_ref()
+        .and_then(|e| LatencyTarget::from_key(&e.key(), &e.transport));
+    let sample = target.and_then(|target| {
+        app.server_probe_history
+            .iter()
+            .rev()
+            .find(|s| s.target == target && (0..=20).contains(&(now - s.time).num_seconds()))
+    });
+    match sample.and_then(|s| s.ms) {
+        Some(ms) => format!("{ms:.0} ms"),
+        None => {
+            let (text, _) = app.server_latency_primary(now);
+            if text.ends_with(" ms") && text.len() <= 12 {
+                text
+            } else {
+                "—".into()
+            }
+        }
+    }
+}
+
+fn server_probe_loss(app: &Dashboard, now: Timestamp) -> String {
+    let target = app
+        .candidate
+        .as_ref()
+        .and_then(|e| LatencyTarget::from_key(&e.key(), &e.transport));
+    let Some(target) = target else {
+        return probe_loss_percent(app, now);
+    };
+    let start = now - chrono::Duration::seconds(15);
+    let attempts: Vec<_> = app
+        .server_probe_history
+        .iter()
+        .filter(|s| {
+            s.target == target
+                && (start..=now).contains(&s.time)
+                && s.method.counts_as_probe_miss()
+        })
+        .collect();
+    if attempts.is_empty() {
+        return "0%".into();
+    }
+    let missed = attempts.iter().filter(|s| s.ms.is_none()).count();
+    format!("{:.0}%", 100.0 * missed as f64 / attempts.len() as f64)
+}

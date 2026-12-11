@@ -48,6 +48,7 @@ impl ServerMemory {
         }
     }
 
+    #[allow(dead_code)]
     pub fn set_blocked(&mut self, endpoint: &str, blocked: bool) {
         let entry = self.endpoints.entry(endpoint.to_owned()).or_default();
         entry.blocked = blocked;
