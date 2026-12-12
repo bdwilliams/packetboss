@@ -775,9 +775,13 @@ function renderSystemHealth(strip, detail) {
   setMetric("sys-ram", strip.ram, tones.ram);
   setMetric("sys-ssd", strip.ssd, tones.ssd);
   if (note) {
-    const text = strip.detail || (detail && detail.notes && detail.notes[0]) || "";
+    const tones = Object.values(strip.tones || {});
+    const stressed = tones.some((t) => t === "amber" || t === "red");
+    const text = stressed
+      ? strip.detail || (detail && detail.notes && detail.notes[0]) || ""
+      : strip.detail || "";
     note.hidden = !text;
-    note.textContent = text;
+    note.textContent = text || "";
   }
 }
 
@@ -808,7 +812,11 @@ function renderIntel(data, match) {
   const bw = data.bandwidth;
   if (row) {
     const showRep = match && rep && rep.matches > 0;
-    row.hidden = !match && !rec.status;
+    // Idle bookmark status must not steal chart space; F8 stays in the header.
+    const showRec =
+      Boolean(rec.enabled) ||
+      /rolling|buffer|capture ready/i.test(rec.status || "");
+    row.hidden = !showRep && !showRec;
     const card = $("reputation-card");
     if (card) {
       card.hidden = !showRep;
@@ -818,17 +826,23 @@ function renderIntel(data, match) {
         setText("reputation-summary", rep.summary || "");
       }
     }
-    setText("recording-status", rec.status || "Telemetry bookmarks on");
-    const detail = rec.enabled
-      ? rec.ready
-        ? `Hotkey ${rec.hotkey || "F8"} · hardware capture ready`
-        : `Hotkey ${rec.hotkey || "F8"} · encoder unavailable`
-      : `Hotkey ${rec.hotkey || "F8"} saves a telemetry bookmark`;
-    setText("recording-detail", detail);
+    const recordingCard = $("recording-card");
+    if (recordingCard) {
+      recordingCard.hidden = !showRec;
+      if (showRec) {
+        setText("recording-status", rec.status || "Capture ready");
+        const detail = rec.enabled
+          ? rec.ready
+            ? `Hotkey ${rec.hotkey || "F8"} · hardware capture ready`
+            : `Hotkey ${rec.hotkey || "F8"} · encoder unavailable`
+          : `Hotkey ${rec.hotkey || "F8"} saves a telemetry bookmark`;
+        setText("recording-detail", detail);
+      }
+    }
     const hint = $("hotkey-hint");
     if (hint) {
       hint.hidden = false;
-      hint.textContent = rec.hotkey || "F8";
+      hint.textContent = `${rec.hotkey || "F8"} bookmark`;
     }
   }
   const panel = $("bandwidth-panel");

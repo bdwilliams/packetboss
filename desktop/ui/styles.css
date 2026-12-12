@@ -381,13 +381,17 @@ body {
 
 .app-message,
 .detection-status {
-  overflow-wrap: anywhere;
   font-size: var(--text-sm);
   color: var(--nav-muted);
-  margin: 0 0 10px;
+  margin: 0 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .app-message {
+  white-space: normal;
+  overflow-wrap: anywhere;
   border: 1px solid var(--card-border);
   background: var(--card);
   padding: 8px 12px;
@@ -573,16 +577,14 @@ body.phase-waiting .status-dot {
 }
 
 .card-sub {
-  margin: 0 0 12px;
+  margin: 0 0 10px;
   color: var(--card-sub);
   font-size: var(--text-sm);
-  line-height: 1.35;
-  min-height: 2.7em;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  line-height: 1.3;
+  min-height: 1.3em;
+  white-space: nowrap;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
 }
 
 .metric-pair {
@@ -929,6 +931,15 @@ button.event-banner {
   margin-top: 4px;
   font-size: 12px;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.metric-meta .metric-baseline {
+  margin-top: 0;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .metric-baseline.tone-green { color: #65f3b0; }
@@ -939,12 +950,13 @@ button.event-banner {
 .system-health {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0 0 12px;
-  padding: 10px 12px;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
   background: var(--card);
   border: 1px solid var(--card-border);
   border-radius: 10px;
+  flex-shrink: 0;
 }
 
 .system-health-item {
@@ -974,9 +986,12 @@ button.event-banner {
 .system-health-value.tone-gray { color: var(--muted); }
 
 .system-health-detail {
-  margin: -4px 0 12px;
+  margin: -2px 0 8px;
   font-size: 12px;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (max-width: 900px) {

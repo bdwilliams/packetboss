@@ -296,11 +296,19 @@ impl SystemSnapshot {
                 "green"
             }
         };
-        let detail = if self.notes.is_empty() {
-            None
-        } else {
-            Some(self.notes.join(" · "))
-        };
+        // Live strip stays glanceable — skip educational "backend not connected" notes.
+        let detail = self.notes.iter().find_map(|note| {
+            let lower = note.to_ascii_lowercase();
+            if lower.contains("throttl")
+                || lower.contains("thermal")
+                || lower.contains("power limit")
+                || lower.contains("pressure")
+            {
+                Some(note.clone())
+            } else {
+                None
+            }
+        });
         SystemHealthStrip {
             fps: fmt(&self.frames.fps, 0),
             frame_time: fmt(&self.frames.frame_time_ms, 1),
