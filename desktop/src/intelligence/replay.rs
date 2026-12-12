@@ -19,6 +19,12 @@ pub struct TelemetrySample {
     pub jitter_ms: Option<f64>,
     pub download_mbps: Option<f64>,
     pub upload_mbps: Option<f64>,
+    pub fps: Option<f64>,
+    pub frame_time_ms: Option<f64>,
+    pub cpu_pct: Option<f64>,
+    pub gpu_pct: Option<f64>,
+    pub vram_pressure_pct: Option<f64>,
+    pub ram_used_pct: Option<f64>,
     pub incident_id: Option<String>,
 }
 
@@ -414,6 +420,12 @@ mod tests {
                 jitter_ms: None,
                 download_mbps: None,
                 upload_mbps: None,
+                fps: None,
+                frame_time_ms: None,
+                cpu_pct: None,
+                gpu_pct: None,
+                vram_pressure_pct: None,
+                ram_used_pct: None,
                 incident_id: None,
             });
             std::thread::sleep(Duration::from_millis(10));
@@ -453,6 +465,12 @@ mod tests {
                 jitter_ms: Some(2.0),
                 download_mbps: None,
                 upload_mbps: None,
+                fps: None,
+                frame_time_ms: None,
+                cpu_pct: None,
+                gpu_pct: None,
+                vram_pressure_pct: None,
+                ram_used_pct: None,
                 incident_id: None,
             });
         }

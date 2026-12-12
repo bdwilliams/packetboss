@@ -38,6 +38,8 @@ pub struct LivePayload {
     pub reputation: Option<ReputationPayload>,
     pub bandwidth: Option<BandwidthPayload>,
     pub recording_intel: RecordingPayload,
+    pub system_health: Option<crate::intelligence::system_perf::SystemHealthStrip>,
+    pub system_detail: Option<crate::intelligence::system_perf::SystemSnapshot>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -287,6 +289,8 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
                 }
             },
         },
+        system_health: Some(app.system_perf.snapshot().health_strip()),
+        system_detail: match_active.then(|| app.system_perf.snapshot().clone()),
     }
 }
 

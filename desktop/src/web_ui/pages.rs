@@ -687,6 +687,8 @@ fn details(app: &Dashboard, now: Timestamp) -> Value {
                 { None }
             },
         ).map(|hit| hit.summary),
+        "system_health": app.system_perf.snapshot().health_strip(),
+        "system": app.system_perf.snapshot(),
         "sockets": app.local_discovery.sockets.iter().take(20).collect::<Vec<_>>(),
         "map": map_data(app, true),
     })

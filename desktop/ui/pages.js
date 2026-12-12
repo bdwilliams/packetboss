@@ -718,6 +718,7 @@ function mountDetails() {
     map: mapPanel(pane, true),
     diagnostics: diagnosticPanel(pane),
     incidents: section(pane, "Diagnosed incidents"),
+    system: section(pane, "System performance"),
     replays: section(pane, "Replay bookmarks"),
     events: section(pane, "Session events"),
     recorder,
@@ -737,6 +738,23 @@ function renderDetails(data) {
   pageParts.confirm.hidden = !data.can_confirm_server;
   renderMap(pageParts.map, data.map || {});
   renderDiagnostics(pageParts.diagnostics, data);
+  update(pageParts.system, data.system_health || data.system, () => {
+    const strip = data.system_health || {};
+    const sys = data.system || {};
+    const lines = [
+      `FPS ${strip.fps || "—"} · Frame ${strip.frame_time || "—"} · CPU ${strip.cpu || "—"} · GPU ${strip.gpu || "—"}`,
+      `VRAM ${strip.vram || "—"} · RAM ${strip.ram || "—"} · SSD ${strip.ssd || "—"}`,
+    ];
+    if (sys.self_metrics?.collector_overhead_ms?.value != null) {
+      lines.push(
+        `PacketBoss collector overhead ${Number(sys.self_metrics.collector_overhead_ms.value).toFixed(1)} ms`
+      );
+    }
+    if (Array.isArray(sys.notes) && sys.notes.length) {
+      lines.push(sys.notes[0]);
+    }
+    return [node("h2", "System performance"), ...lines.map((line) => node("p", line, "muted"))];
+  });
   update(pageParts.incidents, data.incidents || [], (incidents) => {
     if (!incidents.length) {
       return [

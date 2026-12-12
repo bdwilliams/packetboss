@@ -15,6 +15,7 @@ PacketBoss extends network monitoring with local gaming intelligence: explainabl
 | Baselines | `desktop/src/intelligence/baselines.rs` | Game vs independent metrics kept separate |
 | Server reputation | `desktop/src/intelligence/reputation.rs` | Endpoint / IP / region scopes |
 | Bandwidth | `desktop/src/intelligence/bandwidth.rs` | Optional; never auto-kills processes |
+| System performance | `desktop/src/intelligence/system_perf.rs` | CPU/RAM now; FPS/GPU/vendor backends optional |
 | Telemetry replay | `desktop/src/intelligence/replay.rs` | Rolling buffer + clip metadata |
 | Windows capture | `desktop/src/intelligence/capture_windows.rs` | WGC/MF scaffold; hardware encoder detection |
 
@@ -22,15 +23,30 @@ Live still polls `api/live` ~1 Hz. Diagnosis runs in `Dashboard::tick_intelligen
 
 ## Diagnosis classifications
 
+Network:
+
 - Local network issue
 - Possible ISP or upstream issue
 - Possible game server or routing issue
 - Game-reported issue only
 - Possible bandwidth congestion
+
+System (Feature 7):
+
+- CPU / GPU / VRAM / memory / storage bottlenecks
+- Thermal or power throttling
+- Background process interference
+- Frame pacing problems
+- Possible shader compilation stutter (low confidence only)
+- Recording-related degradation
+- Combined hardware and network degradation
+
+Shared:
+
 - Multiple contributing factors
 - Insufficient evidence
 
-Rules refuse to treat a single intermediate ICMP miss as gameplay loss, and refuse to treat normally nonresponsive game servers as probe-loss proof.
+Rules refuse to treat a single intermediate ICMP miss as gameplay loss, refuse to treat normally nonresponsive game servers as probe-loss proof, and refuse to call high utilization alone a bottleneck without frame-time impact.
 
 ## Storage (local by default)
 

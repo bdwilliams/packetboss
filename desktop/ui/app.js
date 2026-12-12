@@ -576,6 +576,7 @@ function applyPayload(data) {
   setText("check-secondary-label", pc.secondary_label);
 
   renderPaths(data.paths);
+  renderSystemHealth(data.system_health, data.system_detail);
   renderIntel(data, match);
 
   const standby = $("standby-banner");
@@ -747,6 +748,37 @@ function wireControls() {
   document.querySelectorAll(".nav-item[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => navigateOptimistic(btn.dataset.nav));
   });
+}
+
+function renderSystemHealth(strip, detail) {
+  const row = $("system-health");
+  const note = $("system-health-detail");
+  if (!row) return;
+  row.hidden = !strip;
+  if (!strip) {
+    if (note) note.hidden = true;
+    return;
+  }
+  const setMetric = (id, value, tone) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = value || "—";
+    el.classList.remove("tone-green", "tone-amber", "tone-red", "tone-gray");
+    el.classList.add(`tone-${tone || "gray"}`);
+  };
+  const tones = strip.tones || {};
+  setMetric("sys-fps", strip.fps, tones.fps);
+  setMetric("sys-frame-time", strip.frame_time, tones.frame_time);
+  setMetric("sys-cpu", strip.cpu, tones.cpu);
+  setMetric("sys-gpu", strip.gpu, tones.gpu);
+  setMetric("sys-vram", strip.vram, tones.vram);
+  setMetric("sys-ram", strip.ram, tones.ram);
+  setMetric("sys-ssd", strip.ssd, tones.ssd);
+  if (note) {
+    const text = strip.detail || (detail && detail.notes && detail.notes[0]) || "";
+    note.hidden = !text;
+    note.textContent = text;
+  }
 }
 
 function applyBaselines(rows) {

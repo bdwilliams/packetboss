@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add System Health strip (FPS, frame time, CPU, GPU, VRAM, RAM, SSD) and extend lag diagnosis with hardware bottleneck classifications; unavailable sensors stay labeled without disabling other collectors.
 - Professionalize the public repo face: MIT license, CONTRIBUTING, SECURITY, screenshot-led README, and docs images.
 - Add a first-run setup wizard on Live (path probes, Windows options, optional router SSH) with a durable setup-complete flag.
 - Ship a Windows Inno Setup installer from CI/GitHub Releases and an in-app Check for updates action against published releases.

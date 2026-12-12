@@ -373,6 +373,7 @@ struct Dashboard {
     baselines: intelligence::baselines::BaselineStore,
     reputation: intelligence::reputation::ReputationStore,
     bandwidth: intelligence::bandwidth::BandwidthMonitor,
+    system_perf: intelligence::system_perf::SystemPerfMonitor,
     replays: intelligence::replay::ReplayController,
     hotkey_f8_down: bool,
 }
@@ -655,6 +656,7 @@ impl Dashboard {
                 .map(intelligence::reputation::ReputationStore::load)
                 .unwrap_or_default(),
             bandwidth: intelligence::bandwidth::BandwidthMonitor::default(),
+            system_perf: intelligence::system_perf::SystemPerfMonitor::default(),
             replays: {
                 let mut ctrl = intelligence::replay::ReplayController::new(
                     intelligence::replay::ReplayConfig::default(),
@@ -1414,6 +1416,9 @@ impl Dashboard {
     fn tick_intelligence(&mut self, time: Timestamp) {
         self.poll_replay_hotkey();
         self.bandwidth.tick();
+        let match_active = self.match_is_active_for_api(time);
+        self.system_perf.set_match_active(match_active);
+        self.system_perf.tick();
         let input = intelligence::snapshot_input(self, time);
         self.replays.push_sample(intelligence::replay::TelemetrySample {
             t_mono_ms: 0,
@@ -1427,6 +1432,12 @@ impl Dashboard {
             jitter_ms: input.jitter_ms,
             download_mbps: input.download_mbps,
             upload_mbps: input.upload_mbps,
+            fps: input.system.fps,
+            frame_time_ms: input.system.frame_time_ms,
+            cpu_pct: input.system.cpu_pct,
+            gpu_pct: input.system.gpu_pct,
+            vram_pressure_pct: input.system.vram_pressure_pct,
+            ram_used_pct: input.system.ram_used_pct,
             incident_id: self.diagnosis.active().map(|i| i.id.clone()),
         });
         let incident = self.diagnosis.evaluate(&input).cloned();

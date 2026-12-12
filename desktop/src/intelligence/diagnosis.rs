@@ -225,12 +225,26 @@ fn merge_peaks(a: &PeakMeasurements, b: &PeakMeasurements) -> PeakMeasurements {
         jitter_ms: max_opt(a.jitter_ms, b.jitter_ms),
         download_mbps: max_opt(a.download_mbps, b.download_mbps),
         upload_mbps: max_opt(a.upload_mbps, b.upload_mbps),
+        fps: min_opt(a.fps, b.fps),
+        frame_time_ms: max_opt(a.frame_time_ms, b.frame_time_ms),
+        cpu_pct: max_opt(a.cpu_pct, b.cpu_pct),
+        gpu_pct: max_opt(a.gpu_pct, b.gpu_pct),
+        vram_pressure_pct: max_opt(a.vram_pressure_pct, b.vram_pressure_pct),
+        ram_used_pct: max_opt(a.ram_used_pct, b.ram_used_pct),
     }
 }
 
 fn max_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+fn min_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
         (Some(x), None) | (None, Some(x)) => Some(x),
         (None, None) => None,
     }
@@ -247,6 +261,12 @@ fn peaks_from(input: &DiagnosisInput) -> PeakMeasurements {
         jitter_ms: input.jitter_ms,
         download_mbps: input.download_mbps,
         upload_mbps: input.upload_mbps,
+        fps: input.system.fps,
+        frame_time_ms: input.system.frame_time_ms,
+        cpu_pct: input.system.cpu_pct,
+        gpu_pct: input.system.gpu_pct,
+        vram_pressure_pct: input.system.vram_pressure_pct,
+        ram_used_pct: input.system.ram_used_pct,
     }
 }
 
@@ -270,6 +290,30 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
     let congestion_signal = util.is_some_and(|pct| pct >= config.congestion_util_pct)
         && (game_impact || path_any || server_bad);
 
+    let sys = &input.system;
+    // High utilization alone is never a bottleneck without frame-time / impact evidence.
+    let frame_impact = sys.stutter_spike
+        || sys.frame_time_ms.is_some_and(|ft| ft >= 28.0)
+        || sys.fps.is_some_and(|fps| fps > 0.0 && fps < 45.0);
+    let cpu_pressure = sys.cpu_pct.is_some_and(|v| v >= 92.0)
+        || sys.game_cpu_pct.is_some_and(|v| v >= 90.0);
+    let gpu_pressure = sys.gpu_pct.is_some_and(|v| v >= 97.0);
+    let vram_pressure = sys.vram_pressure_pct.is_some_and(|v| v >= 92.0);
+    let ram_pressure = sys.ram_used_pct.is_some_and(|v| v >= 92.0);
+    let storage_pressure = sys.storage_active_pct.is_some_and(|v| v >= 85.0)
+        || sys.storage_latency_ms.is_some_and(|v| v >= 25.0);
+    let system_issue = frame_impact
+        && (cpu_pressure
+            || gpu_pressure
+            || vram_pressure
+            || ram_pressure
+            || storage_pressure
+            || sys.thermal_throttle
+            || sys.power_throttle
+            || sys.background_interference
+            || sys.recording_overhead)
+        || (frame_impact && sys.any_frame_data && !sys.any_hardware_data);
+
     // Healthy short-circuit when we have enough independent evidence.
     let independent_ok = (input.router.healthy() || !input.router.available())
         && (input.isp.healthy() || !input.isp.available())
@@ -281,8 +325,28 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
         || input.public.available()
         || input.server.available();
 
-    if !game_impact && !path_any && !server_bad && !congestion_signal {
+    if !game_impact && !path_any && !server_bad && !congestion_signal && !system_issue && !frame_impact
+    {
         return None;
+    }
+
+    // Frame stalls with healthy network → system-side classification path.
+    if frame_impact && !game_impact && !path_any && !server_bad && independent_ok {
+        return Some(classify_system(input, now, sys, frame_impact));
+    }
+    if system_issue && (game_impact || path_any) {
+        return Some(build(
+            input,
+            now,
+            Classification::CombinedHardwareNetwork,
+            IncidentSeverity::Impact,
+            Confidence::Medium,
+            "HARDWARE AND NETWORK DEGRADATION",
+            "Frame-time or system pressure coincided with network or game-reported symptoms.",
+            system_evidence(sys, true),
+            Vec::new(),
+            Some("Review both path probes and System Health before changing settings.".into()),
+        ));
     }
 
     if !has_independent && !input.game_fresh {
@@ -500,6 +564,260 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
         contradictory,
         action,
     ))
+}
+
+fn classify_system(
+    input: &DiagnosisInput,
+    now: Stamp,
+    sys: &crate::intelligence::system_perf::SystemSignals,
+    frame_impact: bool,
+) -> Incident {
+    let cpu_pressure = sys.cpu_pct.is_some_and(|v| v >= 92.0)
+        || sys.game_cpu_pct.is_some_and(|v| v >= 90.0);
+    let gpu_pressure = sys.gpu_pct.is_some_and(|v| v >= 97.0);
+    let vram_pressure = sys.vram_pressure_pct.is_some_and(|v| v >= 92.0);
+    let ram_pressure = sys.ram_used_pct.is_some_and(|v| v >= 92.0);
+    let storage_pressure = sys.storage_active_pct.is_some_and(|v| v >= 85.0)
+        || sys.storage_latency_ms.is_some_and(|v| v >= 25.0);
+
+    let factors = [
+        cpu_pressure,
+        gpu_pressure,
+        vram_pressure,
+        ram_pressure,
+        storage_pressure,
+        sys.thermal_throttle,
+        sys.power_throttle,
+        sys.background_interference,
+        sys.recording_overhead,
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count();
+
+    let (classification, headline, summary, action, confidence) = if sys.thermal_throttle && frame_impact
+    {
+        (
+            Classification::ThermalThrottling,
+            "POSSIBLE THERMAL THROTTLING",
+            "Frame times rose while thermal throttling indicators were present.",
+            Some("Check CPU/GPU temperatures and cooling before blaming the network.".into()),
+            Confidence::Medium,
+        )
+    } else if sys.power_throttle && frame_impact {
+        (
+            Classification::PowerThrottling,
+            "POSSIBLE POWER THROTTLING",
+            "Frame times rose with power-limit throttling indicators.",
+            Some("Check power limits and laptop power mode.".into()),
+            Confidence::Medium,
+        )
+    } else if sys.recording_overhead && frame_impact {
+        (
+            Classification::RecordingDegradation,
+            "POSSIBLE RECORDING OVERHEAD",
+            "Frame-time degradation coincided with PacketBoss capture/encoder load.",
+            Some("Disable gameplay capture temporarily to compare.".into()),
+            Confidence::Medium,
+        )
+    } else if sys.background_interference && frame_impact {
+        let name = sys
+            .background_name
+            .clone()
+            .unwrap_or_else(|| "a background process".into());
+        (
+            Classification::BackgroundInterference,
+            "POSSIBLE BACKGROUND INTERFERENCE",
+            "Frame times rose while a background process used significant CPU.",
+            Some(format!("Consider pausing {name}. PacketBoss will not terminate processes.")),
+            Confidence::Medium,
+        )
+    } else if vram_pressure && frame_impact {
+        (
+            Classification::VramPressure,
+            "POSSIBLE VRAM PRESSURE",
+            "Frame-time degradation coincided with high VRAM pressure.",
+            Some("Lower textures/resolution or close GPU-heavy apps.".into()),
+            Confidence::Medium,
+        )
+    } else if ram_pressure && frame_impact {
+        (
+            Classification::MemoryPressure,
+            "POSSIBLE SYSTEM MEMORY PRESSURE",
+            "Frame-time degradation coincided with very high RAM use.",
+            Some("Free memory or close background apps.".into()),
+            Confidence::Medium,
+        )
+    } else if storage_pressure && frame_impact {
+        (
+            Classification::StorageBottleneck,
+            "POSSIBLE STORAGE BOTTLENECK",
+            "Frame-time degradation coincided with high disk activity or latency.",
+            Some("Check game-drive load and background disk activity.".into()),
+            Confidence::Medium,
+        )
+    } else if cpu_pressure && frame_impact && !gpu_pressure {
+        (
+            Classification::CpuBottleneck,
+            "POSSIBLE CPU BOTTLENECK",
+            "Frame times rose while CPU utilization was saturated and network checks stayed healthier.",
+            Some("Compare CPU-bound settings; high CPU alone is not proof without frame impact.".into()),
+            Confidence::Medium,
+        )
+    } else if gpu_pressure && frame_impact {
+        (
+            Classification::GpuBottleneck,
+            "POSSIBLE GPU BOTTLENECK",
+            "Frame times rose while GPU engine utilization was saturated.",
+            Some("Lower graphics settings and re-check System Health.".into()),
+            Confidence::Medium,
+        )
+    } else if frame_impact
+        && sys.any_frame_data
+        && !cpu_pressure
+        && !gpu_pressure
+        && !vram_pressure
+        && !ram_pressure
+        && factors == 0
+    {
+        // Isolated hitch without sustained load — do not claim shader compile without more evidence.
+        (
+            Classification::FramePacing,
+            "FRAME PACING PROBLEMS",
+            "Frame times spiked while sustained CPU/GPU saturation was not confirmed.",
+            Some("Possible hitch or pacing issue; insufficient evidence for shader compilation.".into()),
+            Confidence::Low,
+        )
+    } else if factors >= 2 {
+        (
+            Classification::MultipleFactors,
+            "MULTIPLE SYSTEM FACTORS",
+            "Several hardware signals accompanied frame-time degradation.",
+            Some("Review System Health details for each contributor.".into()),
+            Confidence::Medium,
+        )
+    } else {
+        (
+            Classification::InsufficientEvidence,
+            "INSUFFICIENT SYSTEM EVIDENCE",
+            "Frame impact was observed but supporting hardware sensors were incomplete or mixed.",
+            None,
+            Confidence::Low,
+        )
+    };
+
+    let mut supporting = system_evidence(sys, true);
+    let mut contradictory = system_evidence(sys, false);
+    if !sys.any_hardware_data {
+        contradictory.push(EvidenceItem::inferred(
+            "system",
+            "CPU/GPU vendor sensors unavailable — classification confidence limited",
+        ));
+    }
+
+    build(
+        input,
+        now,
+        classification,
+        if frame_impact {
+            IncidentSeverity::Impact
+        } else {
+            IncidentSeverity::Warning
+        },
+        confidence,
+        headline,
+        summary,
+        supporting,
+        contradictory,
+        action,
+    )
+}
+
+fn system_evidence(
+    sys: &crate::intelligence::system_perf::SystemSignals,
+    supporting: bool,
+) -> Vec<EvidenceItem> {
+    let mut items = Vec::new();
+    let push = |items: &mut Vec<EvidenceItem>, source: &str, detail: String, measured: bool| {
+        items.push(if measured {
+            EvidenceItem::measured(source, detail)
+        } else {
+            EvidenceItem::inferred(source, detail)
+        });
+    };
+    if supporting {
+        if let Some(ft) = sys.frame_time_ms {
+            push(&mut items, "frames", format!("Frame time {ft:.1} ms"), true);
+        }
+        if let Some(fps) = sys.fps {
+            push(&mut items, "frames", format!("FPS {fps:.0}"), true);
+        }
+        if let Some(v) = sys.cpu_pct.filter(|v| *v >= 85.0) {
+            push(&mut items, "cpu", format!("CPU {v:.0}%"), true);
+        }
+        if let Some(v) = sys.gpu_pct.filter(|v| *v >= 90.0) {
+            push(&mut items, "gpu", format!("GPU engine {v:.0}%"), true);
+        }
+        if let Some(v) = sys.vram_pressure_pct.filter(|v| *v >= 85.0) {
+            push(&mut items, "vram", format!("VRAM pressure {v:.0}%"), true);
+        }
+        if let Some(v) = sys.ram_used_pct.filter(|v| *v >= 85.0) {
+            push(&mut items, "memory", format!("RAM used {v:.0}%"), true);
+        }
+        if sys.thermal_throttle {
+            push(
+                &mut items,
+                "thermal",
+                "Thermal throttling indicator present".into(),
+                true,
+            );
+        }
+        if sys.background_interference {
+            push(
+                &mut items,
+                "background",
+                format!(
+                    "Background load from {}",
+                    sys.background_name.as_deref().unwrap_or("process")
+                ),
+                true,
+            );
+        }
+        if sys.recording_overhead {
+            push(
+                &mut items,
+                "recording",
+                "Capture/encoder overhead elevated".into(),
+                true,
+            );
+        }
+    } else {
+        if sys.cpu_pct.is_some_and(|v| v < 70.0) {
+            push(
+                &mut items,
+                "cpu",
+                format!("CPU {:.0}% — not saturated", sys.cpu_pct.unwrap()),
+                true,
+            );
+        }
+        if !sys.any_frame_data {
+            push(
+                &mut items,
+                "frames",
+                "Frame presentation telemetry unavailable".into(),
+                false,
+            );
+        }
+        if !sys.thermal_throttle {
+            push(
+                &mut items,
+                "thermal",
+                "No confirmed thermal throttling indicator".into(),
+                false,
+            );
+        }
+    }
+    items
 }
 
 fn build(
@@ -803,5 +1121,42 @@ mod tests {
             .supporting
             .iter()
             .any(|e| e.detail.contains("Game-reported packet loss")));
+    }
+
+    #[test]
+    fn high_cpu_alone_without_frame_impact_is_not_bottleneck() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.system.cpu_pct = Some(96.0);
+        input.system.any_hardware_data = true;
+        assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn frame_stall_with_cpu_saturation_is_cpu_bottleneck() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.system.frame_time_ms = Some(40.0);
+        input.system.stutter_spike = true;
+        input.system.cpu_pct = Some(96.0);
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = true;
+        let incident = engine.evaluate(&input).expect("incident");
+        assert_eq!(incident.classification, Classification::CpuBottleneck);
+    }
+
+    #[test]
+    fn frame_stall_with_healthy_network_and_no_hw_is_frame_pacing() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.system.frame_time_ms = Some(45.0);
+        input.system.stutter_spike = true;
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = false;
+        let incident = engine.evaluate(&input).expect("incident");
+        assert!(matches!(
+            incident.classification,
+            Classification::FramePacing | Classification::InsufficientEvidence
+        ));
     }
 }

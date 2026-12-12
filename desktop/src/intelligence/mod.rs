@@ -7,6 +7,7 @@ pub mod capture_windows;
 pub mod diagnosis;
 pub mod replay;
 pub mod reputation;
+pub mod system_perf;
 pub mod types;
 
 pub use diagnosis::DiagnosisEngine;
@@ -64,6 +65,7 @@ pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
         endpoint: app.candidate.as_ref().map(|e| e.key()),
         game: Some(app.session_game().to_owned()),
         session_id: app.capture.as_ref().map(|c| c.stamp.clone()),
+        system: app.system_perf.snapshot().signals(),
     }
 }
 
