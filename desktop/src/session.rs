@@ -633,7 +633,7 @@ impl GameWatch {
                 self.counters.get(key).is_some_and(|(outbound, _, inbound, _)| {
                     let grew = |current: Option<u64>, previous: Option<u64>| {
                         current.zip(previous).is_some_and(|(current, previous)| {
-                            current.saturating_sub(previous) >= 16
+                            current.saturating_sub(previous) >= 6
                         })
                     };
                     grew(endpoint.packets, *outbound) && grew(endpoint.reply_packets, *inbound)
@@ -668,7 +668,11 @@ impl GameWatch {
 
     pub fn preferred<'a>(&self, activity: &'a [Endpoint]) -> Option<&'a Endpoint> {
         let renewals_needed = |endpoint: &Endpoint| {
-            if endpoint.game == Some(GameProfile::CallOfDuty) { 2 } else { 1 }
+            if endpoint.game == Some(GameProfile::CallOfDuty) {
+                2
+            } else {
+                1
+            }
         };
         if let [endpoint] = activity {
             let needed = renewals_needed(endpoint);

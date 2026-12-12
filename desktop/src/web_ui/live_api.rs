@@ -369,6 +369,24 @@ pub(super) fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> 
                 probe_latency_display(app, now)
             ),
         )
+    } else if match_active {
+        #[cfg(windows)]
+        let pending = app.server_identification_pending();
+        #[cfg(not(windows))]
+        let pending = false;
+        if pending {
+            (
+                "WAITING",
+                "waiting",
+                "Identifying match server…".to_owned(),
+            )
+        } else {
+            (
+                "WAITING",
+                "waiting",
+                "No match endpoint detected".to_owned(),
+            )
+        }
     } else {
         (
             "WAITING",

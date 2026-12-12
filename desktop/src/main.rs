@@ -223,6 +223,8 @@ struct Dashboard {
     #[cfg(windows)]
     last_idle_packet_check: Option<Instant>,
     #[cfg(windows)]
+    last_server_confirm: Option<Instant>,
+    #[cfg(windows)]
     full_packet_capture_enabled: bool,
     #[cfg(windows)]
     full_packet_capture: Option<packet_monitor::MatchCapture>,
@@ -937,11 +939,16 @@ impl Dashboard {
         let time = monitor::now();
         if let Some(capture) = &self.capture {
             if self.router_enrichment {
+                let mut rows = Vec::new();
                 if let Ok(snapshot) = capture.snapshot.lock() {
-                    self.endpoints = snapshot.endpoints.iter().cloned().collect();
+                    rows = snapshot.endpoints.iter().cloned().collect();
                     self.router_status = snapshot.router_status.clone();
                     router_polled = snapshot.router_polled;
                 }
+                if self.candidate.is_none() {
+                    rows.extend(self.ingest_pc_endpoints(time));
+                }
+                self.endpoints = rows;
             } else {
                 self.endpoints = self.ingest_pc_endpoints(time);
                 self.router_status = self.pc_detection_status.clone();
@@ -1001,10 +1008,29 @@ impl Dashboard {
                 .cloned()
                 .collect();
             if (self.manual_cod_match || self.cod_hud_session) && self.auto_session.is_none() {
-                if let Some(endpoint) = self.watch.preferred(&activity).filter(|endpoint| {
+                let cod_match = |endpoint: &Endpoint| {
                     endpoint.game == Some(GameProfile::CallOfDuty)
                         || self.game_profile == GameProfile::CallOfDuty
-                }) {
+                };
+                let confirmed = self
+                    .watch
+                    .preferred(&activity)
+                    .filter(|endpoint| cod_match(endpoint))
+                    .cloned()
+                    .or_else(|| {
+                        monitor::candidate(self.endpoints.as_slice(), polled)
+                            .filter(|endpoint| cod_match(endpoint))
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        let cod: Vec<_> = activity.iter().filter(|e| cod_match(e)).collect();
+                        if cod.len() == 1 {
+                            Some(cod[0].clone())
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(endpoint) = confirmed {
                     self.session_candidates.insert(endpoint.key());
                     self.auto_session = Some(session::AutomaticSession {
                         endpoint: endpoint.clone(),
@@ -1014,7 +1040,7 @@ impl Dashboard {
                         "Game server confirmed".into(),
                         Severity::Info,
                         format!(
-                            "Repeated router activity with {} confirmed the endpoint.",
+                            "Router activity with {} confirmed the endpoint.",
                             endpoint.key()
                         ),
                     );
@@ -1088,8 +1114,10 @@ impl Dashboard {
             Some(endpoint.clone())
         } else if let Some(session) = &self.auto_session {
             Some(session.endpoint.clone())
-        } else if self.manual_cod_match || self.cod_hud_session {
+        } else if self.manual_cod_match {
             None
+        } else if self.cod_hud_session {
+            monitor::candidate(&self.endpoints, time).cloned()
         } else if self.capture.is_some() || self.external.is_some() {
             self.endpoint_hold.update(
                 time,
@@ -1443,6 +1471,76 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn retry_server_identification(&mut self) {
+        if self.capture.is_none()
+            || self.candidate.is_some()
+            || self.packet_monitor_request.is_some()
+            || !matches!(
+                self.game_profile,
+                GameProfile::Automatic | GameProfile::CallOfDuty
+            )
+        {
+            return;
+        }
+        let now = monitor::now();
+        if !self.cod_hud_session
+            && !self.manual_cod_match
+            && !self.cod_telemetry_fresh(now)
+        {
+            return;
+        }
+        let due = self
+            .last_server_confirm
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(25));
+        if !due {
+            return;
+        }
+        self.last_server_confirm = Some(Instant::now());
+        if self.packet_monitor_elevated {
+            self.maybe_auto_confirm_server();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn cod_detection_text(&self, _now: Timestamp) -> String {
+        let mut parts = Vec::new();
+        if !self.packet_monitor_status.is_empty() {
+            parts.push(self.packet_monitor_status.clone());
+        }
+        if !self.pc_detection_status.is_empty() {
+            parts.push(self.pc_detection_status.clone());
+        }
+        if self.router_enrichment && !self.router_status.is_empty() {
+            parts.push(self.router_status.clone());
+        }
+        if self.capture.is_some() && self.candidate.is_none() && !self.packet_monitor_elevated {
+            parts.push(
+                "Server not confirmed yet — run PacketBoss as administrator so Packet Monitor can identify the match server from this PC."
+                    .into(),
+            );
+        } else if self.capture.is_some() && self.candidate.is_none() {
+            parts.push(
+                "Server not confirmed yet — waiting on Packet Monitor or router conntrack."
+                    .into(),
+            );
+        }
+        if parts.is_empty() {
+            "Watching Call of Duty traffic and telemetry.".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn server_identification_pending(&self) -> bool {
+        (self.capture.is_some() || self.external.is_some())
+            && self.candidate.is_none()
+            && (self.packet_monitor_request.is_some()
+                || self.cod_hud_session
+                || self.manual_cod_match)
+    }
+
+    #[cfg(windows)]
     fn request_packet_confirmation(&mut self, stamp: String, status: &str) {
         let folder = std::env::temp_dir().join(format!(
             "PacketBoss-PktMon-{}",
@@ -1451,7 +1549,8 @@ impl Dashboard {
         let (sender, receiver) = mpsc::channel();
         self.packet_monitor_request = Some(receiver);
         self.packet_monitor_status = status.into();
-        let confirm_match = stamp.is_empty() || (self.cod_hud_session && self.packet_monitor_elevated);
+        let confirm_match = self.packet_monitor_elevated
+            && (stamp.is_empty() || self.cod_hud_session || self.manual_cod_match);
         std::thread::spawn(move || {
             let result = if confirm_match {
                 packet_monitor::confirm_match(&folder)
@@ -2706,6 +2805,7 @@ impl eframe::App for Dashboard {
         {
             self.refresh_cod_overlay();
             self.refresh_cod_match_end(monitor::now());
+            self.check_packet_monitor();
         }
         self.refresh();
         if self.close_after_save {
@@ -2718,9 +2818,9 @@ impl eframe::App for Dashboard {
         self.check_for_existing_match_pc();
         #[cfg(windows)]
         {
-            self.check_packet_monitor();
             self.refresh_cod_hud_session(monitor::now());
             self.check_for_existing_match();
+            self.retry_server_identification();
             self.refresh_full_packet_capture();
             self.refresh_udp_rtt_sampler();
             if self.cod_ocr_worker.is_some() {

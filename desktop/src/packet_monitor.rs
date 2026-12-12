@@ -12,7 +12,7 @@ use std::{
 pub const GAME_UDP_PORT: u16 = 3074;
 const PORT: u16 = GAME_UDP_PORT;
 const CAPTURE_SECONDS: u64 = 20;
-pub const MATCH_CHECK_SECONDS: u64 = 10;
+pub const MATCH_CHECK_SECONDS: u64 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UdpRttEstimate {
@@ -55,9 +55,12 @@ pub fn confirm_match(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)
         let data = fs::read(folder.join("match.pcapng"))?;
         let no_match = || io::Error::new(io::ErrorKind::NotFound, "No sustained two-way match flow.");
         let events = collect_packet_events(&data).ok_or_else(no_match)?;
-        let flow = strongest_flow_from_events(&events)
-            .filter(|flow| flow.port != PORT && sustained_match_traffic(&events, flow))
-            .ok_or_else(no_match)?;
+        let Some(flow) = strongest_flow_from_events(&events).filter(|flow| flow.port != PORT) else {
+            return Err(no_match());
+        };
+        if !sustained_match_traffic(&events, &flow) && flow.incoming.min(flow.outgoing) < 8 {
+            return Err(no_match());
+        }
         let rtt = median_reply_rtt(&events, flow.address, flow.port);
         Ok((flow, rtt))
     })();
@@ -80,13 +83,13 @@ fn sustained_match_traffic(events: &[PacketEvent], flow: &Flow) -> bool {
     let mut previous = None;
     let mut consecutive = 0;
     for (second, (inbound, outbound)) in seconds {
-        if inbound >= 6 && outbound >= 6 {
+        if inbound >= 3 && outbound >= 3 {
             consecutive = if previous.is_some_and(|last| last + 1 == second) {
                 consecutive + 1
             } else {
                 1
             };
-            if consecutive >= 8 {
+            if consecutive >= 4 {
                 return true;
             }
             previous = Some(second);
@@ -559,7 +562,7 @@ fn match_confirmation_rejects_lobby_keepalives_and_one_second_bursts() {
     assert!(!sustained_match_traffic(&lobby, &flow));
     assert!(!sustained_match_traffic(&traffic(1), &flow));
     assert!(!sustained_match_traffic(&traffic(5), &flow));
-    assert!(sustained_match_traffic(&traffic(8), &flow));
+    assert!(sustained_match_traffic(&traffic(4), &flow));
 }
 
 fn dominant(flows: BTreeMap<(Ipv4Addr, u16), (usize, usize)>) -> Option<Flow> {
