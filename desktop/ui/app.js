@@ -2,6 +2,21 @@ const LIVE_URL = "api/live";
 const pollMs = 1000;
 const SIDEBAR_KEY = "packetboss-nav-collapsed";
 
+const PAGE_TITLES = {
+  live: "Live",
+  sessions: "Sessions",
+  settings: "Settings",
+  map: "Server map",
+  events: "Events",
+  details: "Session details",
+  server: "Server details",
+};
+
+let pendingPage = null;
+let pendingUntil = 0;
+let pollBoostTimers = [];
+let appliedPage = "live";
+
 function post(action, payload) {
   if (window.ipc && typeof window.ipc.postMessage === "function") {
     window.ipc.postMessage(JSON.stringify({ action, ...payload }));
@@ -30,6 +45,76 @@ function clearBusy(control) {
 function postBusy(control, action, payload, busyLabel) {
   markBusy(control, busyLabel || "Working…");
   post(action, payload);
+  pollSoon();
+}
+
+function pollSoon() {
+  for (const timer of pollBoostTimers) clearTimeout(timer);
+  pollBoostTimers = [];
+  void poll();
+  for (const ms of [40, 120, 280, 600]) {
+    pollBoostTimers.push(setTimeout(() => void poll(), ms));
+  }
+}
+
+function navKeyForPage(page) {
+  if (page === "details") return "live";
+  if (page === "server") return "sessions";
+  return page;
+}
+
+function setActiveNav(page) {
+  const activeNav = navKeyForPage(page);
+  document.querySelectorAll(".nav-item[data-nav]").forEach((item) => {
+    const active = item.dataset.nav === activeNav;
+    item.classList.toggle("active", active);
+    if (active) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
+}
+
+function showLoadingPane(page) {
+  leavePage();
+  const paneEl = $("web-pane");
+  if (!paneEl) return;
+  paneEl.replaceChildren();
+  paneEl.closest("main").scrollTop = 0;
+  const loading = document.createElement("div");
+  loading.className = "page-loading";
+  loading.setAttribute("aria-busy", "true");
+  loading.setAttribute("aria-live", "polite");
+  const heading = document.createElement("h1");
+  heading.textContent = PAGE_TITLES[page] || "Loading";
+  const spinner = document.createElement("div");
+  spinner.className = "page-loading-spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  const copy = document.createElement("p");
+  copy.className = "muted";
+  copy.textContent = "Loading…";
+  loading.append(heading, spinner, copy);
+  paneEl.append(loading);
+}
+
+function showPageShell(page) {
+  const live = page === "live";
+  $("web-live").hidden = !live;
+  $("web-pane").hidden = live;
+  setActiveNav(page);
+  if (live) leavePage();
+  else showLoadingPane(page);
+}
+
+function navigateOptimistic(page) {
+  if (!page || (pendingPage === page && Date.now() < pendingUntil)) return;
+  if (page === appliedPage && !pendingPage) {
+    setActiveNav(page);
+    return;
+  }
+  pendingPage = page;
+  pendingUntil = Date.now() + 4000;
+  showPageShell(page);
+  post("navigate", { page });
+  pollSoon();
 }
 
 function $(id) {
@@ -273,16 +358,21 @@ function drawChart(canvas, chart, match) {
 
 function applyPayload(data) {
   const page = data.page || "live";
+  if (pendingPage && Date.now() < pendingUntil && page !== pendingPage) {
+    return;
+  }
+  if (pendingPage && page === pendingPage) {
+    pendingPage = null;
+    pendingUntil = 0;
+  } else if (pendingPage && Date.now() >= pendingUntil) {
+    pendingPage = null;
+    pendingUntil = 0;
+  }
+  appliedPage = page;
   const live = page === "live";
   $("web-live").hidden = !live;
   $("web-pane").hidden = live;
-  const activeNav = page === "details" ? "live" : page === "server" ? "sessions" : page;
-  document.querySelectorAll(".nav-item[data-nav]").forEach((item) => {
-    const active = item.dataset.nav === activeNav;
-    item.classList.toggle("active", active);
-    if (active) item.setAttribute("aria-current", "page");
-    else item.removeAttribute("aria-current");
-  });
+  setActiveNav(page);
   setText("app-message", data.message);
   $("app-message").hidden = !data.message;
   if (!live) {
@@ -511,14 +601,17 @@ function wireControls() {
     postBusy(event.currentTarget, "confirm-match", undefined, "Confirming…");
   });
   $("btn-details")?.addEventListener("click", (event) => {
-    postBusy(event.currentTarget, "toggle-details", undefined, "Opening…");
+    const btn = event.currentTarget;
+    const opening = !String(btn.dataset.idleLabel || btn.textContent || "").includes("Hide");
+    markBusy(btn, opening ? "Opening…" : "Closing…");
+    pendingPage = opening ? "details" : "live";
+    pendingUntil = Date.now() + 4000;
+    showPageShell(pendingPage);
+    post("toggle-details");
+    pollSoon();
   });
   document.querySelectorAll(".nav-item[data-nav]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      markBusy(btn);
-      post("navigate", { page: btn.dataset.nav });
-      setTimeout(() => clearBusy(btn), 250);
-    });
+    btn.addEventListener("click", () => navigateOptimistic(btn.dataset.nav));
   });
 }
 

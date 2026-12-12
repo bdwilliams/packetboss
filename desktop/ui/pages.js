@@ -44,7 +44,15 @@ function button(label, onClick, className = "btn outline") {
 }
 
 function action(label, name, payload, className) {
-  return button(label, () => post(name, payload), className);
+  return button(label, () => {
+    if (name === "navigate" && payload?.page && typeof showPageShell === "function") {
+      pendingPage = payload.page;
+      pendingUntil = Date.now() + 4000;
+      showPageShell(payload.page);
+    }
+    post(name, payload);
+    if (typeof pollSoon === "function") pollSoon();
+  }, className);
 }
 
 function toolbar(...children) {
