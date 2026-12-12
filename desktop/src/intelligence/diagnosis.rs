@@ -1,0 +1,807 @@
+//! Deterministic real-time lag diagnosis and incident grouping.
+
+use super::types::{
+    Classification, Confidence, DiagnosisConfig, DiagnosisInput, EvidenceItem, Incident,
+    IncidentSeverity, PeakMeasurements, Stamp,
+};
+use std::collections::VecDeque;
+
+#[derive(Default)]
+pub struct DiagnosisEngine {
+    pub config: DiagnosisConfig,
+    active: Option<Incident>,
+    /// Recently closed incidents kept for sticky UI and dedupe.
+    history: VecDeque<Incident>,
+    next_id: u64,
+}
+
+impl DiagnosisEngine {
+    pub fn new(config: DiagnosisConfig) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+
+    pub fn active(&self) -> Option<&Incident> {
+        self.active.as_ref()
+    }
+
+    pub fn history(&self) -> &VecDeque<Incident> {
+        &self.history
+    }
+
+    /// Incident to show on Live: active, or recovered within sticky window.
+    pub fn banner_incident(&self, now: Stamp) -> Option<&Incident> {
+        if let Some(active) = self.active.as_ref() {
+            return Some(active);
+        }
+        self.history.iter().rev().find(|incident| {
+            incident.recovered_sticky(now, self.config.sticky_after_recovery)
+        })
+    }
+
+    pub fn evaluate(&mut self, input: &DiagnosisInput) -> Option<&Incident> {
+        let now = input.now?;
+        let snapshot = classify(input, &self.config);
+
+        match (&mut self.active, snapshot) {
+            (None, None) => {}
+            (None, Some(mut next)) => {
+                if let Some(last) = self.history.back() {
+                    let gap = now
+                        .signed_duration_since(last.ended.unwrap_or(last.started))
+                        .to_std()
+                        .unwrap_or(self.config.group_gap);
+                    if gap <= self.config.group_gap
+                        && compatible_group(last.classification, next.classification)
+                        && !next.manual_bookmark
+                    {
+                        // Re-open / extend the prior grouped incident.
+                        let mut revived = last.clone();
+                        revived.active = true;
+                        revived.ended = None;
+                        revived.severity = next.severity.max_rank(last.severity);
+                        revived.confidence = next.confidence;
+                        revived.headline = next.headline.clone();
+                        revived.summary = next.summary.clone();
+                        revived.supporting = next.supporting.clone();
+                        revived.contradictory = next.contradictory.clone();
+                        revived.peaks = merge_peaks(&revived.peaks, &next.peaks);
+                        revived.recommended_action = next.recommended_action.clone();
+                        self.history.pop_back();
+                        self.active = Some(revived);
+                        return self.active.as_ref();
+                    }
+                    if gap < self.config.cooldown
+                        && last.classification == next.classification
+                        && !next.manual_bookmark
+                    {
+                        // Cooldown against duplicate incidents of the same class.
+                        return self.banner_incident(now);
+                    }
+                }
+                next.id = self.alloc_id(now);
+                self.active = Some(next);
+            }
+            (Some(active), Some(next)) => {
+                if compatible_group(active.classification, next.classification)
+                    || next.severity.rank() >= active.severity.rank()
+                {
+                    active.classification = next.classification;
+                    active.severity = next.severity.max_rank(active.severity);
+                    active.confidence = next.confidence;
+                    active.headline = next.headline;
+                    active.summary = next.summary;
+                    active.supporting = next.supporting;
+                    active.contradictory = next.contradictory;
+                    active.peaks = merge_peaks(&active.peaks, &next.peaks);
+                    active.recommended_action = next.recommended_action;
+                    active.endpoint = next.endpoint.or_else(|| active.endpoint.clone());
+                }
+            }
+            (Some(active), None) => {
+                let mut closed = active.clone();
+                closed.active = false;
+                closed.ended = Some(now);
+                self.history.push_back(closed);
+                while self.history.len() > 64 {
+                    self.history.pop_front();
+                }
+                self.active = None;
+            }
+        }
+
+        self.banner_incident(now)
+    }
+
+    /// Manual bookmark even when probes look healthy.
+    pub fn bookmark(
+        &mut self,
+        now: Stamp,
+        input: &DiagnosisInput,
+        note: Option<String>,
+    ) -> &Incident {
+        let mut incident = classify(input, &self.config).unwrap_or_else(|| Incident {
+            id: String::new(),
+            classification: Classification::InsufficientEvidence,
+            severity: IncidentSeverity::Unknown,
+            confidence: Confidence::Insufficient,
+            headline: "MANUAL BOOKMARK".into(),
+            summary: "Manual bookmark — no measurable network issue detected.".into(),
+            supporting: Vec::new(),
+            contradictory: Vec::new(),
+            started: now,
+            ended: None,
+            active: true,
+            peaks: peaks_from(input),
+            recommended_action: None,
+            manual_bookmark: true,
+            session_id: input.session_id.clone(),
+            endpoint: input.endpoint.clone(),
+            game: input.game.clone(),
+            replay_id: None,
+        });
+        incident.manual_bookmark = true;
+        if let Some(note) = note {
+            if !note.trim().is_empty() {
+                incident.summary = note;
+            }
+        }
+        if incident.headline == Classification::Healthy.label()
+            || incident.classification == Classification::Healthy
+        {
+            incident.headline = "MANUAL BOOKMARK".into();
+            incident.classification = Classification::InsufficientEvidence;
+            incident.severity = IncidentSeverity::Unknown;
+        }
+        incident.id = self.alloc_id(now);
+        incident.started = now;
+        incident.active = true;
+        incident.ended = None;
+
+        if let Some(active) = self.active.take() {
+            let mut closed = active;
+            closed.active = false;
+            closed.ended = Some(now);
+            self.history.push_back(closed);
+        }
+        self.active = Some(incident);
+        self.active.as_ref().expect("bookmark stored")
+    }
+
+    fn alloc_id(&mut self, now: Stamp) -> String {
+        self.next_id = self.next_id.saturating_add(1);
+        format!("inc-{}-{}", now.format("%Y%m%d%H%M%S"), self.next_id)
+    }
+}
+
+trait SeverityRank {
+    fn rank(self) -> u8;
+    fn max_rank(self, other: Self) -> Self;
+}
+
+impl SeverityRank for IncidentSeverity {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::Healthy => 1,
+            Self::Warning => 2,
+            Self::Impact => 3,
+        }
+    }
+
+    fn max_rank(self, other: Self) -> Self {
+        if self.rank() >= other.rank() {
+            self
+        } else {
+            other
+        }
+    }
+}
+
+fn compatible_group(a: Classification, b: Classification) -> bool {
+    a == b
+        || matches!(
+            (a, b),
+            (
+                Classification::MultipleFactors,
+                _
+            ) | (
+                _,
+                Classification::MultipleFactors
+            )
+        )
+}
+
+fn merge_peaks(a: &PeakMeasurements, b: &PeakMeasurements) -> PeakMeasurements {
+    PeakMeasurements {
+        game_latency_ms: max_opt(a.game_latency_ms, b.game_latency_ms),
+        game_loss_pct: max_opt(a.game_loss_pct, b.game_loss_pct),
+        server_latency_ms: max_opt(a.server_latency_ms, b.server_latency_ms),
+        server_loss_pct: max_opt(a.server_loss_pct, b.server_loss_pct),
+        router_latency_ms: max_opt(a.router_latency_ms, b.router_latency_ms),
+        public_latency_ms: max_opt(a.public_latency_ms, b.public_latency_ms),
+        jitter_ms: max_opt(a.jitter_ms, b.jitter_ms),
+        download_mbps: max_opt(a.download_mbps, b.download_mbps),
+        upload_mbps: max_opt(a.upload_mbps, b.upload_mbps),
+    }
+}
+
+fn max_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+fn peaks_from(input: &DiagnosisInput) -> PeakMeasurements {
+    PeakMeasurements {
+        game_latency_ms: input.game_latency_ms,
+        game_loss_pct: input.game_loss_pct,
+        server_latency_ms: input.server.latest_ms.or(input.server.median_ms),
+        server_loss_pct: input.server.loss_pct(),
+        router_latency_ms: input.router.latest_ms.or(input.router.median_ms),
+        public_latency_ms: input.public.latest_ms.or(input.public.median_ms),
+        jitter_ms: input.jitter_ms,
+        download_mbps: input.download_mbps,
+        upload_mbps: input.upload_mbps,
+    }
+}
+
+fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident> {
+    let now = input.now?;
+    let game_loss = input.game_loss_pct.filter(|_| input.game_fresh);
+    let game_latency_high = input.game_latency_ms.zip(input.game_latency_baseline_ms).is_some_and(
+        |(current, base)| input.game_fresh && current >= (base + 25.0).max(base * 1.6),
+    ) || input
+        .game_latency_ms
+        .is_some_and(|ms| input.game_fresh && ms >= 120.0 && input.game_latency_baseline_ms.is_none());
+
+    let game_impact = game_loss.is_some_and(|pct| pct >= config.game_loss_impact_pct) || game_latency_high;
+    let router_bad = input.router.degraded();
+    let isp_bad = input.isp.degraded();
+    let public_bad = input.public.degraded();
+    let server_bad = input.server.degraded();
+    let path_any = router_bad || isp_bad || public_bad;
+
+    let util = utilization(input);
+    let congestion_signal = util.is_some_and(|pct| pct >= config.congestion_util_pct)
+        && (game_impact || path_any || server_bad);
+
+    // Healthy short-circuit when we have enough independent evidence.
+    let independent_ok = (input.router.healthy() || !input.router.available())
+        && (input.isp.healthy() || !input.isp.available())
+        && (input.public.healthy() || input.public.available() && !public_bad || !input.public.available())
+        && (input.server.healthy() || !input.server.available() || !input.server.normally_responsive);
+
+    let has_independent = input.router.available()
+        || input.isp.available()
+        || input.public.available()
+        || input.server.available();
+
+    if !game_impact && !path_any && !server_bad && !congestion_signal {
+        return None;
+    }
+
+    if !has_independent && !input.game_fresh {
+        return Some(build(
+            input,
+            now,
+            Classification::InsufficientEvidence,
+            IncidentSeverity::Unknown,
+            Confidence::Insufficient,
+            "INSUFFICIENT EVIDENCE",
+            "Not enough fresh measurements to classify this moment.",
+            vec![],
+            vec![],
+            Some("Keep PacketBoss monitoring; wait for path probes or game telemetry.".into()),
+        ));
+    }
+
+    let mut supporting = Vec::new();
+    let mut contradictory = Vec::new();
+
+    if let Some(pct) = game_loss {
+        supporting.push(EvidenceItem::measured(
+            "game_reports",
+            format!("Game-reported packet loss {pct:.1}%"),
+        ));
+    }
+    if let Some(ms) = input.game_latency_ms.filter(|_| input.game_fresh) {
+        let detail = match input.game_latency_baseline_ms {
+            Some(base) => format!("Game-reported latency {ms:.0} ms (typical {base:.0} ms)"),
+            None => format!("Game-reported latency {ms:.0} ms"),
+        };
+        if game_latency_high {
+            supporting.push(EvidenceItem::measured("game_reports", detail));
+        } else {
+            contradictory.push(EvidenceItem::measured("game_reports", detail));
+        }
+    }
+    push_path_evidence(&mut supporting, &mut contradictory, "router", &input.router, router_bad);
+    push_path_evidence(&mut supporting, &mut contradictory, "isp", &input.isp, isp_bad);
+    push_path_evidence(
+        &mut supporting,
+        &mut contradictory,
+        "public_internet",
+        &input.public,
+        public_bad,
+    );
+    push_path_evidence(
+        &mut supporting,
+        &mut contradictory,
+        "game_server_probe",
+        &input.server,
+        server_bad,
+    );
+    if let Some(pct) = util {
+        let proc = input
+            .top_bandwidth_process
+            .as_deref()
+            .unwrap_or("background traffic");
+        let detail = format!("Estimated utilization {pct:.0}% ({proc})");
+        if congestion_signal {
+            supporting.push(EvidenceItem::measured("bandwidth", detail));
+        } else if pct >= 40.0 {
+            contradictory.push(EvidenceItem::measured(
+                "bandwidth",
+                format!("{detail} without supporting latency/loss correlation"),
+            ));
+        }
+    }
+
+    // Single intermediate ICMP miss is never treated as gameplay loss proof —
+    // PathWindow.degraded requires samples >= 2 and meaningful miss ratio / RTT spike.
+
+    let (classification, severity, confidence, headline, summary, action) = if congestion_signal
+        && !router_bad
+        && !(isp_bad && public_bad)
+    {
+        let proc = input
+            .top_bandwidth_process
+            .clone()
+            .unwrap_or_else(|| "a background application".into());
+        (
+            Classification::BandwidthCongestion,
+            if game_impact {
+                IncidentSeverity::Impact
+            } else {
+                IncidentSeverity::Warning
+            },
+            Confidence::Medium,
+            "POSSIBLE NETWORK CONGESTION".to_owned(),
+            format!(
+                "{proc} bandwidth rose while latency or loss increased. High utilization alone is not proof — supporting path/game signals were present."
+            ),
+            Some(format!("Consider pausing {proc} uploads or downloads.")),
+        )
+    } else if router_bad && (isp_bad || public_bad || game_impact) {
+        (
+            Classification::LocalNetwork,
+            IncidentSeverity::Impact,
+            Confidence::High,
+            "LOCAL NETWORK ISSUE".to_owned(),
+            "Router and downstream targets degraded together. Possible local network issue.".into(),
+            Some("Check Wi-Fi/Ethernet, local congestion, and the router.".into()),
+        )
+    } else if router_bad && !isp_bad && !public_bad {
+        (
+            Classification::LocalNetwork,
+            IncidentSeverity::Warning,
+            Confidence::Medium,
+            "LOCAL NETWORK WARNING".to_owned(),
+            "Router path degraded while upstream public targets stayed healthier.".into(),
+            Some("Inspect the LAN path to the router.".into()),
+        )
+    } else if !router_bad && input.router.healthy() && (isp_bad || public_bad) && (isp_bad && public_bad || public_bad) {
+        (
+            Classification::IspOrUpstream,
+            if game_impact {
+                IncidentSeverity::Impact
+            } else {
+                IncidentSeverity::Warning
+            },
+            Confidence::High,
+            "POSSIBLE ISP OR UPSTREAM ISSUE".to_owned(),
+            "Router remained healthy while multiple public targets degraded.".into(),
+            Some("Capture timestamps for your ISP; local LAN looks comparatively healthy.".into()),
+        )
+    } else if game_impact
+        && independent_ok
+        && !server_bad
+        && has_independent
+    {
+        let peak = game_loss.unwrap_or(0.0);
+        (
+            Classification::GameReportedOnly,
+            IncidentSeverity::Impact,
+            if input.public.healthy() || input.router.healthy() {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            },
+            if peak > 0.0 {
+                format!("GAME IMPACT — {peak:.0}% PACKET LOSS")
+            } else {
+                "GAME IMPACT — LATENCY SPIKE".into()
+            },
+            "Game reported loss or latency while independent network checks remained stable. Possible game-specific issue.".into(),
+            Some("Compare game telemetry with PacketBoss checks; this may be server-side or route-specific beyond local probes.".into()),
+        )
+    } else if (server_bad || game_impact) && !path_any && (input.public.healthy() || !input.public.available()) {
+        (
+            Classification::GameServerOrRoute,
+            if game_impact {
+                IncidentSeverity::Impact
+            } else {
+                IncidentSeverity::Warning
+            },
+            Confidence::Medium,
+            "POSSIBLE GAME ROUTE OR SERVER ISSUE".to_owned(),
+            "Public internet remained healthier while direct game-server measurements and/or game telemetry degraded.".into(),
+            Some("Note the server endpoint and region for later comparison.".into()),
+        )
+    } else if count_true([router_bad, isp_bad, public_bad, server_bad, game_impact, congestion_signal]) >= 3
+    {
+        (
+            Classification::MultipleFactors,
+            IncidentSeverity::Impact,
+            Confidence::Medium,
+            "MULTIPLE CONTRIBUTING FACTORS".to_owned(),
+            "Several measurement domains degraded together; no single cause dominates.".into(),
+            Some("Review supporting evidence before changing network settings.".into()),
+        )
+    } else if path_any || server_bad || game_impact {
+        (
+            Classification::InsufficientEvidence,
+            if game_impact {
+                IncidentSeverity::Impact
+            } else {
+                IncidentSeverity::Warning
+            },
+            Confidence::Low,
+            "INSUFFICIENT EVIDENCE".to_owned(),
+            "Symptoms were observed, but correlated evidence is incomplete or mixed.".into(),
+            None,
+        )
+    } else {
+        return None;
+    };
+
+    // If both local and ISP/public signals fire strongly, escalate to multiple factors.
+    let (classification, headline, summary) = if matches!(
+        classification,
+        Classification::LocalNetwork | Classification::IspOrUpstream
+    ) && router_bad
+        && isp_bad
+        && public_bad
+        && game_impact
+    {
+        (
+            Classification::MultipleFactors,
+            "MULTIPLE CONTRIBUTING FACTORS".into(),
+            "Local, ISP/public, and game signals all degraded.".into(),
+        )
+    } else {
+        (classification, headline, summary)
+    };
+
+    Some(build(
+        input,
+        now,
+        classification,
+        severity,
+        confidence,
+        &headline,
+        &summary,
+        supporting,
+        contradictory,
+        action,
+    ))
+}
+
+fn build(
+    input: &DiagnosisInput,
+    now: Stamp,
+    classification: Classification,
+    severity: IncidentSeverity,
+    confidence: Confidence,
+    headline: &str,
+    summary: &str,
+    supporting: Vec<EvidenceItem>,
+    contradictory: Vec<EvidenceItem>,
+    recommended_action: Option<String>,
+) -> Incident {
+    Incident {
+        id: String::new(),
+        classification,
+        severity,
+        confidence,
+        headline: headline.into(),
+        summary: summary.into(),
+        supporting,
+        contradictory,
+        started: now,
+        ended: None,
+        active: true,
+        peaks: peaks_from(input),
+        recommended_action,
+        manual_bookmark: false,
+        session_id: input.session_id.clone(),
+        endpoint: input.endpoint.clone(),
+        game: input.game.clone(),
+        replay_id: None,
+    }
+}
+
+fn push_path_evidence(
+    supporting: &mut Vec<EvidenceItem>,
+    contradictory: &mut Vec<EvidenceItem>,
+    source: &str,
+    window: &super::types::PathWindow,
+    bad: bool,
+) {
+    if !window.available() {
+        contradictory.push(EvidenceItem::inferred(
+            source,
+            format!("{source} measurements unavailable or stale"),
+        ));
+        return;
+    }
+    if !window.normally_responsive && window.loss_pct().is_some_and(|pct| pct > 50.0) {
+        contradictory.push(EvidenceItem::inferred(
+            source,
+            format!("{source} often ignores probes; misses are not treated as gameplay loss"),
+        ));
+        return;
+    }
+    let loss = window
+        .loss_pct()
+        .map(|pct| format!("loss {pct:.0}%"))
+        .unwrap_or_else(|| "loss n/a".into());
+    let rtt = window
+        .latest_ms
+        .or(window.median_ms)
+        .map(|ms| format!("rtt {ms:.0} ms"))
+        .unwrap_or_else(|| "rtt n/a".into());
+    let detail = format!("{source}: {rtt}, {loss} (n={})", window.samples);
+    if bad {
+        supporting.push(EvidenceItem::measured(source, detail));
+    } else if window.healthy() {
+        contradictory.push(EvidenceItem::measured(source, format!("{detail} — stable")));
+    }
+}
+
+fn utilization(input: &DiagnosisInput) -> Option<f64> {
+    let capacity = input.capacity_mbps.filter(|v| *v > 0.0)?;
+    let down = input.download_mbps.unwrap_or(0.0);
+    let up = input.upload_mbps.unwrap_or(0.0);
+    Some(((down.max(up)) / capacity) * 100.0)
+}
+
+fn count_true(flags: impl IntoIterator<Item = bool>) -> usize {
+    flags.into_iter().filter(|v| *v).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::intelligence::types::PathWindow;
+    use chrono::TimeZone;
+
+    fn stamp(secs: i64) -> Stamp {
+        chrono::FixedOffset::east_opt(-6 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2026, 3, 12, 12, 0, 0)
+            .unwrap()
+            + chrono::Duration::seconds(secs)
+    }
+
+    fn healthy_path() -> PathWindow {
+        PathWindow {
+            samples: 6,
+            misses: 0,
+            median_ms: Some(12.0),
+            latest_ms: Some(13.0),
+            fresh: true,
+            normally_responsive: true,
+        }
+    }
+
+    fn degraded_path(median: f64, latest: f64, misses: usize, samples: usize) -> PathWindow {
+        PathWindow {
+            samples,
+            misses,
+            median_ms: Some(median),
+            latest_ms: Some(latest),
+            fresh: true,
+            normally_responsive: true,
+        }
+    }
+
+    fn base_input() -> DiagnosisInput {
+        DiagnosisInput {
+            now: Some(stamp(0)),
+            game_fresh: true,
+            server: PathWindow {
+                normally_responsive: true,
+                ..healthy_path()
+            },
+            router: healthy_path(),
+            isp: healthy_path(),
+            public: healthy_path(),
+            ..DiagnosisInput::default()
+        }
+    }
+
+    #[test]
+    fn healthy_game_and_probes_yields_no_incident() {
+        let mut engine = DiagnosisEngine::default();
+        let input = base_input();
+        assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn game_loss_with_healthy_probes_is_game_reported_only() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.game_loss_pct = Some(24.0);
+        let incident = engine.evaluate(&input).expect("incident");
+        assert_eq!(incident.classification, Classification::GameReportedOnly);
+        assert_eq!(incident.severity, IncidentSeverity::Impact);
+        assert!(incident.headline.contains("24%"));
+        assert!(incident
+            .contradictory
+            .iter()
+            .any(|e| e.source == "public_internet"));
+    }
+
+    #[test]
+    fn router_and_downstream_degrade_is_local() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.router = degraded_path(5.0, 5.0, 4, 5);
+        input.isp = degraded_path(10.0, 10.0, 3, 5);
+        input.public = degraded_path(20.0, 200.0, 0, 5);
+        let incident = engine.evaluate(&input).expect("incident");
+        assert_eq!(incident.classification, Classification::LocalNetwork);
+    }
+
+    #[test]
+    fn healthy_router_with_public_degrade_is_isp() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.isp = degraded_path(8.0, 8.0, 4, 5);
+        input.public = degraded_path(15.0, 15.0, 4, 5);
+        let incident = engine.evaluate(&input).expect("incident");
+        assert_eq!(incident.classification, Classification::IspOrUpstream);
+    }
+
+    #[test]
+    fn public_healthy_server_and_game_bad_is_route_issue() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.game_loss_pct = Some(8.0);
+        input.server = degraded_path(30.0, 180.0, 0, 5);
+        let incident = engine.evaluate(&input).expect("incident");
+        assert_eq!(incident.classification, Classification::GameServerOrRoute);
+    }
+
+    #[test]
+    fn nonresponsive_server_misses_are_not_loss_proof() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.server = PathWindow {
+            samples: 5,
+            misses: 5,
+            median_ms: None,
+            latest_ms: None,
+            fresh: true,
+            normally_responsive: false,
+        };
+        // No game impact and healthy path → no incident from black-hole ICMP alone.
+        assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn single_miss_ratio_does_not_mark_path_degraded() {
+        let window = PathWindow {
+            samples: 5,
+            misses: 1,
+            median_ms: Some(10.0),
+            latest_ms: Some(11.0),
+            fresh: true,
+            normally_responsive: true,
+        };
+        assert!(!window.degraded());
+        assert!(window.healthy());
+    }
+
+    #[test]
+    fn congestion_requires_supporting_evidence() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.download_mbps = Some(900.0);
+        input.capacity_mbps = Some(1000.0);
+        input.top_bandwidth_process = Some("OneDrive".into());
+        // High util alone → no incident.
+        assert!(engine.evaluate(&input).is_none());
+
+        input.game_latency_ms = Some(90.0);
+        input.game_latency_baseline_ms = Some(28.0);
+        let incident = engine.evaluate(&input).expect("incident");
+        assert_eq!(incident.classification, Classification::BandwidthCongestion);
+        assert!(incident
+            .recommended_action
+            .as_deref()
+            .unwrap_or("")
+            .contains("OneDrive"));
+    }
+
+    #[test]
+    fn sticky_recovered_incident_stays_visible() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.game_loss_pct = Some(12.0);
+        engine.evaluate(&input).expect("active");
+
+        let mut recovered = base_input();
+        recovered.now = Some(stamp(5));
+        recovered.game_loss_pct = None;
+        let banner = engine.evaluate(&recovered).expect("sticky");
+        assert!(!banner.active);
+        assert_eq!(banner.classification, Classification::GameReportedOnly);
+
+        let mut later = base_input();
+        later.now = Some(stamp(70));
+        assert!(engine.evaluate(&later).is_none());
+    }
+
+    #[test]
+    fn overlapping_incidents_group_instead_of_duplicating() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.game_loss_pct = Some(10.0);
+        let first_id = engine.evaluate(&input).unwrap().id.clone();
+
+        let mut quiet = base_input();
+        quiet.now = Some(stamp(3));
+        quiet.game_loss_pct = None;
+        engine.evaluate(&quiet);
+
+        let mut again = base_input();
+        again.now = Some(stamp(6));
+        again.game_loss_pct = Some(15.0);
+        let second = engine.evaluate(&again).unwrap();
+        assert_eq!(second.id, first_id);
+        assert!(second.active);
+        assert_eq!(second.peaks.game_loss_pct, Some(15.0));
+    }
+
+    #[test]
+    fn manual_bookmark_works_without_measurable_issue() {
+        let mut engine = DiagnosisEngine::default();
+        let input = base_input();
+        let bookmark = engine.bookmark(stamp(0), &input, Some("Felt a hitch".into()));
+        assert!(bookmark.manual_bookmark);
+        assert_eq!(bookmark.summary, "Felt a hitch");
+    }
+
+    #[test]
+    fn missing_stale_game_telemetry_with_path_issue_stays_honest() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.game_fresh = false;
+        input.game_loss_pct = Some(50.0); // stale — must be ignored
+        input.public = degraded_path(20.0, 20.0, 4, 5);
+        input.isp = degraded_path(10.0, 10.0, 3, 4);
+        let incident = engine.evaluate(&input).expect("incident");
+        assert_ne!(incident.classification, Classification::GameReportedOnly);
+        assert!(!incident
+            .supporting
+            .iter()
+            .any(|e| e.detail.contains("Game-reported packet loss")));
+    }
+}

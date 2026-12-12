@@ -857,6 +857,55 @@ function pathStat(label, value) {
   return card;
 }
 
+function mountReplays() {
+  title("Replays");
+  pageParts = {
+    note: section(pane),
+    gallery: section(pane, "Clips"),
+  };
+}
+
+function renderReplays(data) {
+  const note = pageParts.note;
+  note.replaceChildren();
+  note.append(
+    node(
+      "p",
+      data.note ||
+        `Hotkey ${data.hotkey || "F8"} bookmarks the rolling telemetry window. Video capture stays opt-in.`
+    )
+  );
+  const gallery = pageParts.gallery;
+  gallery.replaceChildren(node("h2", "Clips"));
+  const clips = data.clips || [];
+  if (!clips.length) {
+    gallery.append(node("p", "No replay bookmarks yet. Use Save Replay or F8 during a match."));
+    return;
+  }
+  const grid = node("div", null, "replay-gallery");
+  for (const clip of clips) {
+    const card = node("article", null, "replay-card");
+    card.append(node("div", clip.game || "Unknown game", "replay-game"));
+    card.append(
+      node(
+        "div",
+        `${clip.classification || "bookmark"} · ${clip.severity || "unknown"}`,
+        "replay-meta"
+      )
+    );
+    const stats = [];
+    if (clip.peak_loss_pct != null) stats.push(`Loss ${Number(clip.peak_loss_pct).toFixed(1)}%`);
+    if (clip.peak_latency_ms != null) stats.push(`Ping ${Math.round(clip.peak_latency_ms)} ms`);
+    if (clip.duration_secs != null) stats.push(`${Math.round(clip.duration_secs)}s`);
+    if (clip.has_video) stats.push("Video");
+    if (clip.protected) stats.push("Protected");
+    card.append(node("div", stats.join(" · ") || "Telemetry only", "replay-stats"));
+    if (clip.created) card.append(node("div", clip.created, "replay-date"));
+    grid.append(card);
+  }
+  gallery.append(grid);
+}
+
 function renderPage(name, data) {
   pageData = data;
   if (currentPage !== name) {
@@ -869,6 +918,9 @@ function renderPage(name, data) {
       case "sessions":
       case "map":
         mountSessions(data);
+        break;
+      case "replays":
+        mountReplays();
         break;
       case "path-health": mountPathHealth(data || {}); break;
       case "settings": mountSettings(data); break;
@@ -883,6 +935,9 @@ function renderPage(name, data) {
     case "sessions":
     case "map":
       renderSessions(data);
+      break;
+    case "replays":
+      renderReplays(data || {});
       break;
     case "path-health": renderPathHealth(data || {}); break;
     case "settings": renderSettings(data); break;

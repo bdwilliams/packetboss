@@ -12,6 +12,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
         View::Live if app.live_session_details => ("details", details(app, now)),
         View::Live => ("live", Value::Null),
         View::History => ("sessions", history(app)),
+        View::Replays => ("replays", replays(app)),
         View::PathHealth => (
             "path-health",
             path_health::snapshot(
@@ -23,6 +24,39 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
         ),
         View::Settings => ("settings", settings(app, now)),
     }
+}
+
+fn replays(app: &Dashboard) -> Value {
+    let clips: Vec<_> = app
+        .replays
+        .clips
+        .iter()
+        .map(|clip| {
+            json!({
+                "id": clip.id,
+                "game": clip.game,
+                "created": clip.created.to_rfc3339(),
+                "classification": clip.classification,
+                "severity": clip.severity,
+                "peak_latency_ms": clip.peak_latency_ms,
+                "peak_loss_pct": clip.peak_loss_pct,
+                "duration_secs": clip.duration_secs,
+                "region": clip.region,
+                "bytes": clip.bytes,
+                "protected": clip.protected,
+                "has_video": clip.has_video,
+                "path": clip.path,
+                "endpoint": clip.endpoint,
+            })
+        })
+        .collect();
+    json!({
+        "clips": clips,
+        "hotkey": app.replays.config.hotkey,
+        "video_enabled": app.replays.config.video_enabled,
+        "recording_ready": app.replays.recording_ready(),
+        "note": "Telemetry bookmarks are local. Gameplay video capture requires an enabled hardware encoder backend.",
+    })
 }
 
 fn event(event: &monitor::Event) -> Value {

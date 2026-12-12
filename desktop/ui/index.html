@@ -31,6 +31,13 @@
           </svg>
           <span class="nav-label">Sessions</span>
         </button>
+        <button type="button" class="nav-item" data-nav="replays" aria-label="Replays" title="Replays">
+          <svg class="nav-icon" viewBox="0 0 18 18" aria-hidden="true">
+            <rect x="2.5" y="4" width="13" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4" />
+            <path d="M7.5 7 L12 9 L7.5 11 Z" fill="currentColor" />
+          </svg>
+          <span class="nav-label">Replays</span>
+        </button>
         <button type="button" class="nav-item" data-nav="path-health" aria-label="Path health" title="Path health">
           <svg class="nav-icon" viewBox="0 0 18 18" aria-hidden="true">
             <path d="M3 12 L6 7 L9 10 L12 5 L15 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -72,6 +79,8 @@
           </div>
         </div>
         <div class="header-actions">
+          <button type="button" class="btn outline" id="btn-save-replay" title="Save replay bookmark">Save Replay</button>
+          <span class="hotkey-hint" id="hotkey-hint" hidden></span>
           <button type="button" class="btn outline" id="btn-details">Full session details</button>
           <button type="button" class="btn primary" id="btn-confirm" hidden>I’m in a match</button>
           <button type="button" class="btn outline" id="btn-finish" hidden>Finish session</button>
@@ -117,11 +126,13 @@
               <div class="metric-meta">
                 <div class="metric-label" id="game-latency-label">Ping</div>
                 <div class="metric-avg" id="game-latency-avg" hidden></div>
+                <div class="metric-baseline" id="game-latency-baseline" hidden></div>
               </div>
             </div>
             <div class="metric">
               <div class="metric-value" id="game-loss">—</div>
               <div class="metric-label" id="game-loss-label">Packet loss</div>
+              <div class="metric-baseline" id="game-loss-baseline" hidden></div>
             </div>
           </div>
         </article>
@@ -158,18 +169,49 @@
         </div>
       </section>
 
+      <div class="intel-row" id="intel-row" hidden>
+        <div class="intel-card" id="reputation-card" hidden>
+          <div class="intel-kicker" id="reputation-grade">SERVER HISTORY</div>
+          <div class="intel-title" id="reputation-label"></div>
+          <p class="intel-copy" id="reputation-summary"></p>
+        </div>
+        <div class="intel-card" id="recording-card">
+          <div class="intel-kicker">RECORDING</div>
+          <div class="intel-title" id="recording-status">Telemetry bookmarks on</div>
+          <p class="intel-copy" id="recording-detail"></p>
+        </div>
+      </div>
+
       <div class="dashboard-alerts">
         <div class="standby-banner" id="standby-banner" hidden>
           <span class="standby-kicker">STANDBY</span>
           <span class="standby-copy" id="standby-copy">Waiting for game traffic · network checks are running</span>
         </div>
-        <div class="event-banner" id="event-banner" hidden>
-          <span class="event-kicker">RECENT EVENT</span>
+        <button type="button" class="event-banner" id="event-banner" hidden>
+          <span class="event-kicker" id="event-kicker">RECENT EVENT</span>
           <span class="event-sep" aria-hidden="true">|</span>
-          <span class="event-badge">GAME IMPACT</span>
+          <span class="event-badge" id="event-badge">GAME IMPACT</span>
           <p class="event-body" id="event-body"></p>
-        </div>
+        </button>
+        <div class="event-evidence" id="event-evidence" hidden></div>
       </div>
+
+      <details class="bandwidth-panel" id="bandwidth-panel" hidden>
+        <summary>Bandwidth</summary>
+        <p class="bandwidth-reason" id="bandwidth-reason" hidden></p>
+        <div class="table-wrap">
+          <table class="path-table" id="bandwidth-table">
+            <thead>
+              <tr>
+                <th>APPLICATION</th>
+                <th>DOWNLOAD</th>
+                <th>UPLOAD</th>
+              </tr>
+            </thead>
+            <tbody id="bandwidth-rows"></tbody>
+          </table>
+        </div>
+      </details>
 
       <section class="section chart-section" id="chart-section">
         <h2 class="section-title" id="chart-title">NETWORK READINESS · LAST 3 MINUTES</h2>

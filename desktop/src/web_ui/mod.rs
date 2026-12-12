@@ -94,6 +94,7 @@ mod commands {
         RetryOcr,
         ConfirmServer,
         CopyDebugDump,
+        SaveReplay,
     }
 
     pub(crate) fn dispatch_web_action(ctx: &Context, app: &mut Dashboard, action: WebAction) {
@@ -129,6 +130,7 @@ mod commands {
                 app.view = match page.as_str() {
                     "live" => View::Live,
                     "sessions" | "map" => View::History,
+                    "replays" => View::Replays,
                     "path-health" => View::PathHealth,
                     "settings" => View::Settings,
                     _ => return Err("Unknown PacketBoss page.".into()),
@@ -393,6 +395,7 @@ mod commands {
                     crate::debug_log::build_id()
                 );
             }
+            WebAction::SaveReplay => app.save_replay_bookmark(None),
             _ => {}
         }
         Ok(())

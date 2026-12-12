@@ -6,6 +6,7 @@ mod archive;
 mod cod_overlay;
 mod debug_log;
 mod glance;
+mod intelligence;
 mod path_health;
 mod path_probes;
 mod web_ui;
@@ -185,6 +186,7 @@ fn instance_lock_prevents_a_second_claim_and_releases_on_close() -> io::Result<(
 enum View {
     Live,
     History,
+    Replays,
     PathHealth,
     Settings,
 }
@@ -361,6 +363,11 @@ struct Dashboard {
     started_at: Instant,
     startup_match_checked: bool,
     pending_restart: Option<Endpoint>,
+    diagnosis: intelligence::DiagnosisEngine,
+    baselines: intelligence::baselines::BaselineStore,
+    reputation: intelligence::reputation::ReputationStore,
+    bandwidth: intelligence::bandwidth::BandwidthMonitor,
+    replays: intelligence::replay::ReplayController,
 }
 
 impl Dashboard {
@@ -451,7 +458,7 @@ impl Dashboard {
                         egui::TextureOptions::LINEAR,
                     )
                 }),
-            workspace,
+            workspace: workspace.clone(),
             settings,
             probe_engine,
             game_profile: GameProfile::default(),
@@ -608,6 +615,25 @@ impl Dashboard {
             started_at: Instant::now(),
             startup_match_checked: false,
             pending_restart: None,
+            diagnosis: intelligence::DiagnosisEngine::default(),
+            baselines: workspace
+                .as_deref()
+                .map(intelligence::baselines::BaselineStore::load)
+                .unwrap_or_default(),
+            reputation: workspace
+                .as_deref()
+                .map(intelligence::reputation::ReputationStore::load)
+                .unwrap_or_default(),
+            bandwidth: intelligence::bandwidth::BandwidthMonitor::default(),
+            replays: {
+                let mut ctrl = intelligence::replay::ReplayController::new(
+                    intelligence::replay::ReplayConfig::default(),
+                );
+                if let Some(root) = workspace.as_deref() {
+                    ctrl.clips = intelligence::replay::ReplayController::load_index(root);
+                }
+                ctrl
+            },
         };
         debug_log::set_enabled(app.debug_logging);
         debug_log::write(&format!(
@@ -1328,6 +1354,55 @@ impl Dashboard {
             }
         }
         self.active_burst = burst;
+        self.tick_intelligence(time);
+    }
+
+    fn tick_intelligence(&mut self, time: Timestamp) {
+        self.bandwidth.tick();
+        let input = intelligence::snapshot_input(self, time);
+        self.replays.push_sample(intelligence::replay::TelemetrySample {
+            t_mono_ms: 0,
+            wall: time,
+            game_latency_ms: input.game_latency_ms,
+            game_loss_pct: input.game_loss_pct,
+            server_latency_ms: input.server.latest_ms.or(input.server.median_ms),
+            server_loss_pct: input.server.loss_pct(),
+            router_latency_ms: input.router.latest_ms.or(input.router.median_ms),
+            public_latency_ms: input.public.latest_ms.or(input.public.median_ms),
+            jitter_ms: input.jitter_ms,
+            download_mbps: input.download_mbps,
+            upload_mbps: input.upload_mbps,
+            incident_id: self.diagnosis.active().map(|i| i.id.clone()),
+        });
+        let incident = self.diagnosis.evaluate(&input).cloned();
+        if let Some(incident) = incident.as_ref().filter(|i| i.active) {
+            if let Some(root) = self.workspace.clone() {
+                if let Some(result) = self.replays.maybe_auto_clip(time, incident, &root) {
+                    if let Err(error) = result {
+                        self.message = format!("Replay bookmark failed: {error}");
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn save_replay_bookmark(&mut self, note: Option<String>) {
+        let time = monitor::now();
+        let input = intelligence::snapshot_input(self, time);
+        let incident = self.diagnosis.bookmark(time, &input, note).clone();
+        if let Some(root) = self.workspace.clone() {
+            match self.replays.bookmark(time, &incident, &root) {
+                Ok(_) => {
+                    self.message = format!("Replay saved ({})", incident.headline);
+                    self.add_event(
+                        "Replay bookmark".into(),
+                        Severity::Info,
+                        incident.summary.clone(),
+                    );
+                }
+                Err(error) => self.message = format!("Replay bookmark failed: {error}"),
+            }
+        }
     }
 
     fn router_verified(&mut self, time: Timestamp) {

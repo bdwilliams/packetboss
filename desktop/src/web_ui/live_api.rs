@@ -33,6 +33,11 @@ pub struct LivePayload {
     pub build_id: String,
     pub debug_logging: bool,
     pub endpoint_source: Option<String>,
+    pub baselines: Vec<BaselineCompare>,
+    pub baseline_summary: Option<String>,
+    pub reputation: Option<ReputationPayload>,
+    pub bandwidth: Option<BandwidthPayload>,
+    pub recording_intel: RecordingPayload,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -92,6 +97,75 @@ pub struct PathRow {
 pub struct RecentEvent {
     pub time: String,
     pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classification: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incident_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended_action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supporting: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contradictory: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BaselineCompare {
+    pub metric: String,
+    pub current: String,
+    pub typical: String,
+    pub delta: String,
+    pub summary: String,
+    pub tone: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ReputationPayload {
+    pub label: String,
+    pub grade: String,
+    pub summary: String,
+    pub matches: u32,
+    pub typical_ping: Option<String>,
+    pub exact: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BandwidthPayload {
+    pub supported: bool,
+    pub reason: Option<String>,
+    pub download: Option<String>,
+    pub upload: Option<String>,
+    pub top: Option<String>,
+    pub processes: Vec<BandwidthRow>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BandwidthRow {
+    pub name: String,
+    pub download: String,
+    pub upload: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordingPayload {
+    pub ready: bool,
+    pub enabled: bool,
+    pub hotkey: String,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -176,6 +250,22 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         build_id: crate::debug_log::build_id(),
         debug_logging: app.debug_logging,
         endpoint_source: (!app.endpoint_source.is_empty()).then(|| app.endpoint_source.clone()),
+        baselines: baseline_compares(app, now, match_active),
+        baseline_summary: baseline_summary(app, now, match_active),
+        reputation: reputation_payload(app, match_active),
+        bandwidth: bandwidth_payload(app),
+        recording_intel: RecordingPayload {
+            ready: app.replays.recording_ready(),
+            enabled: app.replays.config.video_enabled,
+            hotkey: app.replays.config.hotkey.clone(),
+            status: if app.replays.recording_ready() {
+                "Capture ready".into()
+            } else if app.replays.config.video_enabled {
+                "Encoder unavailable".into()
+            } else {
+                "Telemetry bookmarks on".into()
+            },
+        },
     }
 }
 
@@ -482,7 +572,51 @@ fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<R
     if !match_active {
         return None;
     }
-    // Newest first; a fresh event resets the 60s sticky window.
+    if let Some(incident) = app.diagnosis.banner_incident(now) {
+        let time = incident.started.format("%I:%M:%S %p").to_string();
+        let time = time.trim_start_matches('0').trim_start_matches(' ').to_string();
+        let duration = incident.duration_secs(now);
+        let status = if incident.active {
+            "Active"
+        } else {
+            "Recovered"
+        };
+        let body = format!(
+            "{} · {} · {} · Duration {duration}s · {status}",
+            incident.headline,
+            incident.summary,
+            incident.classification.short_label()
+        );
+        return Some(RecentEvent {
+            time,
+            body,
+            headline: Some(incident.headline.clone()),
+            summary: Some(incident.summary.clone()),
+            classification: Some(incident.classification.short_label().into()),
+            severity: Some(incident.severity.as_str().into()),
+            tone: Some(incident.severity.tone().into()),
+            confidence: Some(incident.confidence.label().into()),
+            duration_secs: Some(duration),
+            active: Some(incident.active),
+            incident_id: Some(incident.id.clone()),
+            recommended_action: incident.recommended_action.clone(),
+            supporting: Some(
+                incident
+                    .supporting
+                    .iter()
+                    .map(|e| format!("{}: {}", e.source, e.detail))
+                    .collect(),
+            ),
+            contradictory: Some(
+                incident
+                    .contradictory
+                    .iter()
+                    .map(|e| format!("{}: {}", e.source, e.detail))
+                    .collect(),
+            ),
+        });
+    }
+    // Fallback to legacy note-based banner.
     let event = app.notes.iter().find(|event| {
         (0..=RECENT_EVENT_SECONDS).contains(&(now - event.time).num_seconds())
             && (glance::event_is_spike_worthy(&event.summary, event.severity)
@@ -495,7 +629,158 @@ fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<R
     } else {
         format!("{time} · {} · {}", event.summary, event.detail)
     };
-    Some(RecentEvent { time, body })
+    Some(RecentEvent {
+        time,
+        body,
+        headline: Some(event.summary.clone()),
+        summary: Some(event.detail.clone()),
+        classification: None,
+        severity: Some(match event.severity {
+            monitor::Severity::High => "impact".into(),
+            monitor::Severity::Warning => "warning".into(),
+            monitor::Severity::Info => "unknown".into(),
+        }),
+        tone: Some(match event.severity {
+            monitor::Severity::High => "red".into(),
+            monitor::Severity::Warning => "amber".into(),
+            monitor::Severity::Info => "gray".into(),
+        }),
+        confidence: None,
+        duration_secs: None,
+        active: Some(true),
+        incident_id: None,
+        recommended_action: None,
+        supporting: None,
+        contradictory: None,
+    })
+}
+
+fn baseline_compares(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec<BaselineCompare> {
+    if !match_active {
+        return Vec::new();
+    }
+    let game = app.session_game();
+    let endpoint = app.candidate.as_ref().map(|e| e.key());
+    let mut rows = Vec::new();
+    #[cfg(windows)]
+    let current_latency = app.cod_ocr_latest.latency(now);
+    #[cfg(not(windows))]
+    let current_latency = None;
+    #[cfg(windows)]
+    let current_loss = app.cod_ocr_latest.loss(now);
+    #[cfg(not(windows))]
+    let current_loss = None;
+    for (metric, current) in [
+        ("game_latency", current_latency),
+        ("game_loss", current_loss),
+    ] {
+        if let Some(hit) = app
+            .baselines
+            .compare(game, endpoint.as_deref(), metric, current)
+        {
+            let tone = if hit.samples < 20 {
+                "gray"
+            } else if metric.contains("loss") {
+                if hit.delta <= 0.5 {
+                    "green"
+                } else if hit.delta < 2.0 {
+                    "amber"
+                } else {
+                    "red"
+                }
+            } else if hit.delta.abs() < (hit.typical * 0.15).max(5.0) {
+                "green"
+            } else if hit.delta > 0.0 {
+                "amber"
+            } else {
+                "green"
+            };
+            rows.push(BaselineCompare {
+                metric: metric.into(),
+                current: if metric.contains("loss") {
+                    format!("{:.1}%", hit.current)
+                } else {
+                    format!("{:.0} ms", hit.current)
+                },
+                typical: if metric.contains("loss") {
+                    format!("{:.1}%", hit.typical)
+                } else {
+                    format!("{:.0} ms", hit.typical)
+                },
+                delta: if metric.contains("loss") {
+                    format!("{:+.1}%", hit.delta)
+                } else {
+                    format!("{:+.0} ms", hit.delta)
+                },
+                summary: hit.summary,
+                tone,
+            });
+        }
+    }
+    rows
+}
+
+fn baseline_summary(app: &Dashboard, now: Timestamp, match_active: bool) -> Option<String> {
+    let rows = baseline_compares(app, now, match_active);
+    rows.first().map(|row| row.summary.clone()).or_else(|| {
+        match_active.then(|| "Insufficient history to establish a baseline.".into())
+    })
+}
+
+fn reputation_payload(app: &Dashboard, match_active: bool) -> Option<ReputationPayload> {
+    if !match_active {
+        return None;
+    }
+    let endpoint = app.candidate.as_ref()?.key();
+    let region = app
+        .candidate
+        .as_ref()
+        .and_then(|e| app.locations.get(&e.address))
+        .map(|loc| {
+            [loc.city.as_str(), loc.region.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .filter(|s| !s.is_empty());
+    let hostname = app
+        .candidate
+        .as_ref()
+        .and_then(|e| app.hostnames.get(&e.address))
+        .cloned();
+    let card = app
+        .reputation
+        .card_for(&endpoint, region.as_deref(), hostname.as_deref());
+    Some(ReputationPayload {
+        label: card.label,
+        grade: card.grade.label().into(),
+        summary: card.summary,
+        matches: card.matches,
+        typical_ping: card.typical_ping_ms.map(|ms| format!("{ms:.0} ms")),
+        exact: card.exact_endpoint,
+    })
+}
+
+fn bandwidth_payload(app: &Dashboard) -> Option<BandwidthPayload> {
+    let snap = app.bandwidth.snapshot()?;
+    Some(BandwidthPayload {
+        supported: snap.supported,
+        reason: snap.unavailable_reason.clone(),
+        download: snap.total_download_mbps.map(|v| format!("{v:.1} Mbps")),
+        upload: snap.total_upload_mbps.map(|v| format!("{v:.1} Mbps")),
+        top: snap.top_process_name.clone(),
+        processes: snap
+            .processes
+            .iter()
+            .take(8)
+            .map(|p| BandwidthRow {
+                name: p.name.clone(),
+                download: format!("{:.1} Mbps", p.download_mbps),
+                upload: format!("{:.1} Mbps", p.upload_mbps),
+            })
+            .collect(),
+    })
 }
 
 fn path_status(light: glance::PathLight) -> (&'static str, &'static str) {
