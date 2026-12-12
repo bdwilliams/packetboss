@@ -126,12 +126,17 @@ mod commands {
                 };
                 app.selected_server = None;
                 app.live_session_details = false;
+                if page == "sessions" || page == "map" {
+                    app.selected_entry = None;
+                    app.selected_capture = None;
+                }
             }
             WebAction::FilterSessions { query, endpoint } => {
                 app.view = View::History;
                 app.selected_server = None;
                 app.query = query.chars().take(200).collect();
                 app.history_endpoint = endpoint.filter(|key| known_endpoint(app, key));
+                app.selected_entry = None;
                 app.selected_capture = None;
             }
             WebAction::SelectSession { index } if app.entries.get(index).is_some() => {

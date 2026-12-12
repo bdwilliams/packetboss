@@ -579,19 +579,30 @@ body.phase-waiting .status-dot {
   color: var(--watch);
 }
 
+.metric-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
 .metric-avg {
-  margin-top: 4px;
+  margin: 0;
   color: var(--nav-muted);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .metric-label {
-  margin-top: 6px;
+  margin: 0;
   color: var(--card-sub);
   font-size: var(--text-sm);
   font-weight: 500;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .section {
@@ -1113,35 +1124,13 @@ body.phase-match .waiting-only {
 .public-key { white-space: pre-wrap; overflow-wrap: anywhere; }
 .map-canvas, .archive-chart { display: block; width: 100%; max-width: 100%; height: auto; }
 
-.sessions-map-canvas {
-  max-height: 220px;
-  border-radius: 12px;
-  border: 1px solid var(--card-border);
-}
-
-.sessions-layout {
+.session-grid {
   display: grid;
-  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.sessions-rail,
-.sessions-main {
-  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 12px;
-  min-width: 0;
 }
 
-.session-list {
-  display: grid;
-  gap: 8px;
-  max-height: min(70vh, 820px);
-  overflow: auto;
-  padding-right: 2px;
-}
-
-.session-card {
+.session-grid-card {
   display: grid;
   gap: 6px;
   width: 100%;
@@ -1150,18 +1139,13 @@ body.phase-match .waiting-only {
   background: var(--card);
   color: var(--body);
   border-radius: 12px;
-  padding: 12px 14px;
+  padding: 14px 16px;
   font: inherit;
   cursor: pointer;
 }
 
-.session-card:hover {
+.session-grid-card:hover {
   border-color: #3a4850;
-}
-
-.session-card[aria-pressed="true"] {
-  border-color: var(--accent);
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .session-card-top {
@@ -1218,15 +1202,59 @@ body.phase-match .waiting-only {
   color: #ff9aa0;
 }
 
-.session-card-link {
-  border: none;
-  background: transparent;
+.session-detail {
+  display: grid;
+  gap: 16px;
+}
+
+.session-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--card-border);
+  min-height: 220px;
+  background: #0b1218;
+}
+
+.session-hero-canvas {
+  display: block;
+  width: 100%;
+  height: 240px;
+  object-fit: cover;
+}
+
+.session-hero-overlay {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 28px 24px 22px;
+  background: linear-gradient(180deg, transparent 0%, rgba(8, 12, 16, 0.88) 55%, rgba(8, 12, 16, 0.96) 100%);
+  display: grid;
+  gap: 4px;
+}
+
+.session-hero-kicker {
+  font-size: var(--text-sm);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--accent);
-  font: inherit;
-  font-size: 12px;
   font-weight: 700;
-  cursor: pointer;
-  padding: 0;
+}
+
+.session-hero-title {
+  font-size: 22px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.session-hero-endpoint {
+  font-size: var(--text-sm);
+  color: var(--card-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-detail-body {
+  display: grid;
+  gap: 14px;
 }
 
 .session-review {
@@ -1292,19 +1320,44 @@ body.phase-match .waiting-only {
   margin: 4px 0 0;
 }
 
+.same-server-list {
+  display: grid;
+  gap: 8px;
+}
+
+.same-server-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--card-border);
+  background: #10171c;
+  color: var(--body);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.same-server-item .session-card-headline {
+  grid-column: 1 / -1;
+}
+
+.same-server-item:hover:not(:disabled) {
+  border-color: #3a4850;
+}
+
+.same-server-item.current,
+.same-server-item:disabled {
+  border-color: rgba(20, 216, 144, 0.35);
+  cursor: default;
+  opacity: 0.95;
+}
+
 .sessions-raw,
 .session-review-raw {
   margin-top: 4px;
-}
-
-@media (max-width: 980px) {
-  .sessions-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .session-list {
-    max-height: 320px;
-  }
 }
 
 @container live (max-width: 520px) {

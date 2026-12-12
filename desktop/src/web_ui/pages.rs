@@ -49,8 +49,9 @@ fn history(app: &Dashboard) -> Value {
     }
     let selected = app
         .selected_entry
-        .and_then(|id| entries.iter().find(|(index, _)| *index == id))
-        .or_else(|| entries.first());
+        .and_then(|id| app.entries.get(id).map(|entry| (id, entry)));
+    // Detail only when the player explicitly opened a session (or raw capture).
+    let detail_open = app.selected_entry.is_some() || app.selected_capture.is_some();
     let detail = if let Some(stamp) = &app.selected_capture {
         let probes = &app.history_probe;
         let points: Vec<_> = probes
@@ -63,44 +64,41 @@ fn history(app: &Dashboard) -> Value {
             })
             .collect();
         json!({ "title": stamp, "details": archive::summarize(probes), "points": points })
-    } else if let Some((_, entry)) = selected {
+    } else if let Some((index, entry)) = selected {
+        let endpoint = entry.endpoint.as_deref();
         json!({
+            "id": index,
             "title": entry.title,
             "endpoint": entry.endpoint,
             "details": entry.details,
             "events": entry.events.iter().map(event).collect::<Vec<_>>(),
             "review": archive::session_review(entry),
             "outcome": crate::session_outcome(entry).0,
-            "location": entry
-                .endpoint
-                .as_deref()
+            "location": endpoint
                 .and_then(server::endpoint_address)
                 .and_then(|ip| app.locations.get(&ip))
                 .map(server::Location::label),
-            "hostname": entry
-                .endpoint
-                .as_deref()
+            "hostname": endpoint
                 .and_then(server::endpoint_address)
-                .and_then(|ip| app.hostnames.get(&ip)),
+                .and_then(|ip| app.hostnames.get(&ip))
+                .cloned()
+                .or_else(|| {
+                    entry.details.iter().find_map(|line| {
+                        line.strip_prefix("Server hostname (reverse DNS): ")
+                            .map(str::to_owned)
+                    })
+                }),
+            "same_server": endpoint.map(|key| same_server_list(app, key, Some(index))),
+            "map": endpoint.map(|key| session_focus_map(app, key)).unwrap_or_else(|| map_data(app, false)),
         })
     } else {
         Value::Null
     };
-    let compare = app.history_endpoint.as_deref().map(|key| {
-        let data = archive::compare_same_server(&app.entries, key);
-        json!({
-            "visits": data.visits, "loss": data.spikes, "clear": data.clears,
-            "unknown": data.unknown, "events": data.total_loss_events,
-            "rows": data.rows.into_iter().map(|row| json!({
-                "title": row.title, "outcome": row.outcome, "loss": row.loss_events,
-                "probes": row.probe_events, "headline": row.headline,
-            })).collect::<Vec<_>>(),
-        })
-    });
     json!({
+        "mode": if detail_open { "detail" } else { "list" },
         "query": app.query,
         "endpoint": app.history_endpoint,
-        "selected": selected.map(|(index, _)| *index),
+        "selected": app.selected_entry,
         "raw": app.stamps.iter().filter(|stamp| stamp.contains(app.query.trim())).collect::<Vec<_>>(),
         "raw_selected": app.selected_capture,
         "rows": entries.iter().map(|(index, entry)| {
@@ -121,8 +119,58 @@ fn history(app: &Dashboard) -> Value {
             })
         }).collect::<Vec<_>>(),
         "detail": detail,
-        "compare": compare,
         "map": map_data(app, false),
+    })
+}
+
+fn same_server_list(app: &Dashboard, endpoint: &str, current_id: Option<usize>) -> Value {
+    let rows: Vec<_> = app
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.endpoint.as_deref() == Some(endpoint))
+        .map(|(index, entry)| {
+            let review = archive::session_review(entry);
+            json!({
+                "id": index,
+                "when": crate::session_time_ago(entry),
+                "title": entry.title,
+                "duration": review.get("duration"),
+                "headline": review.get("headline"),
+                "outcome": crate::session_outcome(entry).0,
+                "game_loss_events": review.get("game_loss_events").cloned().unwrap_or(json!(0)),
+                "probe_loss_events": review.get("probe_loss_events").cloned().unwrap_or(json!(0)),
+                "current": current_id == Some(index),
+            })
+        })
+        .collect();
+    json!({
+        "endpoint": endpoint,
+        "visits": rows.len(),
+        "rows": rows,
+    })
+}
+
+fn session_focus_map(app: &Dashboard, endpoint: &str) -> Value {
+    let mut data = map::aggregate(&app.entries, &app.locations, app.map_period);
+    for point in &mut data.points {
+        point.current = false;
+    }
+    if let Some(address) = server::endpoint_address(endpoint) {
+        if let Some(location) = app.locations.get(&address) {
+            map::include_current(&mut data.points, location, endpoint.to_owned());
+        }
+    }
+    json!({
+        "points": data.points.into_iter().map(|point| json!({
+            "label": point.label, "lat": point.latitude, "lon": point.longitude,
+            "sessions": point.sessions, "spikes": point.spikes, "current": point.current,
+            "endpoints": point.endpoints,
+        })).collect::<Vec<_>>(),
+        "mapped": data.mapped_sessions, "unmapped": data.unmapped_sessions,
+        "missing": data.missing.len(),
+        "message": app.map_message,
+        "focus": true,
     })
 }
 

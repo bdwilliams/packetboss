@@ -152,82 +152,109 @@ function renderDiagnostics(target, data) {
   update(target.sockets, data.sockets || [], (sockets) => [lines(sockets)]);
 }
 
+function openSession(index) {
+  post("select-session", { index });
+  if (typeof pollSoon === "function") pollSoon();
+}
+
+function backToSessionList() {
+  post("navigate", { page: "sessions" });
+  if (typeof showPageShell === "function") {
+    pendingPage = "sessions";
+    pendingUntil = Date.now() + 4000;
+    showPageShell("sessions");
+  }
+  if (typeof pollSoon === "function") pollSoon();
+}
+
 function mountSessions(data) {
+  const mode = data.mode === "detail" ? "detail" : "list";
+  if (mode === "detail") {
+    title("Match review", button("Back to sessions", backToSessionList, "btn outline"));
+    const detail = node("div", null, "session-detail");
+    const hero = node("div", null, "session-hero");
+    const canvas = node("canvas", null, "session-hero-canvas");
+    canvas.width = 1200;
+    canvas.height = 320;
+    canvas.setAttribute("aria-hidden", "true");
+    const overlay = node("div", null, "session-hero-overlay");
+    hero.append(canvas, overlay);
+    const body = node("div", null, "session-detail-body");
+    const review = node("article", null, "session-review pane-card");
+    const same = section(body, "Other sessions on this server");
+    const sameRows = node("div", null, "same-server-list");
+    same.append(sameRows);
+    body.prepend(review);
+    detail.append(hero, body);
+    pane.append(detail);
+    const map = {
+      canvas,
+      hero: true,
+      zoom: 4.5,
+      heat: false,
+      fit: true,
+      list: node("div"),
+      summary: node("p"),
+    };
+    worldLand ||= fetch("world-land.txt").then((response) => response.text()).then((text) =>
+      text.trim().split(/\r?\n/).map((line) => line.split(/\s+/).map((point) => point.split(",").map(Number)))
+    ).catch(() => []);
+    worldLand.then((land) => { map.land = land; drawMap(map); });
+    pageParts = { mode, map, overlay, review, same, sameRows };
+    return;
+  }
+
   title(
     "Sessions",
     action("Export ISP report", "export-report", { copy: false }),
     action("Copy ISP report", "export-report", { copy: true }),
   );
-  const layout = node("div", null, "sessions-layout");
-  const rail = node("aside", null, "sessions-rail");
-  const main = node("div", null, "sessions-main");
   const search = field("Search dates, servers, and findings", data.query, { type: "search" });
   const filter = node("div", null, "page-toolbar");
-  const list = node("div", null, "session-list");
+  const grid = node("div", null, "session-grid");
   const raw = node("details", null, "sessions-raw");
   const rawRows = node("div");
   raw.append(node("summary", "Raw probe captures"), rawRows);
-  rail.append(search.wrapper, filter, list, raw);
-  const map = mapPanel(main, false);
-  map.canvas.classList.add("sessions-map-canvas");
-  map.canvas.height = 220;
-  const review = node("article", null, "session-review pane-card");
-  main.append(review);
-  const compare = section(main, "Same-server comparison");
-  const compareRows = node("div");
-  compare.append(compareRows);
-  layout.append(rail, main);
-  pane.append(layout);
+  pane.append(search.wrapper, filter, grid, raw);
   search.control.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => post("filter-sessions", {
-      query: search.control.value, endpoint: pageData.endpoint,
-    }), 240);
+    searchTimer = setTimeout(() => {
+      post("filter-sessions", { query: search.control.value, endpoint: pageData.endpoint });
+      if (typeof pollSoon === "function") pollSoon();
+    }, 240);
   });
-  pageParts = { map, search, filter, list, raw, rawRows, review, compare, compareRows };
+  pageParts = { mode, search, filter, grid, raw, rawRows };
 }
 
-function sessionCard(row, selected, rawSelected, filterEndpoint) {
-  const card = node("button", null, "session-card");
+function sessionGridCard(row) {
+  const card = node("button", null, "session-grid-card");
   card.type = "button";
-  card.setAttribute("aria-pressed", String(row.id === selected && !rawSelected));
   card.addEventListener("click", () => {
     markBusy(card, "Opening…");
-    post("select-session", { index: row.id });
-    if (typeof pollSoon === "function") pollSoon();
+    openSession(row.id);
   });
   const top = node("div", null, "session-card-top");
   top.append(
     node("strong", row.when || "Session"),
-    node("span", row.duration || "", "session-card-duration"),
+    node("span", row.duration || "—", "session-card-duration"),
   );
   const place = [row.location, row.endpoint].filter(Boolean).join(" · ") || "Server unconfirmed";
   card.append(
     top,
     node("div", place, "session-card-place"),
-    node("div", row.headline || row.outcome || "", "session-card-headline"),
+    node("div", row.headline || row.outcome || "No major findings", "session-card-headline"),
   );
   const badges = node("div", null, "session-card-badges");
   if (row.game_loss_events > 0) badges.append(node("span", `Game loss ×${row.game_loss_events}`, "badge warn"));
   if (row.probe_loss_events > 0) badges.append(node("span", `Probe burst ×${row.probe_loss_events}`, "badge high"));
+  if (row.visits > 1) badges.append(node("span", `${row.visits} visits`, "badge"));
   if (row.ended) badges.append(node("span", row.ended, "badge"));
-  if (row.endpoint) {
-    const same = node("button", "Same server", "session-card-link");
-    same.type = "button";
-    same.addEventListener("click", (event) => {
-      event.stopPropagation();
-      filterEndpoint(row.endpoint);
-    });
-    badges.append(same);
-  }
   card.append(badges);
   return card;
 }
 
-function renderSessionReview(entry, filterEndpoint) {
-  if (!entry) {
-    return [node("p", "Select a session to see the post-game analysis.", "muted")];
-  }
+function renderSessionDetail(entry) {
+  if (!entry) return [node("p", "Session not found.", "muted")];
   if (entry.points && !entry.review) {
     const children = [node("h2", entry.title || "Raw capture")];
     if (entry.points?.length) children.push(probeChart(entry.points));
@@ -241,12 +268,6 @@ function renderSessionReview(entry, filterEndpoint) {
   if (review.duration) head.append(node("span", review.duration, "session-review-duration"));
   children.push(head);
   children.push(node("p", review.headline || entry.outcome || "Review", "session-review-headline"));
-  const meta = [
-    entry.location,
-    entry.hostname || review.hostname,
-    entry.endpoint,
-  ].filter(Boolean).join(" · ");
-  if (meta) children.push(node("p", meta, "muted"));
   if (review.window) children.push(node("p", review.window, "muted"));
   if (review.ended) {
     children.push(node(
@@ -259,15 +280,10 @@ function renderSessionReview(entry, filterEndpoint) {
   chips.append(node("span", `${review.game_loss_events || 0} game-loss events`, "badge"));
   chips.append(node("span", `${review.probe_loss_events || 0} probe bursts`, "badge"));
   children.push(chips);
-  if (entry.endpoint) {
-    children.push(toolbar(
-      button("Same-server sessions", () => filterEndpoint(entry.endpoint)),
-      action("Server details", "open-server", { endpoint: entry.endpoint }),
-      action("Copy ISP report", "export-report", { copy: true }),
-    ));
-  } else {
-    children.push(toolbar(action("Copy ISP report", "export-report", { copy: true })));
-  }
+  const actions = [];
+  if (entry.endpoint) actions.push(action("Server details", "open-server", { endpoint: entry.endpoint }));
+  actions.push(action("Copy ISP report", "export-report", { copy: true }));
+  children.push(toolbar(...actions));
   const timeline = review.timeline || [];
   children.push(node("h3", "Match timeline"));
   if (!timeline.length) {
@@ -297,31 +313,70 @@ function renderSessionReview(entry, filterEndpoint) {
   return children;
 }
 
+function renderHeroOverlay(overlay, entry) {
+  const location = entry?.location || "Location unknown";
+  const hostname = entry?.hostname || entry?.review?.hostname || "Hostname unknown";
+  const endpoint = entry?.endpoint || "IP:port unknown";
+  overlay.replaceChildren(
+    node("div", location, "session-hero-kicker"),
+    node("div", hostname, "session-hero-title"),
+    node("div", endpoint, "session-hero-endpoint"),
+  );
+}
+
 function renderSessions(data) {
-  const { map, search, filter, list, raw, rawRows, review, compare, compareRows } = pageParts;
-  renderMap(map, data.map || {});
-  const filterEndpoint = (endpoint) => {
-    post("filter-sessions", { query: search.control.value, endpoint });
-    if (typeof pollSoon === "function") pollSoon();
-  };
+  const mode = data.mode === "detail" ? "detail" : "list";
+  if (!pageParts || pageParts.mode !== mode) {
+    leavePage();
+    currentPage = "sessions";
+    pane = document.getElementById("web-pane");
+    pane.replaceChildren();
+    pane.closest("main").scrollTop = 0;
+    mountSessions(data);
+  }
+  if (pageParts.mode === "detail") {
+    const entry = data.detail;
+    renderMap(pageParts.map, entry?.map || data.map || {});
+    renderHeroOverlay(pageParts.overlay, entry);
+    update(pageParts.review, entry, renderSessionDetail);
+    const same = entry?.same_server;
+    pageParts.same.hidden = !same?.rows?.length;
+    update(pageParts.sameRows, same, (value) => {
+      if (!value?.rows?.length) return [node("p", "No other sessions on this server yet.", "muted")];
+      const intro = node("p", `${value.visits} visit${value.visits === 1 ? "" : "s"} on ${value.endpoint}`, "muted");
+      const list = node("div", null, "same-server-list");
+      for (const row of value.rows) {
+        const item = node("button", null, row.current ? "same-server-item current" : "same-server-item");
+        item.type = "button";
+        item.disabled = Boolean(row.current);
+        item.addEventListener("click", () => openSession(row.id));
+        item.append(
+          node("strong", row.when || row.title),
+          node("span", row.duration || "", "session-card-duration"),
+          node("div", row.headline || row.outcome || "", "session-card-headline"),
+        );
+        list.append(item);
+      }
+      return [intro, list];
+    });
+    return;
+  }
+
+  const { search, filter, grid, raw, rawRows } = pageParts;
   update(filter, data.endpoint, (endpoint) => endpoint ? [
     node("span", `Filtered to ${endpoint}`, "status-accent"),
-    button("Show all servers", () => filterEndpoint(null)),
+    button("Show all servers", () => {
+      post("filter-sessions", { query: search.control.value, endpoint: null });
+      if (typeof pollSoon === "function") pollSoon();
+    }),
   ] : []);
-  update(list, [data.rows || [], data.selected, data.raw_selected], ([rows, selected, rawSelected]) => {
+  update(grid, data.rows || [], (rows) => {
     if (!rows.length) return [node("p", "No sessions match this filter.", "muted")];
-    return rows.map((row) => sessionCard(row, selected, rawSelected, filterEndpoint));
+    return rows.map((row) => sessionGridCard(row));
   });
   raw.hidden = Boolean(data.endpoint);
   update(rawRows, data.raw || [], (stamps) => [toolbar(...stamps.map((stamp) =>
     action(stamp, "select-capture", { stamp }, "table-button")))]);
-  update(review, data.detail, (entry) => renderSessionReview(entry, filterEndpoint));
-  compare.hidden = !data.compare;
-  update(compareRows, data.compare, (value) => value ? [
-    node("p", `${value.visits} visits · ${value.loss} reported loss · ${value.clear} clear · ${value.unknown} unreported · ${value.events} loss events`),
-    buildTable(["Session", "Outcome", "Loss", "Probes", "Headline"], value.rows.map((row) =>
-      [row.title, row.outcome, row.loss, row.probes, row.headline])),
-  ] : []);
 }
 
 function probeChart(points) {
@@ -566,18 +621,20 @@ function drawMap(state) {
   const { width, height } = state.canvas;
   const points = state.data?.points || [];
   const active = points.find((point) => point.current);
-  const focus = state.live && state.fit && active;
-  const zoom = state.zoom * (focus ? 2.5 : 1);
+  const focus = (state.hero || (state.live && state.fit) || state.data?.focus) && active;
+  const zoom = state.zoom * (state.hero ? 1 : focus ? 2.5 : 1) * (state.hero && focus ? 1 : 1);
+  const heroZoom = state.hero ? Math.max(state.zoom || 4.5, 4) : zoom;
   const centerLon = focus ? active.lon : 0;
   const centerLat = focus ? active.lat : 8;
+  const scale = state.hero ? heroZoom : zoom;
   const project = (lon, lat) => [
-    width / 2 + (lon - centerLon) * width / 360 * zoom,
-    height / 2 - (lat - centerLat) * height / 180 * zoom,
+    width / 2 + (lon - centerLon) * width / 360 * scale,
+    height / 2 - (lat - centerLat) * height / 180 * scale,
   ];
-  ctx.fillStyle = "#101923";
+  ctx.fillStyle = state.hero ? "#0b1218" : "#101923";
   ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = "#263640";
-  ctx.strokeStyle = "#455460";
+  ctx.fillStyle = state.hero ? "#1a2832" : "#263640";
+  ctx.strokeStyle = state.hero ? "#2d3d48" : "#455460";
   for (const polygon of state.land || []) {
     ctx.beginPath();
     polygon.forEach(([lon, lat], index) => {
@@ -591,11 +648,29 @@ function drawMap(state) {
   }
   for (const point of [...points].sort((a, b) => Number(a.current) - Number(b.current))) {
     const [x, y] = project(point.lon, point.lat);
-    const radius = state.heat ? Math.min(24, 5 + Math.sqrt(point.sessions) * 3) : 5;
+    if (state.hero && !point.current) {
+      ctx.fillStyle = "rgba(148, 166, 178, 0.35)";
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    const radius = state.hero
+      ? 9
+      : state.heat
+        ? Math.min(24, 5 + Math.sqrt(point.sessions) * 3)
+        : 5;
     ctx.fillStyle = point.current ? "#2ee6a8" : state.heat ? "#e3a76480" : "#94a6b2";
     ctx.beginPath();
     ctx.arc(x, y, radius, 0, Math.PI * 2);
     ctx.fill();
+    if (state.hero && point.current) {
+      ctx.strokeStyle = "rgba(46, 230, 168, 0.45)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, y, 18, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
 }
 
