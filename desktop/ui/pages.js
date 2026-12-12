@@ -714,6 +714,106 @@ function leavePage() {
   pageParts = null;
 }
 
+function mountPathHealth(data) {
+  const windowSelect = node("select");
+  windowSelect.setAttribute("aria-label", "Path health window");
+  windowSelect.append(new Option("Last 24 hours", "24h"), new Option("Last 7 days", "7d"));
+  windowSelect.value = data.window === "7d" ? "7d" : "24h";
+  windowSelect.addEventListener("change", () => {
+    post("path-health-window", { window: windowSelect.value });
+    if (typeof pollSoon === "function") pollSoon();
+  });
+  title("Path health", windowSelect);
+  pageParts = {
+    honesty: section(pane),
+    cadence: section(pane, "Cadence"),
+    hops: section(pane, "By hop"),
+    density: section(pane, "Density"),
+    timeline: section(pane, "Incidents"),
+    window: windowSelect,
+  };
+}
+
+function pathDensity(density) {
+  const wrap = node("div", null, "path-density");
+  const counts = density?.counts || [];
+  const labels = density?.labels || [];
+  const max = Math.max(1, ...counts);
+  counts.forEach((count, index) => {
+    const col = node("div", null, "path-density-col");
+    const bar = node("div", null, "path-density-bar");
+    bar.style.height = `${Math.max(count ? 12 : 2, Math.round((count / max) * 72))}px`;
+    bar.title = `${labels[index] || ""}: ${count}`;
+    col.append(bar, node("span", labels[index] || "", "path-density-label"));
+    wrap.append(col);
+  });
+  return wrap;
+}
+
+function pathIncidentList(incidents) {
+  if (!incidents?.length) {
+    return [node("p", "No path incidents recorded in this window yet. Leave PacketBoss running to build a journal.", "muted")];
+  }
+  return incidents.map((incident) => {
+    const hops = (incident.hops || []).join(" · ") || "public";
+    const match = incident.in_match ? " · in match" : "";
+    const disclosure = node("details", null, "event-detail");
+    disclosure.append(
+      node("summary", `${incident.time} · ${incident.severity} · ${incident.summary}`),
+      node("p", `${hops}${match} · ${incident.missed}/${incident.total} public probes missed`),
+      node("p", incident.detail || "", "muted"),
+    );
+    return disclosure;
+  });
+}
+
+function renderPathHealth(data) {
+  if (pageParts.window && pageParts.window.value !== (data.window === "7d" ? "7d" : "24h")) {
+    pageParts.window.value = data.window === "7d" ? "7d" : "24h";
+  }
+  const cadence = data.cadence || {};
+  const hops = data.hops || {};
+  update(pageParts.honesty, data.honesty || "", (text) => [
+    node("p", text, "muted path-honesty"),
+  ]);
+  update(pageParts.cadence, cadence, (stats) => {
+    const row = node("div", null, "path-stat-row");
+    row.append(
+      pathStat("Incidents", String(stats.count ?? 0)),
+      pathStat("Median gap", stats.median_gap_label || "—"),
+      pathStat("Longest quiet", stats.longest_quiet_label || "—"),
+    );
+    return [
+      node("h2", "Cadence"),
+      node("p", stats.headline || "—", "path-cadence-headline"),
+      row,
+    ];
+  });
+  update(pageParts.hops, hops, (counts) => {
+    const row = node("div", null, "path-stat-row");
+    row.append(
+      pathStat("Router", String(counts.router ?? 0)),
+      pathStat("ISP", String(counts.isp ?? 0)),
+      pathStat("Public", String(counts.public ?? 0)),
+    );
+    return [node("h2", "By hop"), row];
+  });
+  update(pageParts.density, data.density || {}, (density) => [
+    node("h2", "Density"),
+    pathDensity(density),
+  ]);
+  update(pageParts.timeline, data.incidents || [], (incidents) => [
+    node("h2", "Incidents"),
+    ...pathIncidentList(incidents),
+  ]);
+}
+
+function pathStat(label, value) {
+  const card = node("div", null, "path-stat");
+  card.append(node("span", value, "path-stat-value"), node("span", label, "path-stat-label"));
+  return card;
+}
+
 function renderPage(name, data) {
   pageData = data;
   if (currentPage !== name) {
@@ -727,6 +827,7 @@ function renderPage(name, data) {
       case "map":
         mountSessions(data);
         break;
+      case "path-health": mountPathHealth(data || {}); break;
       case "settings": mountSettings(data); break;
       case "details": mountDetails(); break;
       case "server":
@@ -740,6 +841,7 @@ function renderPage(name, data) {
     case "map":
       renderSessions(data);
       break;
+    case "path-health": renderPathHealth(data || {}); break;
     case "settings": renderSettings(data); break;
     case "details": renderDetails(data); break;
     case "server": renderServer(data); break;

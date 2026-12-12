@@ -48,6 +48,9 @@ mod commands {
         MapRange {
             range: String,
         },
+        PathHealthWindow {
+            window: String,
+        },
         LocateServers,
         SetPreference {
             key: String,
@@ -120,6 +123,7 @@ mod commands {
                 app.view = match page.as_str() {
                     "live" => View::Live,
                     "sessions" | "map" => View::History,
+                    "path-health" => View::PathHealth,
                     "settings" => View::Settings,
                     _ => return Err("Unknown PacketBoss page.".into()),
                 };
@@ -129,6 +133,16 @@ mod commands {
                     app.selected_entry = None;
                     app.selected_capture = None;
                 }
+            }
+            WebAction::PathHealthWindow { window } => {
+                app.view = View::PathHealth;
+                app.selected_server = None;
+                app.live_session_details = false;
+                app.path_health_window = if window == "7d" {
+                    "7d".into()
+                } else {
+                    "24h".into()
+                };
             }
             WebAction::FilterSessions { query, endpoint } => {
                 app.view = View::History;

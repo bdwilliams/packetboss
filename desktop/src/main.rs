@@ -6,6 +6,7 @@ mod archive;
 mod cod_overlay;
 mod debug_log;
 mod glance;
+mod path_health;
 mod path_probes;
 mod web_ui;
 #[cfg(windows)]
@@ -184,6 +185,7 @@ fn instance_lock_prevents_a_second_claim_and_releases_on_close() -> io::Result<(
 enum View {
     Live,
     History,
+    PathHealth,
     Settings,
 }
 
@@ -302,6 +304,7 @@ struct Dashboard {
     message: String,
     last_refresh: Instant,
     view: View,
+    path_health_window: String,
     pin: bool,
     pin_pending: bool,
     reported: f32,
@@ -546,6 +549,7 @@ impl Dashboard {
             router_live_verified: None,
             last_refresh: Instant::now() - Duration::from_secs(5),
             view: View::Live,
+            path_health_window: "24h".into(),
             pin,
             pin_pending: true,
             reported: 0.0,
@@ -1231,50 +1235,79 @@ impl Dashboard {
             } else {
                 Severity::Warning
             };
-            let recent: Vec<_> = self
-                .probes
-                .iter()
-                .filter(|row| monitor::public(row) && (time - row.time).num_seconds() <= 10)
-                .collect();
-            let missed: Vec<_> = recent.iter().filter(|row| row.ms.is_none()).collect();
-            let affected: BTreeSet<_> = missed
-                .iter()
-                .map(|row| format!("{} {}", row.method.label(), row.target))
-                .collect();
-            let peak = recent
-                .iter()
-                .filter_map(|row| row.ms)
-                .max_by(f64::total_cmp)
-                .map(|ms| format!("{ms:.1} ms"))
-                .unwrap_or_else(|| "unavailable".into());
-            let detail = format!(
-                "10-second window: {}/{} public probes missed. Slowest reply: {peak}.{}",
-                missed.len(),
-                recent.len(),
-                if affected.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " Missed targets: {}.",
-                        affected.into_iter().collect::<Vec<_>>().join(", ")
-                    )
+            let (full_detail, hops, missed_count, total_count) = {
+                let recent: Vec<_> = self
+                    .probes
+                    .iter()
+                    .filter(|row| monitor::public(row) && (time - row.time).num_seconds() <= 10)
+                    .collect();
+                let missed: Vec<_> = recent.iter().filter(|row| row.ms.is_none()).collect();
+                let affected: BTreeSet<_> = missed
+                    .iter()
+                    .map(|row| format!("{} {}", row.method.label(), row.target))
+                    .collect();
+                let peak = recent
+                    .iter()
+                    .filter_map(|row| row.ms)
+                    .max_by(f64::total_cmp)
+                    .map(|ms| format!("{ms:.1} ms"))
+                    .unwrap_or_else(|| "unavailable".into());
+                let detail = format!(
+                    "10-second window: {}/{} public probes missed. Slowest reply: {peak}.{}",
+                    missed.len(),
+                    recent.len(),
+                    if affected.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " Missed targets: {}.",
+                            affected.into_iter().collect::<Vec<_>>().join(", ")
+                        )
+                    }
+                );
+                let correlation = monitor::correlate_burst(&self.probes, time);
+                let endpoint_evidence = self.server_ping.filter(|(target, _, measured, _)| {
+                    (0..=10).contains(&(time - *measured).num_seconds())
+                        && self.candidate.as_ref().is_some_and(|endpoint| {
+                            LatencyTarget::from_key(&endpoint.key(), &endpoint.transport)
+                                == Some(*target)
+                        })
+                }).map_or_else(String::new, |(_, reply, _, _)| match reply {
+                    Some(ms) => format!(" The direct server probe replied in {ms:.1} ms within the same window."),
+                    None => " The direct server probe also missed. A server probe can be filtered or rate-limited.".into(),
+                });
+                (
+                    format!("{detail} {correlation}{endpoint_evidence}"),
+                    path_health::hop_tags(&self.probes, time),
+                    missed.len(),
+                    recent.len(),
+                )
+            };
+            let kind_key = match kind {
+                Burst::MultipleTargetsLost => "multiple_targets_lost",
+                Burst::RepeatedMisses => "repeated_misses",
+                Burst::LatencyIncrease => "latency_increase",
+            };
+            let in_match = self.capture.is_some()
+                || self.external.is_some()
+                || self.match_is_active_for_api(time);
+            let incident = path_health::Incident {
+                time,
+                kind: kind_key.into(),
+                severity: severity.label().into(),
+                hops: hops.iter().map(|hop| (*hop).to_owned()).collect(),
+                missed: missed_count,
+                total: total_count,
+                summary: kind.summary().to_owned(),
+                detail: full_detail.clone(),
+                in_match,
+            };
+            self.add_event(kind.summary().to_owned(), severity, full_detail);
+            if let Some(root) = &self.workspace {
+                if let Err(error) = path_health::append(root, &incident) {
+                    debug_log::write(&format!("path health journal · {error}"));
                 }
-            );
-            let correlation = monitor::correlate_burst(&self.probes, time);
-            let endpoint_evidence = self.server_ping.filter(|(target, _, measured, _)| {
-                (0..=10).contains(&(time - *measured).num_seconds())
-                    && self.candidate.as_ref().is_some_and(|endpoint| {
-                        LatencyTarget::from_key(&endpoint.key(), &endpoint.transport) == Some(*target)
-                    })
-            }).map_or_else(String::new, |(_, reply, _, _)| match reply {
-                Some(ms) => format!(" The direct server probe replied in {ms:.1} ms within the same window."),
-                None => " The direct server probe also missed. A server probe can be filtered or rate-limited.".into(),
-            });
-            self.add_event(
-                kind.summary().to_owned(),
-                severity,
-                format!("{detail} {correlation}{endpoint_evidence}"),
-            );
+            }
             let alert_during_session =
                 (self.capture.is_some() || self.external.is_some()) && !self.cod_match_quiet(time);
             if self.desktop_alerts && alert_during_session {

@@ -10,7 +10,7 @@ The project started with intermittent Warzone packet-loss spikes above 20% on a 
 
 1. Download the package for your platform from [GitHub Releases](https://github.com/bdwilliams/packetboss/releases) when a release is published. **Glance layout**, **Always on top**, **Auto-detect games**, and (on Windows) **Call of Duty telemetry OCR**, **audible/desktop loss alerts**, and **full-match Packet Monitor capture** default to on; disable them in **Settings** if you prefer. Choose **Minimize to taskbar** to keep monitoring with the window out of the way.
 2. Choose the game profile in **Settings**. PacketBoss includes Call of Duty (including Multiplayer, DMZ, and Warzone), Minecraft Java (TCP 25565), Minecraft Bedrock (UDP 19132), and custom TCP or UDP profiles. Use the actual server port when it differs from the default.
-3. With **Auto-detect games** enabled, PacketBoss watches **game sockets on this PC** (about every four seconds) and can start a capture when it sees repeated activity. **Router enrichment** (optional, under **Settings**) adds SSH conntrack on supported routers for stronger NAT-side server identification and WAN-side ICMP. Network path probes run from your PC as soon as PacketBoss opens. Captures archive after 60 seconds without game socket or router activity. You can also finish early.
+3. With **Auto-detect games** enabled, PacketBoss watches **game sockets on this PC** (about every four seconds) and can start a capture when it sees repeated activity. **Router enrichment** (optional, under **Settings**) adds SSH conntrack on supported routers for stronger NAT-side server identification and WAN-side ICMP. Network path probes run from your PC as soon as PacketBoss opens. Captures archive after 60 seconds without game socket or router activity. You can also finish early. Use **Path health** to review how often router, ISP, and public probe incidents occur while idle (rolling 7-day journal).
 4. Record the percentage shown in your game with **Mark in-game loss**. Expand a session event to see its severity, time, and measurement details. On Windows, **Audible loss alerts** plays a short three-note chime for new probe loss or game-reported loss during a capture, with at most one sound per 30 seconds. Use **Test sound** to check your audio.
 5. Use **Sessions** to browse the server map, search reviewed captures, and export Markdown reports. Choose **Same server** to compare sessions on the exact IP and port. Router readiness checks are available in **Settings**. The Sessions map fits known pins for the selected date range (all time / 7 / 30 days). Capture times include the local UTC offset.
 
@@ -18,7 +18,7 @@ Only one PacketBoss window per OS user can run, even across capture workspaces.
 
 ### Embedded Web UI
 
-Desktop builds use the platform WebView to display Live, session details, Sessions, Settings, and the server map:
+Desktop builds use the platform WebView to display Live, session details, Sessions, Path health, Settings, and the server map:
 
 - **Windows** — Microsoft Edge WebView2 (install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if needed).
 - **macOS** — WKWebView (included with the OS).

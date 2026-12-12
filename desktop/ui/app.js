@@ -5,6 +5,7 @@ const SIDEBAR_KEY = "packetboss-nav-collapsed";
 const PAGE_TITLES = {
   live: "Live",
   sessions: "Sessions",
+  "path-health": "Path health",
   settings: "Settings",
   map: "Sessions",
   details: "Session details",

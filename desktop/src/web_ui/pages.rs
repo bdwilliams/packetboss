@@ -1,4 +1,4 @@
-use crate::{archive, format_ms, map, monitor, server, Dashboard, View};
+use crate::{archive, format_ms, map, monitor, path_health, server, Dashboard, View};
 use monitor::{GameProfile, Method, Timestamp};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
@@ -12,6 +12,10 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
         View::Live if app.live_session_details => ("details", details(app, now)),
         View::Live => ("live", Value::Null),
         View::History => ("sessions", history(app)),
+        View::PathHealth => (
+            "path-health",
+            path_health::snapshot(app.workspace.as_deref(), &app.path_health_window, now),
+        ),
         View::Settings => ("settings", settings(app, now)),
     }
 }
