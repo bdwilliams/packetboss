@@ -184,7 +184,6 @@ fn instance_lock_prevents_a_second_claim_and_releases_on_close() -> io::Result<(
 enum View {
     Live,
     History,
-    Map,
     Events,
     Settings,
 }

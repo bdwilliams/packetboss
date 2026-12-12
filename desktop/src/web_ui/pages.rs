@@ -11,7 +11,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
     match app.view {
         View::Live if app.live_session_details => ("details", details(app, now)),
         View::Live => ("live", Value::Null),
-        View::History | View::Map => ("sessions", history(app)),
+        View::History => ("sessions", history(app)),
         View::Settings => ("settings", settings(app, now)),
         View::Events => (
             "events",
