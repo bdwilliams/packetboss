@@ -14,7 +14,12 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
         View::History => ("sessions", history(app)),
         View::PathHealth => (
             "path-health",
-            path_health::snapshot(app.workspace.as_deref(), &app.path_health_window, now),
+            path_health::snapshot(
+                app.workspace.as_deref(),
+                &app.path_health_window,
+                app.path_health_days,
+                now,
+            ),
         ),
         View::Settings => ("settings", settings(app, now)),
     }

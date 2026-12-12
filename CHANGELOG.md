@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Add Path health: always-on router/ISP/public probe incident journal with cadence, hop breakdown, and density for analysis outside matches.
+- Let Path health retention be configured (1–90 days) and copy or export an ISP-ready Markdown log for the selected window.
 - Remove the standalone Events page; Live sticky alerts and Session detail timelines cover the same ground.
 - Sessions opens as a match grid; opening a match shows a zoomed decorative map hero (location / hostname / IP:port), full analysis, and other visits to that server.
 - Keep match-average ping beside the Ping label and tint current ping amber when it rises above that average.

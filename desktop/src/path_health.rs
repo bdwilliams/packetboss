@@ -8,8 +8,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-const RETENTION_DAYS: i64 = 7;
+pub const DEFAULT_RETENTION_DAYS: i64 = 7;
+pub const MIN_RETENTION_DAYS: i64 = 1;
+pub const MAX_RETENTION_DAYS: i64 = 90;
 const JOURNAL_NAME: &str = "path-health.jsonl";
+const RETENTION_PREF: &str = "packetboss-path-health-days.txt";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Incident {
@@ -58,7 +61,28 @@ pub fn hop_tags(probes: &[Probe], time: Timestamp) -> Vec<&'static str> {
     hops
 }
 
-pub fn append(workspace: &Path, incident: &Incident) -> Result<(), String> {
+pub fn clamp_retention_days(days: i64) -> i64 {
+    days.clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
+}
+
+pub fn load_retention_days(workspace: Option<&Path>) -> i64 {
+    workspace
+        .map(|root| root.join("work").join(RETENTION_PREF))
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|value| value.trim().parse().ok())
+        .map(clamp_retention_days)
+        .unwrap_or(DEFAULT_RETENTION_DAYS)
+}
+
+pub fn save_retention_days(workspace: &Path, days: i64) -> Result<i64, String> {
+    let days = clamp_retention_days(days);
+    let work = workspace.join("work");
+    fs::create_dir_all(&work).map_err(|error| error.to_string())?;
+    fs::write(work.join(RETENTION_PREF), days.to_string()).map_err(|error| error.to_string())?;
+    Ok(days)
+}
+
+pub fn append(workspace: &Path, incident: &Incident, retention_days: i64) -> Result<(), String> {
     let work = workspace.join("work");
     fs::create_dir_all(&work).map_err(|error| error.to_string())?;
     let path = journal_path(workspace);
@@ -69,7 +93,7 @@ pub fn append(workspace: &Path, incident: &Incident) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let line = serde_json::to_string(incident).map_err(|error| error.to_string())?;
     writeln!(file, "{line}").map_err(|error| error.to_string())?;
-    prune(workspace, incident.time)
+    prune(workspace, incident.time, retention_days)
 }
 
 pub fn load(workspace: &Path) -> Vec<Incident> {
@@ -85,8 +109,8 @@ pub fn load(workspace: &Path) -> Vec<Incident> {
         .collect()
 }
 
-fn prune(workspace: &Path, now: Timestamp) -> Result<(), String> {
-    let cutoff = now - Duration::days(RETENTION_DAYS);
+pub fn prune(workspace: &Path, now: Timestamp, retention_days: i64) -> Result<(), String> {
+    let cutoff = now - Duration::days(clamp_retention_days(retention_days));
     let kept: Vec<_> = load(workspace)
         .into_iter()
         .filter(|incident| incident.time >= cutoff)
@@ -108,15 +132,37 @@ fn rewrite(workspace: &Path, incidents: &[Incident]) -> Result<(), String> {
     fs::rename(&tmp, &path).map_err(|error| error.to_string())
 }
 
-pub fn window_hours(label: &str) -> i64 {
+pub fn normalize_window(label: &str) -> &'static str {
     match label {
+        "7d" => "7d",
+        "all" => "all",
+        _ => "24h",
+    }
+}
+
+pub fn window_hours(label: &str, retention_days: i64) -> i64 {
+    match normalize_window(label) {
         "7d" => 24 * 7,
+        "all" => 24 * clamp_retention_days(retention_days),
         _ => 24,
     }
 }
 
-pub fn snapshot(workspace: Option<&Path>, window: &str, now: Timestamp) -> Value {
-    let hours = window_hours(window);
+pub fn window_label(window: &str, retention_days: i64) -> String {
+    match normalize_window(window) {
+        "7d" => "Last 7 days".into(),
+        "all" => format!("All retained ({retention_days} days)"),
+        _ => "Last 24 hours".into(),
+    }
+}
+
+fn incidents_in_window(
+    workspace: Option<&Path>,
+    window: &str,
+    retention_days: i64,
+    now: Timestamp,
+) -> (Vec<Incident>, Timestamp) {
+    let hours = window_hours(window, retention_days);
     let cutoff = now - Duration::hours(hours);
     let mut incidents: Vec<_> = workspace
         .map(load)
@@ -125,6 +171,18 @@ pub fn snapshot(workspace: Option<&Path>, window: &str, now: Timestamp) -> Value
         .filter(|incident| incident.time >= cutoff && incident.time <= now)
         .collect();
     incidents.sort_by_key(|incident| incident.time);
+    (incidents, cutoff)
+}
+
+pub fn snapshot(
+    workspace: Option<&Path>,
+    window: &str,
+    retention_days: i64,
+    now: Timestamp,
+) -> Value {
+    let window = normalize_window(window);
+    let retention_days = clamp_retention_days(retention_days);
+    let (incidents, cutoff) = incidents_in_window(workspace, window, retention_days, now);
 
     let count = incidents.len();
     let gaps: Vec<i64> = incidents
@@ -150,10 +208,13 @@ pub fn snapshot(workspace: Option<&Path>, window: &str, now: Timestamp) -> Value
         }
     }
 
-    let density = density_buckets(&incidents, window, cutoff, now);
+    let density = density_buckets(&incidents, window, retention_days, cutoff, now);
 
     json!({
-        "window": if window == "7d" { "7d" } else { "24h" },
+        "window": window,
+        "retention_days": retention_days,
+        "min_retention_days": MIN_RETENTION_DAYS,
+        "max_retention_days": MAX_RETENTION_DAYS,
         "honesty": "PC path probes only (router, ISP hops, public internet). Not game OCR or match evidence.",
         "cadence": {
             "count": count,
@@ -169,8 +230,91 @@ pub fn snapshot(workspace: Option<&Path>, window: &str, now: Timestamp) -> Value
             "public": public,
         },
         "density": density,
-        "incidents": incidents.iter().rev().take(80).map(incident_json).collect::<Vec<_>>(),
+        "incidents": incidents.iter().rev().take(200).map(incident_json).collect::<Vec<_>>(),
+        "incident_total": count,
     })
+}
+
+pub fn isp_report_markdown(
+    workspace: Option<&Path>,
+    window: &str,
+    retention_days: i64,
+    now: Timestamp,
+) -> String {
+    let window = normalize_window(window);
+    let retention_days = clamp_retention_days(retention_days);
+    let (incidents, _cutoff) = incidents_in_window(workspace, window, retention_days, now);
+    let snap = snapshot(workspace, window, retention_days, now);
+    let cadence = snap.get("cadence").cloned().unwrap_or(json!({}));
+    let hops = snap.get("hops").cloned().unwrap_or(json!({}));
+
+    let mut text = String::from("# PacketBoss path health report\n\n");
+    text.push_str(
+        "PacketBoss records independent PC path probes (router LAN, configured ISP hops, and public internet targets). These are not game OCR readings and are not proof of a single root cause—ICMP/TCP targets can rate-limit or drop replies while forwarding traffic.\n\n",
+    );
+    text.push_str(&format!(
+        "- **Window:** {}\n- **Retention setting:** {retention_days} days\n- **Cadence:** {}\n- **Incidents:** {}\n- **Median gap:** {}\n- **Longest quiet:** {}\n- **Hop counts:** router {}, ISP {}, public {}\n\n",
+        window_label(window, retention_days),
+        cadence.get("headline").and_then(Value::as_str).unwrap_or("—"),
+        cadence.get("count").and_then(Value::as_u64).unwrap_or(0),
+        cadence
+            .get("median_gap_label")
+            .and_then(Value::as_str)
+            .unwrap_or("—"),
+        cadence
+            .get("longest_quiet_label")
+            .and_then(Value::as_str)
+            .unwrap_or("—"),
+        hops.get("router").and_then(Value::as_u64).unwrap_or(0),
+        hops.get("isp").and_then(Value::as_u64).unwrap_or(0),
+        hops.get("public").and_then(Value::as_u64).unwrap_or(0),
+    ));
+
+    if incidents.is_empty() {
+        text.push_str("No path incidents were recorded in this window.\n");
+        return text;
+    }
+
+    text.push_str("## Timeline\n\n");
+    for incident in incidents.iter().rev() {
+        let hops = if incident.hops.is_empty() {
+            "public".into()
+        } else {
+            incident.hops.join(", ")
+        };
+        let match_note = if incident.in_match {
+            "yes"
+        } else {
+            "no (idle / outside match)"
+        };
+        text.push_str(&format!(
+            "### {} · {}\n\n- **Summary:** {}\n- **Hops:** {hops}\n- **Public probes missed:** {}/{}\n- **During match capture:** {match_note}\n- **Detail:** {}\n\n",
+            incident.time.format("%Y-%m-%d %H:%M:%S %:z"),
+            incident.severity,
+            incident.summary,
+            incident.missed,
+            incident.total,
+            incident.detail,
+        ));
+    }
+    text
+}
+
+pub fn save_report(
+    workspace: &Path,
+    window: &str,
+    retention_days: i64,
+    now: Timestamp,
+) -> Result<PathBuf, String> {
+    let outputs = workspace.join("outputs");
+    fs::create_dir_all(&outputs).map_err(|error| error.to_string())?;
+    let file = outputs.join(format!(
+        "PacketBoss path health - {}.md",
+        now.format("%Y-%m-%d_%H%M%S")
+    ));
+    let markdown = isp_report_markdown(Some(workspace), window, retention_days, now);
+    fs::write(&file, markdown).map_err(|error| error.to_string())?;
+    Ok(file)
 }
 
 fn incident_json(incident: &Incident) -> Value {
@@ -245,22 +389,33 @@ fn duration_label(seconds: Option<i64>) -> Option<String> {
 fn density_buckets(
     incidents: &[Incident],
     window: &str,
+    retention_days: i64,
     cutoff: Timestamp,
     now: Timestamp,
 ) -> Value {
-    if window == "7d" {
-        let mut buckets = [0u32; 7];
+    let window = normalize_window(window);
+    if window == "7d" || window == "all" {
+        let days = if window == "7d" {
+            7
+        } else {
+            clamp_retention_days(retention_days).clamp(1, 31) as usize
+        };
+        let mut buckets = vec![0u32; days];
         let day_secs = 86400i64;
         for incident in incidents {
             let age = (now - incident.time).num_seconds().max(0);
-            let index = ((age / day_secs) as usize).min(6);
-            // oldest left → newest right: reverse day index
-            buckets[6 - index] = buckets[6 - index].saturating_add(1);
+            let index = ((age / day_secs) as usize).min(days.saturating_sub(1));
+            let slot = days - 1 - index;
+            buckets[slot] = buckets[slot].saturating_add(1);
         }
-        let labels: Vec<_> = (0..7)
+        let labels: Vec<_> = (0..days)
             .map(|offset| {
-                let day = (now - Duration::days(6 - offset as i64)).date_naive();
-                day.format("%a").to_string()
+                let day = (now - Duration::days((days - 1 - offset) as i64)).date_naive();
+                if days <= 7 {
+                    day.format("%a").to_string()
+                } else {
+                    day.format("%m/%d").to_string()
+                }
             })
             .collect();
         return json!({ "mode": "day", "labels": labels, "counts": buckets });

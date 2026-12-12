@@ -305,6 +305,7 @@ struct Dashboard {
     last_refresh: Instant,
     view: View,
     path_health_window: String,
+    path_health_days: i64,
     pin: bool,
     pin_pending: bool,
     reported: f32,
@@ -436,6 +437,7 @@ impl Dashboard {
                 fs::read_to_string(root.join("work/packetboss-debug-logging.txt")).ok()
             })
             .is_some_and(|value| value.trim() == "true");
+        let path_health_days = path_health::load_retention_days(workspace.as_deref());
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -550,6 +552,7 @@ impl Dashboard {
             last_refresh: Instant::now() - Duration::from_secs(5),
             view: View::Live,
             path_health_window: "24h".into(),
+            path_health_days,
             pin,
             pin_pending: true,
             reported: 0.0,
@@ -1304,7 +1307,9 @@ impl Dashboard {
             };
             self.add_event(kind.summary().to_owned(), severity, full_detail);
             if let Some(root) = &self.workspace {
-                if let Err(error) = path_health::append(root, &incident) {
+                if let Err(error) =
+                    path_health::append(root, &incident, self.path_health_days)
+                {
                     debug_log::write(&format!("path health journal · {error}"));
                 }
             }

@@ -717,13 +717,34 @@ function leavePage() {
 function mountPathHealth(data) {
   const windowSelect = node("select");
   windowSelect.setAttribute("aria-label", "Path health window");
-  windowSelect.append(new Option("Last 24 hours", "24h"), new Option("Last 7 days", "7d"));
-  windowSelect.value = data.window === "7d" ? "7d" : "24h";
+  windowSelect.append(
+    new Option("Last 24 hours", "24h"),
+    new Option("Last 7 days", "7d"),
+    new Option("All retained", "all"),
+  );
+  windowSelect.value = ["7d", "all"].includes(data.window) ? data.window : "24h";
   windowSelect.addEventListener("change", () => {
     post("path-health-window", { window: windowSelect.value });
     if (typeof pollSoon === "function") pollSoon();
   });
-  title("Path health", windowSelect);
+  const retention = field("Keep days", data.retention_days ?? 7, {
+    type: "number",
+    min: data.min_retention_days ?? 1,
+    max: data.max_retention_days ?? 90,
+  });
+  retention.control.setAttribute("aria-label", "Path health retention days");
+  const saveRetention = button("Save retention", () => {
+    post("path-health-days", { days: Number(retention.control.value) || 7 });
+    if (typeof pollSoon === "function") pollSoon();
+  });
+  title(
+    "Path health",
+    windowSelect,
+    action("Copy ISP log", "export-path-health", { copy: true }),
+    action("Export ISP log", "export-path-health", { copy: false }),
+  );
+  const retentionBar = toolbar(retention.wrapper, saveRetention);
+  pane.append(retentionBar);
   pageParts = {
     honesty: section(pane),
     cadence: section(pane, "Cadence"),
@@ -731,6 +752,7 @@ function mountPathHealth(data) {
     density: section(pane, "Density"),
     timeline: section(pane, "Incidents"),
     window: windowSelect,
+    retention: retention.control,
   };
 }
 
@@ -750,11 +772,11 @@ function pathDensity(density) {
   return wrap;
 }
 
-function pathIncidentList(incidents) {
+function pathIncidentList(incidents, total) {
   if (!incidents?.length) {
     return [node("p", "No path incidents recorded in this window yet. Leave PacketBoss running to build a journal.", "muted")];
   }
-  return incidents.map((incident) => {
+  const nodes = incidents.map((incident) => {
     const hops = (incident.hops || []).join(" · ") || "public";
     const match = incident.in_match ? " · in match" : "";
     const disclosure = node("details", null, "event-detail");
@@ -765,11 +787,29 @@ function pathIncidentList(incidents) {
     );
     return disclosure;
   });
+  if (total > incidents.length) {
+    nodes.push(node(
+      "p",
+      `Showing ${incidents.length} of ${total} incidents. Export or copy the ISP log for the full window.`,
+      "muted",
+    ));
+  }
+  return nodes;
 }
 
 function renderPathHealth(data) {
-  if (pageParts.window && pageParts.window.value !== (data.window === "7d" ? "7d" : "24h")) {
-    pageParts.window.value = data.window === "7d" ? "7d" : "24h";
+  const windowValue = ["7d", "all"].includes(data.window) ? data.window : "24h";
+  if (pageParts.window && pageParts.window.value !== windowValue) {
+    pageParts.window.value = windowValue;
+  }
+  if (
+    pageParts.retention
+    && document.activeElement !== pageParts.retention
+    && Number(pageParts.retention.value) !== Number(data.retention_days ?? 7)
+  ) {
+    pageParts.retention.value = data.retention_days ?? 7;
+    pageParts.retention.min = data.min_retention_days ?? 1;
+    pageParts.retention.max = data.max_retention_days ?? 90;
   }
   const cadence = data.cadence || {};
   const hops = data.hops || {};
@@ -802,9 +842,12 @@ function renderPathHealth(data) {
     node("h2", "Density"),
     pathDensity(density),
   ]);
-  update(pageParts.timeline, data.incidents || [], (incidents) => [
+  update(pageParts.timeline, {
+    incidents: data.incidents || [],
+    total: data.incident_total ?? (data.incidents || []).length,
+  }, ({ incidents, total }) => [
     node("h2", "Incidents"),
-    ...pathIncidentList(incidents),
+    ...pathIncidentList(incidents, total),
   ]);
 }
 

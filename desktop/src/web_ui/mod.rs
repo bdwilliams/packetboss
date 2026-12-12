@@ -7,7 +7,7 @@ mod shell;
 pub use shell::LiveWebHost;
 
 mod commands {
-    use crate::{alerts, archive, map, monitor::GameProfile, server, Dashboard, View};
+    use crate::{alerts, archive, map, monitor, monitor::GameProfile, server, Dashboard, View};
     use eframe::egui::{Context, ViewportCommand, WindowLevel};
     use serde::Deserialize;
     use std::path::{Component, Path};
@@ -50,6 +50,12 @@ mod commands {
         },
         PathHealthWindow {
             window: String,
+        },
+        PathHealthDays {
+            days: u32,
+        },
+        ExportPathHealth {
+            copy: bool,
         },
         LocateServers,
         SetPreference {
@@ -138,11 +144,42 @@ mod commands {
                 app.view = View::PathHealth;
                 app.selected_server = None;
                 app.live_session_details = false;
-                app.path_health_window = if window == "7d" {
-                    "7d".into()
+                app.path_health_window = crate::path_health::normalize_window(&window).into();
+            }
+            WebAction::PathHealthDays { days } => {
+                app.view = View::PathHealth;
+                app.selected_server = None;
+                app.live_session_details = false;
+                let days = crate::path_health::clamp_retention_days(days as i64);
+                if let Some(root) = &app.workspace {
+                    crate::path_health::save_retention_days(root, days)?;
+                    let _ = crate::path_health::prune(root, monitor::now(), days);
+                }
+                app.path_health_days = days;
+                app.message = format!("Path health keeps {days} days of incidents.");
+            }
+            WebAction::ExportPathHealth { copy } => {
+                let now = monitor::now();
+                let markdown = crate::path_health::isp_report_markdown(
+                    app.workspace.as_deref(),
+                    &app.path_health_window,
+                    app.path_health_days,
+                    now,
+                );
+                if copy {
+                    ctx.copy_text(markdown);
+                    app.message = "Copied path health report.".into();
+                } else if let Some(root) = &app.workspace {
+                    let path = crate::path_health::save_report(
+                        root,
+                        &app.path_health_window,
+                        app.path_health_days,
+                        now,
+                    )?;
+                    app.message = format!("Saved {}", path.display());
                 } else {
-                    "24h".into()
-                };
+                    return Err("Workspace is not available for export.".into());
+                }
             }
             WebAction::FilterSessions { query, endpoint } => {
                 app.view = View::History;
