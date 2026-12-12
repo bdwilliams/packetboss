@@ -297,10 +297,14 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
         .flatten();
     #[cfg(not(windows))]
     let loss: Option<f64> = None;
+    let latency_label = app
+        .match_ping_average()
+        .map(|avg| format!("Ping · avg {avg:.0} ms"))
+        .unwrap_or_else(|| "Ping".into());
     GameReports {
         subtitle,
         latency: format_ms(app.overlay_latency()),
-        latency_label: "Game latency (RTT)".into(),
+        latency_label,
         loss: loss
             .map(|v| format!("{v:.0}%"))
             .unwrap_or_else(|| "—".into()),
@@ -369,29 +373,9 @@ pub(super) fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> 
     let (status, kind, result) = if app.candidate.is_some() {
         ("OK", "ok", app.game_server_status_detail(now))
     } else if match_active {
-        #[cfg(windows)]
-        let pending = app.server_identification_pending();
-        #[cfg(not(windows))]
-        let pending = app.capture.is_some() || app.external.is_some();
-        if pending {
-            (
-                "WAITING",
-                "waiting",
-                format!("Identifying… · {}", app.game_server_status_detail(now)),
-            )
-        } else {
-            (
-                "WAITING",
-                "waiting",
-                app.game_server_status_detail(now),
-            )
-        }
+        ("WAITING", "waiting", app.game_server_status_detail(now))
     } else {
-        (
-            "WAITING",
-            "waiting",
-            app.game_server_status_detail(now),
-        )
+        ("WAITING", "waiting", app.game_server_status_detail(now))
     };
     rows.push(PathRow {
         label: "Game server",

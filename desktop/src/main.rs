@@ -93,9 +93,9 @@ fn main() -> eframe::Result {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(concat!("PacketBoss v", env!("CARGO_PKG_VERSION")))
-        .with_inner_size([1240.0, 820.0])
+        .with_inner_size([1680.0, 1000.0])
         .with_minimize_button(true)
-        .with_min_inner_size([620.0, 540.0]);
+        .with_min_inner_size([960.0, 700.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON) {
         viewport = viewport.with_icon(icon);
     }
@@ -217,6 +217,7 @@ struct Dashboard {
     candidate: Option<Endpoint>,
     endpoint_source: String,
     endpoint_override: Option<Endpoint>,
+    match_ping_ms: VecDeque<f64>,
     debug_logging: bool,
     #[cfg(windows)]
     packet_monitor_request:
@@ -463,6 +464,7 @@ impl Dashboard {
             candidate: None,
             endpoint_source: String::new(),
             endpoint_override: None,
+            match_ping_ms: VecDeque::new(),
             debug_logging,
             #[cfg(windows)]
             packet_monitor_request: None,
@@ -1607,45 +1609,61 @@ impl Dashboard {
     pub(crate) fn game_server_status_detail(&self, now: Timestamp) -> String {
         if self.candidate.is_some() {
             let source = if self.endpoint_source.is_empty() {
-                "endpoint confirmed"
+                "confirmed"
             } else {
                 self.endpoint_source.as_str()
             };
             let (latency, _) = self.server_latency_primary(now);
             return format!("{latency} · {source}");
         }
-        let mut parts = Vec::new();
-        if self.router_enrichment {
-            if self.router_status.is_empty() {
-                parts.push("router SSH on".into());
-            } else {
-                parts.push(format!("router: {}", self.router_status));
-            }
-        } else {
-            parts.push("router SSH off".into());
-        }
-        #[cfg(windows)]
-        {
-            if self.packet_monitor_request.is_some() {
-                parts.push("Packet Monitor checking…".into());
-            } else if !self.packet_monitor_status.is_empty() {
-                parts.push(self.packet_monitor_status.clone());
-            } else if self.packet_monitor_elevated {
-                parts.push("Packet Monitor ready".into());
-            } else {
-                parts.push("Packet Monitor needs admin".into());
-            }
-        }
         let recent = self
             .endpoints
             .iter()
             .filter(|row| (now - row.time).num_seconds() <= 25)
             .count();
-        parts.push(format!("{recent} recent flows"));
-        if parts.is_empty() {
-            "No match endpoint detected".into()
-        } else {
-            format!("No endpoint yet · {}", parts.join(" · "))
+        #[cfg(windows)]
+        if self.packet_monitor_request.is_some() {
+            return "Packet Monitor…".into();
+        }
+        #[cfg(windows)]
+        if !self.packet_monitor_elevated
+            && matches!(
+                self.game_profile,
+                GameProfile::Automatic | GameProfile::CallOfDuty
+            )
+        {
+            return "Needs admin".into();
+        }
+        if self.router_enrichment {
+            if self.router_online == Some(false) {
+                return "Router offline".into();
+            }
+            if recent == 0 {
+                return "Waiting on router".into();
+            }
+            return format!("Watching · {recent} flows");
+        }
+        if recent == 0 {
+            return "No endpoint yet".into();
+        }
+        format!("Watching · {recent} flows")
+    }
+
+    pub(crate) fn match_ping_average(&self) -> Option<f64> {
+        if self.match_ping_ms.is_empty() {
+            return None;
+        }
+        let sum: f64 = self.match_ping_ms.iter().sum();
+        Some(sum / self.match_ping_ms.len() as f64)
+    }
+
+    fn record_match_ping(&mut self, ms: f64) {
+        if !(0.0..=9_999.0).contains(&ms) {
+            return;
+        }
+        self.match_ping_ms.push_back(ms);
+        while self.match_ping_ms.len() > 240 {
+            self.match_ping_ms.pop_front();
         }
     }
 
@@ -1862,6 +1880,7 @@ impl Dashboard {
                 Ok(capture) => {
                     self.auto_poll = None;
                     self.capture = Some(capture);
+                    self.match_ping_ms.clear();
                     #[cfg(windows)]
                     {
                         self.packet_monitor_status.clear();
@@ -1976,6 +1995,7 @@ impl Dashboard {
         self.candidate = None;
         self.endpoint_source.clear();
         self.endpoint_override = None;
+        self.match_ping_ms.clear();
         self.watch.reset();
         self.pc_game_streak = 0;
         self.session_candidates.clear();
@@ -2437,6 +2457,11 @@ impl Dashboard {
     #[cfg(windows)]
     fn record_cod_overlay(&mut self, sample: cod_overlay::Sample) {
         self.cod_ocr_latest.update(sample);
+        if let Some(ms) = sample.latency.filter(|_| {
+            self.capture.is_some() && self.cod_pre_match_phase(sample.time).is_none()
+        }) {
+            self.record_match_ping(ms);
+        }
         if self.cod_pre_match_phase(sample.time).is_none()
             && (sample.latency.is_some() || sample.loss.is_some())
             && self.cod_ocr_latest.latency(sample.time).is_some()
