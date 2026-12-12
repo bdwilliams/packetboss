@@ -83,6 +83,6 @@ From `desktop/` (there is no `Cargo.toml` in the repository root), run the follo
     cargo run
     cargo build --release --locked
 
-For local Windows testing, run `desktop/build-windows.ps1` from the repository. It updates `dist/PacketBoss.exe` and its SHA-256 checksum in place. To rebuild and relaunch without closing first (handy mid-match), run `desktop/build-and-restart.ps1`. Launch the fixed-path copy before enabling **Settings → Start with Windows** to run it automatically when you sign in. The title bar identifies the installed build.
+For local Windows testing, run `desktop/build-windows.ps1` from the repository. It updates `dist/PacketBoss.exe` and its SHA-256 checksum in place. To rebuild and relaunch without closing first (handy mid-match), run `desktop/build-and-restart.ps1` — it bumps the alpha version, commits and pushes, then refreshes `dist/PacketBoss.exe`. Launch the fixed-path copy before enabling **Settings → Start with Windows** to run it automatically when you sign in. The title bar identifies the installed build.
 
 The [build workflow](.github/workflows/desktop-preview.yml) tests and packages Windows x64, macOS Apple Silicon (arm64), and Linux x64. For a release draft, commit the desktop/Cargo.toml version and matching [changelog](CHANGELOG.md) section, then push a tag such as desktop-v3.0.0-alpha.16. The draft contains the three unsigned packages, a SHA-256 checksum for each, and the changelog. Review the draft and its assets before publishing.

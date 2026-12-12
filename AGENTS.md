@@ -45,11 +45,11 @@ Windows local test binary (fixed path for Start with Windows):
 # Build only → dist/PacketBoss.exe
 powershell -File desktop/build-windows.ps1
 
-# Build, stop the running app, reinstall, relaunch (use while gaming)
+# Bump alpha version, commit+push, build, stop running app, reinstall, relaunch
 powershell -File desktop/build-and-restart.ps1
 ```
 
-When Brian says **“build and restart”**, **“rebuild”**, or **“restart PacketBoss”** after a code change: run `desktop/build-and-restart.ps1` from the repo root (do not ask him to close the app first). Prefer that over `cargo run` for Windows Live testing.
+When Brian says **“build and restart”**, **“rebuild”**, or **“restart PacketBoss”**: run `desktop/build-and-restart.ps1` from the repo root (do not ask him to close the app first). That script **always bumps** `desktop/Cargo.toml` (e.g. `3.0.0-alpha.N` → `N+1`), updates `Cargo.lock`, **commits and pushes** to `origin/main`, then rebuilds and relaunches `dist/PacketBoss.exe` so the title bar shows the new version. Prefer that over `cargo run` for Windows Live testing. Use `-NoBump` / `-SkipGit` only if Brian explicitly asks to skip those steps.
 
 From repo root:
 
