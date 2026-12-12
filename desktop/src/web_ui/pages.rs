@@ -12,6 +12,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
         View::Live if app.live_session_details => ("details", details(app, now)),
         View::Live => ("live", Value::Null),
         View::History => ("sessions", history(app)),
+        View::Replays => ("replays", replays(app)),
         View::PathHealth => (
             "path-health",
             path_health::snapshot(
@@ -23,6 +24,39 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
         ),
         View::Settings => ("settings", settings(app, now)),
     }
+}
+
+fn replays(app: &Dashboard) -> Value {
+    let clips: Vec<_> = app
+        .replays
+        .clips
+        .iter()
+        .map(|clip| {
+            json!({
+                "id": clip.id,
+                "game": clip.game,
+                "created": clip.created.to_rfc3339(),
+                "classification": clip.classification,
+                "severity": clip.severity,
+                "peak_latency_ms": clip.peak_latency_ms,
+                "peak_loss_pct": clip.peak_loss_pct,
+                "duration_secs": clip.duration_secs,
+                "region": clip.region,
+                "bytes": clip.bytes,
+                "protected": clip.protected,
+                "has_video": clip.has_video,
+                "path": clip.path,
+                "endpoint": clip.endpoint,
+            })
+        })
+        .collect();
+    json!({
+        "clips": clips,
+        "hotkey": app.replays.config.hotkey,
+        "video_enabled": app.replays.config.video_enabled,
+        "recording_ready": app.replays.recording_ready(),
+        "note": "Telemetry bookmarks are local. Gameplay video capture requires an enabled hardware encoder backend.",
+    })
 }
 
 fn event(event: &monitor::Event) -> Value {
@@ -452,6 +486,16 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
             "Write debug log for match detection",
             app.debug_logging,
         ),
+        (
+            "video-capture",
+            "Enable gameplay video capture (when encoder ready)",
+            app.replays.config.video_enabled,
+        ),
+        (
+            "auto-record-incidents",
+            "Auto-bookmark high-impact incidents",
+            app.replays.config.auto_record_incidents,
+        ),
     ];
     #[cfg(windows)]
     let toggles = {
@@ -495,12 +539,23 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         "build_id": crate::debug_log::build_id(),
         "debug_logging": app.debug_logging,
         "debug_log_path": crate::debug_log::log_path().map(|path| path.display().to_string()),
+        "update_status": app.update_status,
         "wizard": wizard.open.then(|| json!({
             "router": wizard.router, "client": wizard.client, "username": wizard.ssh_user,
             "port": wizard.ssh_port, "key": wizard.key_name, "hosts": wizard.hosts_name,
             "public_key": wizard.public_key, "busy": wizard.test_request.is_some() || wizard.setup_request.is_some(),
             "status": wizard.status, "verified": wizard.step == 3,
         })),
+        "intelligence": {
+            "hotkey": app.replays.config.hotkey,
+            "video_enabled": app.replays.config.video_enabled,
+            "auto_record_incidents": app.replays.config.auto_record_incidents,
+            "encoder_available": app.replays.encoder_available(),
+            "encoder": app.replays.capture_health().encoder,
+            "pre_event_secs": app.replays.config.pre_event.as_secs(),
+            "post_event_secs": app.replays.config.post_event.as_secs(),
+            "note": "Gameplay video capture stays opt-in. Telemetry bookmarks work without video.",
+        },
     })
 }
 
@@ -568,6 +623,49 @@ fn details(app: &Dashboard, now: Timestamp) -> Value {
     let can_confirm_server = app.can_check_match_server();
     #[cfg(not(windows))]
     let can_confirm_server = false;
+    let incidents: Vec<_> = app
+        .diagnosis
+        .history()
+        .iter()
+        .chain(app.diagnosis.active())
+        .map(|incident| {
+            json!({
+                "id": incident.id,
+                "headline": incident.headline,
+                "classification": incident.classification.short_label(),
+                "severity": incident.severity.as_str(),
+                "confidence": incident.confidence.label(),
+                "summary": incident.summary,
+                "duration_secs": incident.duration_secs(now),
+                "active": incident.active,
+                "recommended_action": incident.recommended_action,
+                "peak_loss_pct": incident.peaks.game_loss_pct,
+                "peak_latency_ms": incident.peaks.game_latency_ms.or(incident.peaks.server_latency_ms),
+            })
+        })
+        .collect();
+    let related_replays: Vec<_> = app
+        .replays
+        .clips
+        .iter()
+        .filter(|clip| {
+            app.capture
+                .as_ref()
+                .is_some_and(|c| clip.session_id.as_deref() == Some(c.stamp.as_str()))
+                || clip.session_id.is_none()
+        })
+        .take(12)
+        .map(|clip| {
+            json!({
+                "id": clip.id,
+                "classification": clip.classification,
+                "severity": clip.severity,
+                "has_video": clip.has_video,
+                "peak_loss_pct": clip.peak_loss_pct,
+                "created": clip.created.to_rfc3339(),
+            })
+        })
+        .collect();
     json!({
         "recording": app.capture.is_some(),
         "clear": app.clear,
@@ -576,6 +674,19 @@ fn details(app: &Dashboard, now: Timestamp) -> Value {
         "path": super::live_api::path_rows(app, now, app.match_is_active_for_api(now)),
         "diagnostics": diagnostics(app, now),
         "events": app.notes.iter().map(event).collect::<Vec<_>>(),
+        "incidents": incidents,
+        "replays": related_replays,
+        "baseline_summary": app.baselines.compare(
+            app.session_game(),
+            app.candidate.as_ref().map(|e| e.key()).as_deref(),
+            "game_latency",
+            {
+                #[cfg(windows)]
+                { app.cod_ocr_latest.latency(now) }
+                #[cfg(not(windows))]
+                { None }
+            },
+        ).map(|hit| hit.summary),
         "sockets": app.local_discovery.sockets.iter().take(20).collect::<Vec<_>>(),
         "map": map_data(app, true),
     })

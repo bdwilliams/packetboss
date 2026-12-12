@@ -5,6 +5,7 @@ const SIDEBAR_KEY = "packetboss-nav-collapsed";
 const PAGE_TITLES = {
   live: "Live",
   sessions: "Sessions",
+  replays: "Replays",
   "path-health": "Path health",
   settings: "Settings",
   map: "Sessions",
@@ -167,11 +168,56 @@ function initPathSetup() {
     post("navigate", { page: "settings" });
   });
   $("setup-settings")?.addEventListener("click", () => post("navigate", { page: "settings" }));
+  $("setup-back")?.addEventListener("click", () => post("onboarding", { command: "back" }));
+  $("setup-next")?.addEventListener("click", (event) => {
+    const step = $("path-setup")?.dataset?.step || "";
+    if (step === "path") {
+      post("path-targets", pathSetupPayload(false));
+    }
+    postBusy(event.currentTarget, "onboarding", { command: "next" }, "Working…");
+  });
+  $("setup-skip-router")?.addEventListener("click", () => post("onboarding", { command: "skip-router" }));
+  $("setup-open-router")?.addEventListener("click", () => post("onboarding", { command: "open-router" }));
+  $("setup-finish")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, "onboarding", { command: "finish" }, "Finishing…");
+  });
+  $("setup-launch-admin")?.addEventListener("change", (event) => {
+    post("set-preference", { key: "launch-admin", value: Boolean(event.currentTarget.checked) });
+  });
+  $("setup-cod-ocr")?.addEventListener("change", (event) => {
+    post("set-preference", { key: "cod-ocr", value: Boolean(event.currentTarget.checked) });
+  });
+}
+
+function renderSetupSteps(steps, current) {
+  const host = $("setup-steps");
+  if (!host) return;
+  if (!steps?.length) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  const labels = {
+    welcome: "Welcome",
+    path: "Path probes",
+    options: "Options",
+    router: "Router SSH",
+    done: "Done",
+  };
+  host.replaceChildren(
+    ...steps.map((step) => {
+      const item = document.createElement("li");
+      item.textContent = labels[step] || step;
+      item.className = step === current ? "is-current" : "";
+      if (steps.indexOf(step) < steps.indexOf(current)) item.classList.add("is-done");
+      return item;
+    }),
+  );
 }
 
 function applyPathSetup(setup) {
   const panel = $("path-setup");
-  const metrics = $("live-metrics");
   if (!panel) return;
   const dashboardParts = ["live-metrics", "path-section", "dashboard-alerts", "chart-section"];
   if (!setup) {
@@ -187,6 +233,11 @@ function applyPathSetup(setup) {
     const el = $(id);
     if (el) el.hidden = true;
   }
+  const onboarding = setup.mode === "onboarding";
+  const step = setup.step || "welcome";
+  panel.dataset.step = step;
+  panel.dataset.mode = setup.mode || "path";
+  renderSetupSteps(onboarding ? setup.steps : [], step);
   setText("setup-headline", setup.headline);
   setText("setup-detail", setup.detail);
   const syncField = (id, value) => {
@@ -205,6 +256,20 @@ function applyPathSetup(setup) {
     const input = $(id);
     if (input) input.disabled = !editable;
   }
+  const showPath = !onboarding || step === "path";
+  const showOptions = onboarding && step === "options" && setup.show_windows_options;
+  const pathFields = $("setup-path-fields");
+  const pathActions = $("setup-path-actions");
+  const options = $("setup-options");
+  const onboardActions = $("setup-onboarding-actions");
+  if (pathFields) pathFields.hidden = !showPath;
+  if (pathActions) pathActions.hidden = onboarding ? step !== "path" : false;
+  if (options) options.hidden = !showOptions;
+  if (onboardActions) onboardActions.hidden = !onboarding;
+  const admin = $("setup-launch-admin");
+  if (admin && document.activeElement !== admin) admin.checked = Boolean(setup.launch_admin);
+  const ocr = $("setup-cod-ocr");
+  if (ocr && document.activeElement !== ocr) ocr.checked = Boolean(setup.cod_ocr);
   const busy = Boolean(setup.path_busy);
   for (const id of ["setup-save", "setup-test", "setup-suggest"]) {
     const btn = $(id);
@@ -212,6 +277,24 @@ function applyPathSetup(setup) {
     if (!busy) clearBusy(btn);
     btn.disabled = busy || !editable || btn.dataset.busy === "1";
   }
+  for (const id of ["setup-next", "setup-finish", "setup-back", "setup-skip-router", "setup-open-router"]) {
+    const btn = $(id);
+    if (!btn) continue;
+    if (btn.dataset.busy !== "1") clearBusy(btn);
+  }
+  const back = $("setup-back");
+  if (back) back.hidden = !onboarding || step === "welcome";
+  const next = $("setup-next");
+  if (next) {
+    next.hidden = !onboarding || step === "done";
+    next.textContent = step === "router" ? "Continue without SSH" : "Continue";
+  }
+  const skip = $("setup-skip-router");
+  if (skip) skip.hidden = !(onboarding && step === "router");
+  const openRouter = $("setup-open-router");
+  if (openRouter) openRouter.hidden = !(onboarding && step === "router");
+  const finish = $("setup-finish");
+  if (finish) finish.hidden = !(onboarding && step === "done");
   const status = $("setup-status");
   if (status) {
     const text = setup.path_status || "";
@@ -483,6 +566,7 @@ function applyPayload(data) {
   }
   setText("game-loss", gr.loss);
   setText("game-loss-label", gr.loss_label);
+  applyBaselines(data.baselines || []);
 
   const pc = data.packetboss_checks || {};
   setText("checks-sub", pc.subtitle);
@@ -492,6 +576,7 @@ function applyPayload(data) {
   setText("check-secondary-label", pc.secondary_label);
 
   renderPaths(data.paths);
+  renderIntel(data, match);
 
   const standby = $("standby-banner");
   if (standby) {
@@ -508,16 +593,39 @@ function applyPayload(data) {
   }
 
   const eventBanner = $("event-banner");
+  const evidence = $("event-evidence");
   if (eventBanner) {
-    const showEvent =
-      match && data.recent_event && (data.recent_event.body || "").trim().length > 0;
+    const ev = data.recent_event;
+    const showEvent = match && ev && (ev.body || "").trim().length > 0;
     eventBanner.hidden = !showEvent;
+    eventBanner.classList.remove("tone-green", "tone-amber", "tone-red", "tone-gray", "is-recovered");
     if (showEvent) {
-      setText("event-body", data.recent_event.body);
-      $("event-body").title = data.recent_event.body;
+      const tone = ev.tone || "red";
+      eventBanner.classList.add(`tone-${tone}`);
+      if (ev.active === false) eventBanner.classList.add("is-recovered");
+      setText("event-kicker", ev.active === false ? "RECOVERED" : "DIAGNOSIS");
+      setText("event-badge", ev.headline || "GAME IMPACT");
+      const duration =
+        ev.duration_secs != null ? ` · Duration ${ev.duration_secs}s` : "";
+      const classLabel = ev.classification ? ` · ${ev.classification}` : "";
+      const body = `${ev.summary || ev.body || ""}${classLabel}${duration}`;
+      setText("event-body", body);
+      $("event-body").title = body;
+      eventBanner.dataset.incidentId = ev.incident_id || "";
+      if (evidence) {
+        evidence.hidden = evidence.dataset.open !== "1";
+        if (evidence.dataset.open === "1") {
+          renderEvidence(evidence, ev);
+        }
+      }
     } else {
       setText("event-body", "");
       $("event-body").removeAttribute("title");
+      if (evidence) {
+        evidence.hidden = true;
+        evidence.dataset.open = "0";
+        evidence.replaceChildren();
+      }
     }
   }
 
@@ -621,9 +729,142 @@ function wireControls() {
     post("toggle-details");
     pollSoon();
   });
+  $("btn-save-replay")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, "save-replay", undefined, "Saving…");
+  });
+  $("event-banner")?.addEventListener("click", () => {
+    const evidence = $("event-evidence");
+    const banner = $("event-banner");
+    if (!evidence || !banner || banner.hidden) return;
+    const open = evidence.dataset.open === "1";
+    evidence.dataset.open = open ? "0" : "1";
+    evidence.hidden = open;
+    if (!open) {
+      // Evidence content refreshed on next poll via applyPayload.
+      pollSoon();
+    }
+  });
   document.querySelectorAll(".nav-item[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => navigateOptimistic(btn.dataset.nav));
   });
+}
+
+function applyBaselines(rows) {
+  const latency = rows.find((r) => r.metric === "game_latency");
+  const loss = rows.find((r) => r.metric === "game_loss");
+  const setBaseline = (id, hit) => {
+    const el = $(id);
+    if (!el) return;
+    if (!hit) {
+      el.hidden = true;
+      el.textContent = "";
+      return;
+    }
+    el.hidden = false;
+    el.textContent = `Typical: ${hit.typical} (${hit.delta})`;
+    el.classList.remove("tone-green", "tone-amber", "tone-red", "tone-gray");
+    el.classList.add(`tone-${hit.tone || "gray"}`);
+  };
+  setBaseline("game-latency-baseline", latency);
+  setBaseline("game-loss-baseline", loss);
+}
+
+function renderIntel(data, match) {
+  const row = $("intel-row");
+  const rep = data.reputation;
+  const rec = data.recording_intel || {};
+  const bw = data.bandwidth;
+  if (row) {
+    const showRep = match && rep && rep.matches > 0;
+    row.hidden = !match && !rec.status;
+    const card = $("reputation-card");
+    if (card) {
+      card.hidden = !showRep;
+      if (showRep) {
+        setText("reputation-grade", `${(rep.label || "SERVER").toUpperCase()} — ${rep.grade}`.toUpperCase());
+        setText("reputation-label", rep.exact ? "Exact endpoint history" : "Regional history");
+        setText("reputation-summary", rep.summary || "");
+      }
+    }
+    setText("recording-status", rec.status || "Telemetry bookmarks on");
+    const detail = rec.enabled
+      ? rec.ready
+        ? `Hotkey ${rec.hotkey || "F8"} · hardware capture ready`
+        : `Hotkey ${rec.hotkey || "F8"} · encoder unavailable`
+      : `Hotkey ${rec.hotkey || "F8"} saves a telemetry bookmark`;
+    setText("recording-detail", detail);
+    const hint = $("hotkey-hint");
+    if (hint) {
+      hint.hidden = false;
+      hint.textContent = rec.hotkey || "F8";
+    }
+  }
+  const panel = $("bandwidth-panel");
+  if (panel) {
+    panel.hidden = !bw;
+    if (bw) {
+      const reason = $("bandwidth-reason");
+      if (reason) {
+        reason.hidden = !bw.reason;
+        reason.textContent = bw.reason || "";
+      }
+      const tbody = $("bandwidth-rows");
+      if (tbody) {
+        tbody.replaceChildren();
+        if (!bw.supported || !(bw.processes || []).length) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 3;
+          td.textContent = bw.reason || "No per-application samples yet.";
+          tr.append(td);
+          tbody.append(tr);
+        } else {
+          for (const proc of bw.processes) {
+            const tr = document.createElement("tr");
+            for (const value of [proc.name, proc.download, proc.upload]) {
+              const td = document.createElement("td");
+              td.textContent = value;
+              tr.append(td);
+            }
+            tbody.append(tr);
+          }
+        }
+      }
+    }
+  }
+}
+
+function renderEvidence(host, ev) {
+  host.replaceChildren();
+  const addList = (title, items) => {
+    if (!items || !items.length) return;
+    const h = document.createElement("div");
+    h.className = "evidence-title";
+    h.textContent = title;
+    host.append(h);
+    const ul = document.createElement("ul");
+    ul.className = "evidence-list";
+    for (const item of items) {
+      const li = document.createElement("li");
+      li.textContent = item;
+      ul.append(li);
+    }
+    host.append(ul);
+  };
+  addList("Supporting evidence", ev.supporting);
+  addList("Contradictory evidence", ev.contradictory);
+  if (ev.recommended_action) {
+    const action = document.createElement("p");
+    action.className = "evidence-action";
+    action.textContent = ev.recommended_action;
+    host.append(action);
+  }
+  if (ev.confidence) {
+    const conf = document.createElement("p");
+    conf.className = "evidence-meta";
+    conf.textContent = `Confidence: ${ev.confidence}`;
+    host.append(conf);
+  }
 }
 
 wireControls();

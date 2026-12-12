@@ -33,6 +33,11 @@ pub struct LivePayload {
     pub build_id: String,
     pub debug_logging: bool,
     pub endpoint_source: Option<String>,
+    pub baselines: Vec<BaselineCompare>,
+    pub baseline_summary: Option<String>,
+    pub reputation: Option<ReputationPayload>,
+    pub bandwidth: Option<BandwidthPayload>,
+    pub recording_intel: RecordingPayload,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -49,6 +54,11 @@ pub struct LiveHealth {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct PathSetupWizard {
+    /// `onboarding` for first-run multi-step flow, `path` for the Live path-only card.
+    pub mode: &'static str,
+    /// welcome | path | options | router | done (onboarding); empty for path-only.
+    pub step: String,
+    pub steps: Vec<&'static str>,
     pub headline: String,
     pub detail: String,
     pub router: String,
@@ -57,6 +67,9 @@ pub struct PathSetupWizard {
     pub path_status: String,
     pub path_busy: bool,
     pub editable: bool,
+    pub launch_admin: bool,
+    pub cod_ocr: bool,
+    pub show_windows_options: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -92,6 +105,75 @@ pub struct PathRow {
 pub struct RecentEvent {
     pub time: String,
     pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classification: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incident_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended_action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supporting: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contradictory: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BaselineCompare {
+    pub metric: String,
+    pub current: String,
+    pub typical: String,
+    pub delta: String,
+    pub summary: String,
+    pub tone: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ReputationPayload {
+    pub label: String,
+    pub grade: String,
+    pub summary: String,
+    pub matches: u32,
+    pub typical_ping: Option<String>,
+    pub exact: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BandwidthPayload {
+    pub supported: bool,
+    pub reason: Option<String>,
+    pub download: Option<String>,
+    pub upload: Option<String>,
+    pub top: Option<String>,
+    pub processes: Vec<BandwidthRow>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BandwidthRow {
+    pub name: String,
+    pub download: String,
+    pub upload: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordingPayload {
+    pub ready: bool,
+    pub enabled: bool,
+    pub hotkey: String,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -176,6 +258,35 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         build_id: crate::debug_log::build_id(),
         debug_logging: app.debug_logging,
         endpoint_source: (!app.endpoint_source.is_empty()).then(|| app.endpoint_source.clone()),
+        baselines: baseline_compares(app, now, match_active),
+        baseline_summary: baseline_summary(app, now, match_active),
+        reputation: reputation_payload(app, match_active),
+        bandwidth: bandwidth_payload(app),
+        recording_intel: RecordingPayload {
+            ready: app.replays.recording_ready(),
+            enabled: app.replays.config.video_enabled,
+            hotkey: app.replays.config.hotkey.clone(),
+            status: {
+                let encoder = app.replays.capture_health().encoder;
+                if app.replays.recording_ready() {
+                    format!(
+                        "Capture ready{}",
+                        encoder
+                            .map(|e| format!(" ({e})"))
+                            .unwrap_or_default()
+                    )
+                } else if app.replays.config.video_enabled {
+                    "Encoder unavailable".into()
+                } else if app.replays.encoder_available() {
+                    format!(
+                        "Telemetry bookmarks on · {}",
+                        encoder.unwrap_or_else(|| "hardware encoder detected".into())
+                    )
+                } else {
+                    "Telemetry bookmarks on".into()
+                }
+            },
+        },
     }
 }
 
@@ -239,18 +350,83 @@ fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
 }
 
 fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWizard> {
-    if health.path_configured && health.path_live {
-        return None;
-    }
     if app.capture.is_some() || app.external.is_some() || app.saving.is_some() {
         return None;
     }
+    let editable = true;
+    #[cfg(windows)]
+    let launch_admin = app.launch_admin;
+    #[cfg(not(windows))]
+    let launch_admin = false;
+    #[cfg(windows)]
+    let cod_ocr = app.cod_ocr_enabled;
+    #[cfg(not(windows))]
+    let cod_ocr = false;
+    #[cfg(windows)]
+    let show_windows_options = true;
+    #[cfg(not(windows))]
+    let show_windows_options = false;
+
+    if !app.setup_complete {
+        let step = if app.onboarding_step.is_empty() {
+            "welcome".to_string()
+        } else {
+            app.onboarding_step.clone()
+        };
+        let (headline, detail) = match step.as_str() {
+            "path" => (
+                "Set up path probes".into(),
+                "Enter your router’s LAN IP (usually this PC’s default gateway). PacketBoss pings your router, optional ISP hops, and the public internet every few seconds. Save targets before continuing.".into(),
+            ),
+            "options" => (
+                "Windows monitoring options".into(),
+                "These defaults keep Packet Monitor, Call of Duty OCR, and elevation ready for Live sessions. You can change them later in Settings.".into(),
+            ),
+            "router" => (
+                "Optional: router SSH enrichment".into(),
+                "Advanced. PacketBoss can read conntrack over SSH for stronger NAT-side server identification. Path probes already work without this—skip if you are unsure.".into(),
+            ),
+            "done" => (
+                "You’re ready".into(),
+                "Path monitoring is configured. Open Live to watch for a match, or fine-tune Settings anytime.".into(),
+            ),
+            _ => (
+                "Welcome to PacketBoss".into(),
+                "This short setup points path probes at your router, reviews Windows options, and optionally configures router SSH. You can revisit everything in Settings.".into(),
+            ),
+        };
+        let mut steps = vec!["welcome", "path"];
+        if show_windows_options {
+            steps.push("options");
+        }
+        steps.push("router");
+        steps.push("done");
+        return Some(PathSetupWizard {
+            mode: "onboarding",
+            step,
+            steps,
+            headline,
+            detail,
+            router: app.path_router.clone(),
+            isp_first: app.path_isp_first.clone(),
+            isp_upstream: app.path_isp_upstream.clone(),
+            path_status: app.path_test_status.clone(),
+            path_busy: app.path_test_request.is_some(),
+            editable: editable && app.workspace.is_some() && app.settings.is_some(),
+            launch_admin,
+            cod_ocr,
+            show_windows_options,
+        });
+    }
+
     if health.path_configured {
         return None;
     }
-    let editable = app.capture.is_none() && app.external.is_none() && app.saving.is_none();
     if app.workspace.is_none() || app.settings.is_none() {
         return Some(PathSetupWizard {
+            mode: "path",
+            step: String::new(),
+            steps: Vec::new(),
             headline: "Workspace not ready".into(),
             detail: "PacketBoss needs a workspace folder with monitoring settings before path probes can run. Check the message at the top of the window or restart from your PacketBoss data folder.".into(),
             router: app.path_router.clone(),
@@ -259,9 +435,15 @@ fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWi
             path_status: app.path_test_status.clone(),
             path_busy: app.path_test_request.is_some(),
             editable: false,
+            launch_admin,
+            cod_ocr,
+            show_windows_options,
         });
     }
     Some(PathSetupWizard {
+        mode: "path",
+        step: String::new(),
+        steps: Vec::new(),
         headline: "Set up path probes".into(),
         detail: "Enter your router’s LAN IP (usually the default gateway on this PC). PacketBoss pings your router, ISP hops, and the public internet every few seconds—this powers the path table and readiness chart. ISP hops are optional; suggest them after the router IP is saved.".into(),
         router: app.path_router.clone(),
@@ -270,6 +452,9 @@ fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWi
         path_status: app.path_test_status.clone(),
         path_busy: app.path_test_request.is_some(),
         editable,
+        launch_admin,
+        cod_ocr,
+        show_windows_options,
     })
 }
 
@@ -482,7 +667,51 @@ fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<R
     if !match_active {
         return None;
     }
-    // Newest first; a fresh event resets the 60s sticky window.
+    if let Some(incident) = app.diagnosis.banner_incident(now) {
+        let time = incident.started.format("%I:%M:%S %p").to_string();
+        let time = time.trim_start_matches('0').trim_start_matches(' ').to_string();
+        let duration = incident.duration_secs(now);
+        let status = if incident.active {
+            "Active"
+        } else {
+            "Recovered"
+        };
+        let body = format!(
+            "{} · {} · {} · Duration {duration}s · {status}",
+            incident.headline,
+            incident.summary,
+            incident.classification.short_label()
+        );
+        return Some(RecentEvent {
+            time,
+            body,
+            headline: Some(incident.headline.clone()),
+            summary: Some(incident.summary.clone()),
+            classification: Some(incident.classification.short_label().into()),
+            severity: Some(incident.severity.as_str().into()),
+            tone: Some(incident.severity.tone().into()),
+            confidence: Some(incident.confidence.label().into()),
+            duration_secs: Some(duration),
+            active: Some(incident.active),
+            incident_id: Some(incident.id.clone()),
+            recommended_action: incident.recommended_action.clone(),
+            supporting: Some(
+                incident
+                    .supporting
+                    .iter()
+                    .map(|e| format!("{}: {}", e.source, e.detail))
+                    .collect(),
+            ),
+            contradictory: Some(
+                incident
+                    .contradictory
+                    .iter()
+                    .map(|e| format!("{}: {}", e.source, e.detail))
+                    .collect(),
+            ),
+        });
+    }
+    // Fallback to legacy note-based banner.
     let event = app.notes.iter().find(|event| {
         (0..=RECENT_EVENT_SECONDS).contains(&(now - event.time).num_seconds())
             && (glance::event_is_spike_worthy(&event.summary, event.severity)
@@ -495,7 +724,158 @@ fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<R
     } else {
         format!("{time} · {} · {}", event.summary, event.detail)
     };
-    Some(RecentEvent { time, body })
+    Some(RecentEvent {
+        time,
+        body,
+        headline: Some(event.summary.clone()),
+        summary: Some(event.detail.clone()),
+        classification: None,
+        severity: Some(match event.severity {
+            monitor::Severity::High => "impact".into(),
+            monitor::Severity::Warning => "warning".into(),
+            monitor::Severity::Info => "unknown".into(),
+        }),
+        tone: Some(match event.severity {
+            monitor::Severity::High => "red".into(),
+            monitor::Severity::Warning => "amber".into(),
+            monitor::Severity::Info => "gray".into(),
+        }),
+        confidence: None,
+        duration_secs: None,
+        active: Some(true),
+        incident_id: None,
+        recommended_action: None,
+        supporting: None,
+        contradictory: None,
+    })
+}
+
+fn baseline_compares(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec<BaselineCompare> {
+    if !match_active {
+        return Vec::new();
+    }
+    let game = app.session_game();
+    let endpoint = app.candidate.as_ref().map(|e| e.key());
+    let mut rows = Vec::new();
+    #[cfg(windows)]
+    let current_latency = app.cod_ocr_latest.latency(now);
+    #[cfg(not(windows))]
+    let current_latency = None;
+    #[cfg(windows)]
+    let current_loss = app.cod_ocr_latest.loss(now);
+    #[cfg(not(windows))]
+    let current_loss = None;
+    for (metric, current) in [
+        ("game_latency", current_latency),
+        ("game_loss", current_loss),
+    ] {
+        if let Some(hit) = app
+            .baselines
+            .compare(game, endpoint.as_deref(), metric, current)
+        {
+            let tone = if hit.samples < 20 {
+                "gray"
+            } else if metric.contains("loss") {
+                if hit.delta <= 0.5 {
+                    "green"
+                } else if hit.delta < 2.0 {
+                    "amber"
+                } else {
+                    "red"
+                }
+            } else if hit.delta.abs() < (hit.typical * 0.15).max(5.0) {
+                "green"
+            } else if hit.delta > 0.0 {
+                "amber"
+            } else {
+                "green"
+            };
+            rows.push(BaselineCompare {
+                metric: metric.into(),
+                current: if metric.contains("loss") {
+                    format!("{:.1}%", hit.current)
+                } else {
+                    format!("{:.0} ms", hit.current)
+                },
+                typical: if metric.contains("loss") {
+                    format!("{:.1}%", hit.typical)
+                } else {
+                    format!("{:.0} ms", hit.typical)
+                },
+                delta: if metric.contains("loss") {
+                    format!("{:+.1}%", hit.delta)
+                } else {
+                    format!("{:+.0} ms", hit.delta)
+                },
+                summary: hit.summary,
+                tone,
+            });
+        }
+    }
+    rows
+}
+
+fn baseline_summary(app: &Dashboard, now: Timestamp, match_active: bool) -> Option<String> {
+    let rows = baseline_compares(app, now, match_active);
+    rows.first().map(|row| row.summary.clone()).or_else(|| {
+        match_active.then(|| "Insufficient history to establish a baseline.".into())
+    })
+}
+
+fn reputation_payload(app: &Dashboard, match_active: bool) -> Option<ReputationPayload> {
+    if !match_active {
+        return None;
+    }
+    let endpoint = app.candidate.as_ref()?.key();
+    let region = app
+        .candidate
+        .as_ref()
+        .and_then(|e| app.locations.get(&e.address))
+        .map(|loc| {
+            [loc.city.as_str(), loc.region.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .filter(|s| !s.is_empty());
+    let hostname = app
+        .candidate
+        .as_ref()
+        .and_then(|e| app.hostnames.get(&e.address))
+        .cloned();
+    let card = app
+        .reputation
+        .card_for(&endpoint, region.as_deref(), hostname.as_deref());
+    Some(ReputationPayload {
+        label: card.label,
+        grade: card.grade.label().into(),
+        summary: card.summary,
+        matches: card.matches,
+        typical_ping: card.typical_ping_ms.map(|ms| format!("{ms:.0} ms")),
+        exact: card.exact_endpoint,
+    })
+}
+
+fn bandwidth_payload(app: &Dashboard) -> Option<BandwidthPayload> {
+    let snap = app.bandwidth.snapshot()?;
+    Some(BandwidthPayload {
+        supported: snap.supported,
+        reason: snap.unavailable_reason.clone(),
+        download: snap.total_download_mbps.map(|v| format!("{v:.1} Mbps")),
+        upload: snap.total_upload_mbps.map(|v| format!("{v:.1} Mbps")),
+        top: snap.top_process_name.clone(),
+        processes: snap
+            .processes
+            .iter()
+            .take(8)
+            .map(|p| BandwidthRow {
+                name: p.name.clone(),
+                download: format!("{:.1} Mbps", p.download_mbps),
+                upload: format!("{:.1} Mbps", p.upload_mbps),
+            })
+            .collect(),
+    })
 }
 
 fn path_status(light: glance::PathLight) -> (&'static str, &'static str) {

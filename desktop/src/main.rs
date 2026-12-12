@@ -2,10 +2,12 @@
 
 mod alerts;
 mod archive;
+mod updater;
 #[cfg(windows)]
 mod cod_overlay;
 mod debug_log;
 mod glance;
+mod intelligence;
 mod path_health;
 mod path_probes;
 mod web_ui;
@@ -185,6 +187,7 @@ fn instance_lock_prevents_a_second_claim_and_releases_on_close() -> io::Result<(
 enum View {
     Live,
     History,
+    Replays,
     PathHealth,
     Settings,
 }
@@ -245,6 +248,11 @@ struct Dashboard {
     path_isp_upstream: String,
     path_test_request: Option<mpsc::Receiver<String>>,
     path_test_status: String,
+    /// First-run wizard step: welcome | path | options | router | done.
+    onboarding_step: String,
+    setup_complete: bool,
+    update_status: String,
+    update_request: Option<mpsc::Receiver<Result<String, String>>>,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
     last_auto_poll: Instant,
     last_router_observation: Option<Timestamp>,
@@ -361,6 +369,12 @@ struct Dashboard {
     started_at: Instant,
     startup_match_checked: bool,
     pending_restart: Option<Endpoint>,
+    diagnosis: intelligence::DiagnosisEngine,
+    baselines: intelligence::baselines::BaselineStore,
+    reputation: intelligence::reputation::ReputationStore,
+    bandwidth: intelligence::bandwidth::BandwidthMonitor,
+    replays: intelligence::replay::ReplayController,
+    hotkey_f8_down: bool,
 }
 
 impl Dashboard {
@@ -438,6 +452,21 @@ impl Dashboard {
             })
             .is_some_and(|value| value.trim() == "true");
         let path_health_days = path_health::load_retention_days(workspace.as_deref());
+        let mut setup_complete =
+            preference_enabled_exact(workspace.as_deref(), "setup-complete");
+        // Existing installs that already have path probes configured skip the first-run wizard.
+        if !setup_complete
+            && probe_engine.is_some()
+            && !path_router.trim().is_empty()
+            && workspace.is_some()
+        {
+            if let Some(root) = workspace.as_ref() {
+                let _ = fs::create_dir_all(root.join("work"));
+                if fs::write(root.join("work/packetboss-setup-complete.txt"), "true").is_ok() {
+                    setup_complete = true;
+                }
+            }
+        }
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -451,7 +480,7 @@ impl Dashboard {
                         egui::TextureOptions::LINEAR,
                     )
                 }),
-            workspace,
+            workspace: workspace.clone(),
             settings,
             probe_engine,
             game_profile: GameProfile::default(),
@@ -493,6 +522,14 @@ impl Dashboard {
             path_isp_upstream: path_isp_upstream.clone(),
             path_test_request: None,
             path_test_status: String::new(),
+            onboarding_step: if setup_complete {
+                String::new()
+            } else {
+                "welcome".into()
+            },
+            setup_complete,
+            update_status: String::new(),
+            update_request: None,
             auto_poll: None,
             last_auto_poll: Instant::now() - monitor::ROUTER_POLL_INTERVAL,
             last_router_observation: None,
@@ -608,6 +645,30 @@ impl Dashboard {
             started_at: Instant::now(),
             startup_match_checked: false,
             pending_restart: None,
+            diagnosis: intelligence::DiagnosisEngine::default(),
+            baselines: workspace
+                .as_deref()
+                .map(intelligence::baselines::BaselineStore::load)
+                .unwrap_or_default(),
+            reputation: workspace
+                .as_deref()
+                .map(intelligence::reputation::ReputationStore::load)
+                .unwrap_or_default(),
+            bandwidth: intelligence::bandwidth::BandwidthMonitor::default(),
+            replays: {
+                let mut ctrl = intelligence::replay::ReplayController::new(
+                    intelligence::replay::ReplayConfig::default(),
+                );
+                if let Some(root) = workspace.as_deref() {
+                    ctrl.clips = intelligence::replay::ReplayController::load_index(root);
+                    // Video capture defaults off unless explicitly enabled.
+                    ctrl.config.video_enabled = preference_enabled_exact(Some(root), "video-capture");
+                    ctrl.config.auto_record_incidents =
+                        preference_enabled(Some(root), "auto-record-incidents");
+                }
+                ctrl
+            },
+            hotkey_f8_down: false,
         };
         debug_log::set_enabled(app.debug_logging);
         debug_log::write(&format!(
@@ -702,6 +763,25 @@ impl Dashboard {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.path_test_status = "Path probe test stopped unexpectedly.".into();
                     self.path_test_request = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = self.update_request.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok(Ok(status)) => {
+                    self.update_request = None;
+                    self.update_status = status.clone();
+                    self.message = status;
+                }
+                Ok(Err(error)) => {
+                    self.update_request = None;
+                    self.update_status = error.clone();
+                    self.message = error;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.update_request = None;
+                    self.update_status = "Update check stopped unexpectedly.".into();
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -1328,6 +1408,159 @@ impl Dashboard {
             }
         }
         self.active_burst = burst;
+        self.tick_intelligence(time);
+    }
+
+    fn tick_intelligence(&mut self, time: Timestamp) {
+        self.poll_replay_hotkey();
+        self.bandwidth.tick();
+        let input = intelligence::snapshot_input(self, time);
+        self.replays.push_sample(intelligence::replay::TelemetrySample {
+            t_mono_ms: 0,
+            wall: time,
+            game_latency_ms: input.game_latency_ms,
+            game_loss_pct: input.game_loss_pct,
+            server_latency_ms: input.server.latest_ms.or(input.server.median_ms),
+            server_loss_pct: input.server.loss_pct(),
+            router_latency_ms: input.router.latest_ms.or(input.router.median_ms),
+            public_latency_ms: input.public.latest_ms.or(input.public.median_ms),
+            jitter_ms: input.jitter_ms,
+            download_mbps: input.download_mbps,
+            upload_mbps: input.upload_mbps,
+            incident_id: self.diagnosis.active().map(|i| i.id.clone()),
+        });
+        let incident = self.diagnosis.evaluate(&input).cloned();
+        if let Some(incident) = incident.as_ref().filter(|i| i.active) {
+            if let Some(root) = self.workspace.clone() {
+                if let Some(result) = self.replays.maybe_auto_clip(time, incident, &root) {
+                    if let Err(error) = result {
+                        self.message = format!("Replay bookmark failed: {error}");
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn save_replay_bookmark(&mut self, note: Option<String>) {
+        let time = monitor::now();
+        let input = intelligence::snapshot_input(self, time);
+        let incident = self.diagnosis.bookmark(time, &input, note).clone();
+        if let Some(root) = self.workspace.clone() {
+            match self.replays.bookmark(time, &incident, &root) {
+                Ok(_) => {
+                    self.message = format!("Replay saved ({})", incident.headline);
+                    self.add_event(
+                        "Replay bookmark".into(),
+                        Severity::Info,
+                        incident.summary.clone(),
+                    );
+                }
+                Err(error) => self.message = format!("Replay bookmark failed: {error}"),
+            }
+        }
+    }
+
+    fn poll_replay_hotkey(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F8};
+            let down = unsafe { GetAsyncKeyState(VK_F8 as i32) } as u16 & 0x8000 != 0;
+            if down && !self.hotkey_f8_down {
+                self.save_replay_bookmark(Some("Manual hotkey bookmark".into()));
+            }
+            self.hotkey_f8_down = down;
+        }
+        #[cfg(not(windows))]
+        {
+            // Global hotkeys outside the focused window are Windows-first for now.
+        }
+    }
+
+    fn record_session_intelligence(&mut self, started: Timestamp, ended: Timestamp) {
+        let game = self.session_game().to_owned();
+        let endpoint = self.candidate.as_ref().map(|e| e.key());
+        let region = self.candidate.as_ref().and_then(|e| {
+            self.locations.get(&e.address).map(|loc| {
+                [loc.city.as_str(), loc.region.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+        });
+        let hostname = self
+            .candidate
+            .as_ref()
+            .and_then(|e| self.hostnames.get(&e.address).cloned());
+        let gameplay_secs = (ended - started).num_seconds().max(0) as f64;
+        let median_ping = self.match_ping_average();
+        let game_loss = self
+            .notes
+            .iter()
+            .any(|e| e.summary.contains("Game-reported"));
+        let local_network = self.diagnosis.history().iter().any(|i| {
+            matches!(
+                i.classification,
+                intelligence::types::Classification::LocalNetwork
+            )
+        }) || self
+            .diagnosis
+            .active()
+            .is_some_and(|i| matches!(i.classification, intelligence::types::Classification::LocalNetwork));
+        let server_or_route = self.diagnosis.history().iter().any(|i| {
+            matches!(
+                i.classification,
+                intelligence::types::Classification::GameServerOrRoute
+                    | intelligence::types::Classification::GameReportedOnly
+            )
+        });
+        let corroborated = self.diagnosis.history().iter().any(|i| {
+            matches!(
+                i.classification,
+                intelligence::types::Classification::IspOrUpstream
+                    | intelligence::types::Classification::GameServerOrRoute
+                    | intelligence::types::Classification::MultipleFactors
+            )
+        });
+        let affected_secs: f64 = self
+            .diagnosis
+            .history()
+            .iter()
+            .chain(self.diagnosis.active())
+            .map(|i| i.duration_secs(ended) as f64)
+            .sum();
+        let input = intelligence::snapshot_input(self, ended);
+        self.baselines.ingest_sample(
+            &game,
+            endpoint.as_deref(),
+            region.as_deref(),
+            input.game_latency_ms,
+            input.server.median_ms.or(input.public.median_ms),
+            input.jitter_ms,
+            input.game_loss_pct,
+            input.server.loss_pct().or(input.public.loss_pct()),
+        );
+        if let Some(endpoint) = endpoint.as_deref() {
+            self.reputation.record_match(
+                endpoint,
+                region.as_deref(),
+                hostname.as_deref(),
+                gameplay_secs,
+                median_ping,
+                input.jitter_ms,
+                game_loss,
+                corroborated,
+                local_network,
+                server_or_route,
+                affected_secs,
+                &ended.to_rfc3339(),
+                Some(&game),
+            );
+        }
+        if let Some(root) = &self.workspace {
+            let _ = self.baselines.save(root);
+            let _ = self.reputation.save(root);
+        }
     }
 
     fn router_verified(&mut self, time: Timestamp) {
@@ -2024,6 +2257,8 @@ impl Dashboard {
         let (Some(capture), Some(root)) = (self.capture.take(), self.workspace.clone()) else {
             return;
         };
+        let ended = monitor::now();
+        self.record_session_intelligence(capture.started, ended);
         if let Some(probes) = &self.probe_engine {
             probes.stop_recording();
         }
@@ -2044,7 +2279,6 @@ impl Dashboard {
         self.session_candidates.clear();
         self.memory_warned.clear();
         let events = std::mem::take(&mut self.events);
-        let ended = monitor::now();
         #[cfg(windows)]
         let full_packet_capture = self.full_packet_capture.take();
         self.auto_session = None;
@@ -3179,6 +3413,25 @@ fn preference_enabled(workspace: Option<&Path>, name: &str) -> bool {
         .and_then(|path| fs::read_to_string(path).ok())
         .map(|value| value.trim() != "false")
         .unwrap_or(true)
+}
+
+/// Opt-in preferences that default off unless the workspace file is exactly `true`.
+fn preference_enabled_exact(workspace: Option<&Path>, name: &str) -> bool {
+    workspace
+        .map(|root| root.join(format!("work/packetboss-{name}.txt")))
+        .and_then(|path| fs::read_to_string(path).ok())
+        .is_some_and(|value| value.trim() == "true")
+}
+
+pub(crate) fn mark_setup_complete(app: &mut Dashboard) -> Result<(), String> {
+    if let Some(root) = &app.workspace {
+        fs::create_dir_all(root.join("work")).map_err(|error| error.to_string())?;
+        fs::write(root.join("work/packetboss-setup-complete.txt"), "true")
+            .map_err(|error| error.to_string())?;
+    }
+    app.setup_complete = true;
+    app.onboarding_step.clear();
+    Ok(())
 }
 
 fn format_ms(ms: Option<f64>) -> String {

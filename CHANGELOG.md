@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Professionalize the public repo face: MIT license, CONTRIBUTING, SECURITY, screenshot-led README, and docs images.
+- Add a first-run setup wizard on Live (path probes, Windows options, optional router SSH) with a durable setup-complete flag.
+- Ship a Windows Inno Setup installer from CI/GitHub Releases and an in-app Check for updates action against published releases.
+- Add real-time lag diagnosis that correlates game reports with router, ISP, public, and server probes, with sticky Live banners and expandable evidence.
+- Track personal performance baselines and server reputation for Live KPI comparisons and match-start history cards.
+- Add telemetry replay bookmarks (Save Replay / hotkey), a Replays gallery page, and a modular gameplay-capture backend interface (hardware video still opt-in).
+- Surface expandable bandwidth status on Live when utilization samples are available.
 - Add Path health: always-on router/ISP/public probe incident journal with cadence, hop breakdown, and density for analysis outside matches.
 - Let Path health retention be configured (1–90 days) and copy or export an ISP-ready Markdown log for the selected window.
 - Remove the standalone Events page; Live sticky alerts and Session detail timelines cover the same ground.
