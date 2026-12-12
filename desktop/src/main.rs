@@ -368,6 +368,7 @@ struct Dashboard {
     reputation: intelligence::reputation::ReputationStore,
     bandwidth: intelligence::bandwidth::BandwidthMonitor,
     replays: intelligence::replay::ReplayController,
+    hotkey_f8_down: bool,
 }
 
 impl Dashboard {
@@ -631,9 +632,14 @@ impl Dashboard {
                 );
                 if let Some(root) = workspace.as_deref() {
                     ctrl.clips = intelligence::replay::ReplayController::load_index(root);
+                    // Video capture defaults off unless explicitly enabled.
+                    ctrl.config.video_enabled = preference_enabled_exact(Some(root), "video-capture");
+                    ctrl.config.auto_record_incidents =
+                        preference_enabled(Some(root), "auto-record-incidents");
                 }
                 ctrl
             },
+            hotkey_f8_down: false,
         };
         debug_log::set_enabled(app.debug_logging);
         debug_log::write(&format!(
@@ -1358,6 +1364,7 @@ impl Dashboard {
     }
 
     fn tick_intelligence(&mut self, time: Timestamp) {
+        self.poll_replay_hotkey();
         self.bandwidth.tick();
         let input = intelligence::snapshot_input(self, time);
         self.replays.push_sample(intelligence::replay::TelemetrySample {
@@ -1402,6 +1409,109 @@ impl Dashboard {
                 }
                 Err(error) => self.message = format!("Replay bookmark failed: {error}"),
             }
+        }
+    }
+
+    fn poll_replay_hotkey(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F8};
+            let down = unsafe { GetAsyncKeyState(VK_F8 as i32) } as u16 & 0x8000 != 0;
+            if down && !self.hotkey_f8_down {
+                self.save_replay_bookmark(Some("Manual hotkey bookmark".into()));
+            }
+            self.hotkey_f8_down = down;
+        }
+        #[cfg(not(windows))]
+        {
+            // Global hotkeys outside the focused window are Windows-first for now.
+        }
+    }
+
+    fn record_session_intelligence(&mut self, started: Timestamp, ended: Timestamp) {
+        let game = self.session_game().to_owned();
+        let endpoint = self.candidate.as_ref().map(|e| e.key());
+        let region = self.candidate.as_ref().and_then(|e| {
+            self.locations.get(&e.address).map(|loc| {
+                [loc.city.as_str(), loc.region.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+        });
+        let hostname = self
+            .candidate
+            .as_ref()
+            .and_then(|e| self.hostnames.get(&e.address).cloned());
+        let gameplay_secs = (ended - started).num_seconds().max(0) as f64;
+        let median_ping = self.match_ping_average();
+        let game_loss = self
+            .notes
+            .iter()
+            .any(|e| e.summary.contains("Game-reported"));
+        let local_network = self.diagnosis.history().iter().any(|i| {
+            matches!(
+                i.classification,
+                intelligence::types::Classification::LocalNetwork
+            )
+        }) || self
+            .diagnosis
+            .active()
+            .is_some_and(|i| matches!(i.classification, intelligence::types::Classification::LocalNetwork));
+        let server_or_route = self.diagnosis.history().iter().any(|i| {
+            matches!(
+                i.classification,
+                intelligence::types::Classification::GameServerOrRoute
+                    | intelligence::types::Classification::GameReportedOnly
+            )
+        });
+        let corroborated = self.diagnosis.history().iter().any(|i| {
+            matches!(
+                i.classification,
+                intelligence::types::Classification::IspOrUpstream
+                    | intelligence::types::Classification::GameServerOrRoute
+                    | intelligence::types::Classification::MultipleFactors
+            )
+        });
+        let affected_secs: f64 = self
+            .diagnosis
+            .history()
+            .iter()
+            .chain(self.diagnosis.active())
+            .map(|i| i.duration_secs(ended) as f64)
+            .sum();
+        let input = intelligence::snapshot_input(self, ended);
+        self.baselines.ingest_sample(
+            &game,
+            endpoint.as_deref(),
+            region.as_deref(),
+            input.game_latency_ms,
+            input.server.median_ms.or(input.public.median_ms),
+            input.jitter_ms,
+            input.game_loss_pct,
+            input.server.loss_pct().or(input.public.loss_pct()),
+        );
+        if let Some(endpoint) = endpoint.as_deref() {
+            self.reputation.record_match(
+                endpoint,
+                region.as_deref(),
+                hostname.as_deref(),
+                gameplay_secs,
+                median_ping,
+                input.jitter_ms,
+                game_loss,
+                corroborated,
+                local_network,
+                server_or_route,
+                affected_secs,
+                &ended.to_rfc3339(),
+                Some(&game),
+            );
+        }
+        if let Some(root) = &self.workspace {
+            let _ = self.baselines.save(root);
+            let _ = self.reputation.save(root);
         }
     }
 
@@ -2099,6 +2209,8 @@ impl Dashboard {
         let (Some(capture), Some(root)) = (self.capture.take(), self.workspace.clone()) else {
             return;
         };
+        let ended = monitor::now();
+        self.record_session_intelligence(capture.started, ended);
         if let Some(probes) = &self.probe_engine {
             probes.stop_recording();
         }
@@ -2119,7 +2231,6 @@ impl Dashboard {
         self.session_candidates.clear();
         self.memory_warned.clear();
         let events = std::mem::take(&mut self.events);
-        let ended = monitor::now();
         #[cfg(windows)]
         let full_packet_capture = self.full_packet_capture.take();
         self.auto_session = None;
@@ -3254,6 +3365,14 @@ fn preference_enabled(workspace: Option<&Path>, name: &str) -> bool {
         .and_then(|path| fs::read_to_string(path).ok())
         .map(|value| value.trim() != "false")
         .unwrap_or(true)
+}
+
+/// Opt-in preferences that default off unless the workspace file is exactly `true`.
+fn preference_enabled_exact(workspace: Option<&Path>, name: &str) -> bool {
+    workspace
+        .map(|root| root.join(format!("work/packetboss-{name}.txt")))
+        .and_then(|path| fs::read_to_string(path).ok())
+        .is_some_and(|value| value.trim() == "true")
 }
 
 fn format_ms(ms: Option<f64>) -> String {

@@ -2,6 +2,8 @@
 
 pub mod baselines;
 pub mod bandwidth;
+#[cfg(windows)]
+pub mod capture_windows;
 pub mod diagnosis;
 pub mod replay;
 pub mod reputation;

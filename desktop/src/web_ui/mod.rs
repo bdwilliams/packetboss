@@ -497,6 +497,28 @@ mod commands {
             app.start_with_windows = Ok(value);
             return Ok(());
         }
+        if key == "video-capture" {
+            app.replays.config.video_enabled = value;
+            if let Some(root) = &app.workspace {
+                std::fs::write(
+                    root.join("work").join("packetboss-video-capture.txt"),
+                    value.to_string(),
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            return Ok(());
+        }
+        if key == "auto-record-incidents" {
+            app.replays.config.auto_record_incidents = value;
+            if let Some(root) = &app.workspace {
+                std::fs::write(
+                    root.join("work").join("packetboss-auto-record-incidents.txt"),
+                    value.to_string(),
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            return Ok(());
+        }
         let field = match key {
             "router-enrichment" => &mut app.router_enrichment,
             "auto-locate" => &mut app.auto_locate,

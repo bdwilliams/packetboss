@@ -258,12 +258,25 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
             ready: app.replays.recording_ready(),
             enabled: app.replays.config.video_enabled,
             hotkey: app.replays.config.hotkey.clone(),
-            status: if app.replays.recording_ready() {
-                "Capture ready".into()
-            } else if app.replays.config.video_enabled {
-                "Encoder unavailable".into()
-            } else {
-                "Telemetry bookmarks on".into()
+            status: {
+                let encoder = app.replays.capture_health().encoder;
+                if app.replays.recording_ready() {
+                    format!(
+                        "Capture ready{}",
+                        encoder
+                            .map(|e| format!(" ({e})"))
+                            .unwrap_or_default()
+                    )
+                } else if app.replays.config.video_enabled {
+                    "Encoder unavailable".into()
+                } else if app.replays.encoder_available() {
+                    format!(
+                        "Telemetry bookmarks on · {}",
+                        encoder.unwrap_or_else(|| "hardware encoder detected".into())
+                    )
+                } else {
+                    "Telemetry bookmarks on".into()
+                }
             },
         },
     }

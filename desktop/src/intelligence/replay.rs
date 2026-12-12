@@ -260,11 +260,34 @@ impl ReplayController {
     }
 
     pub fn recording_ready(&self) -> bool {
-        self.config.video_enabled && self.capture.encoder_available()
+        self.config.video_enabled && self.encoder_available()
+    }
+
+    pub fn encoder_available(&self) -> bool {
+        #[cfg(windows)]
+        {
+            if super::capture_windows::detect_encoders()
+                .into_iter()
+                .any(|e| e.hardware)
+            {
+                return true;
+            }
+        }
+        self.capture.encoder_available()
     }
 
     pub fn capture_health(&self) -> CaptureHealth {
-        self.capture.health()
+        let mut health = self.capture.health();
+        #[cfg(windows)]
+        {
+            if health.encoder.is_none() {
+                health.encoder = super::capture_windows::detect_encoders()
+                    .into_iter()
+                    .next()
+                    .map(|e| e.label);
+            }
+        }
+        health
     }
 
     pub fn push_sample(&mut self, sample: TelemetrySample) {

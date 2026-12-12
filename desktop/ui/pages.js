@@ -439,6 +439,7 @@ function mountSettings(data) {
   const port = field("Game port", data.game_port, { type: "number", min: 1, max: 65535 });
   const profileControls = toolbar(profileLabel, port.wrapper);
   const buildInfo = node("p", null, "muted build-id");
+  const intelNote = node("p", null, "muted");
   const path = section(pane, "Path probe targets");
   const router = field("Router LAN IP", data.router);
   const first = field("ISP first hop", data.isp_first);
@@ -451,7 +452,7 @@ function mountSettings(data) {
   const suggest = action("Suggest ISP hops", "suggest-hops");
   const pathStatus = node("p", null, "muted");
   const wizardHost = node("div");
-  prefs.append(profileControls, controls, buildInfo, action("Set up router SSH", "open-router"));
+  prefs.append(profileControls, controls, intelNote, buildInfo, action("Set up router SSH", "open-router"));
   path.append(toolbar(router.wrapper, first.wrapper, upstream.wrapper), toolbar(save, test, suggest), pathStatus);
   pane.append(wizardHost);
   const setProfile = () => {
@@ -462,7 +463,7 @@ function mountSettings(data) {
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
   pageParts = { requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
-    buildInfo, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
+    buildInfo, intelNote, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
 }
 
 function renderSettings(data) {
@@ -503,6 +504,12 @@ function renderSettings(data) {
     state.buildInfo.textContent = data.debug_logging
       ? `Build ${data.build_id || "unknown"} · debug logging on${path}`
       : `Build ${data.build_id || "unknown"} · debug logging off`;
+  }
+  if (state.intelNote && data.intelligence) {
+    const intel = data.intelligence;
+    const encoder = intel.encoder ? ` · ${intel.encoder}` : "";
+    state.intelNote.textContent =
+      `${intel.note || ""} Hotkey ${intel.hotkey || "F8"}${encoder}. Pre ${intel.pre_event_secs || 30}s / post ${intel.post_event_secs || 15}s.`;
   }
   renderDiagnostics(state.diagnostics, data);
   renderRouterWizard(state, data.wizard);
@@ -689,8 +696,18 @@ function mountDetails() {
   const confirm = action("Confirm server with Packet Monitor", "confirm-server");
   recorder.append(toolbar(loss.wrapper, mark, clearLabel, action("Retry OCR", "retry-ocr"),
     confirm, action("Finish session", "finish-session")));
-  pageParts = { endpoint, path, map: mapPanel(pane, true), diagnostics: diagnosticPanel(pane),
-    events: section(pane, "Session events"), recorder, clear, confirm };
+  pageParts = {
+    endpoint,
+    path,
+    map: mapPanel(pane, true),
+    diagnostics: diagnosticPanel(pane),
+    incidents: section(pane, "Diagnosed incidents"),
+    replays: section(pane, "Replay bookmarks"),
+    events: section(pane, "Session events"),
+    recorder,
+    clear,
+    confirm,
+  };
 }
 
 function renderDetails(data) {
@@ -704,6 +721,58 @@ function renderDetails(data) {
   pageParts.confirm.hidden = !data.can_confirm_server;
   renderMap(pageParts.map, data.map || {});
   renderDiagnostics(pageParts.diagnostics, data);
+  update(pageParts.incidents, data.incidents || [], (incidents) => {
+    if (!incidents.length) {
+      return [
+        node("h2", "Diagnosed incidents"),
+        node("p", data.baseline_summary || "No correlated incidents in this session yet.", "muted"),
+      ];
+    }
+    return [
+      node("h2", "Diagnosed incidents"),
+      ...(data.baseline_summary ? [node("p", data.baseline_summary, "muted")] : []),
+      ...incidents.map((incident) => {
+        const card = node("article", null, "replay-card");
+        card.append(node("div", incident.headline || incident.classification, "replay-game"));
+        card.append(
+          node(
+            "div",
+            `${incident.classification || ""} · ${incident.severity || ""} · ${incident.confidence || ""} · ${incident.duration_secs || 0}s`,
+            "replay-meta"
+          )
+        );
+        if (incident.summary) card.append(node("div", incident.summary, "replay-stats"));
+        if (incident.recommended_action) {
+          card.append(node("div", incident.recommended_action, "replay-date"));
+        }
+        return card;
+      }),
+    ];
+  });
+  update(pageParts.replays, data.replays || [], (clips) => {
+    if (!clips.length) {
+      return [
+        node("h2", "Replay bookmarks"),
+        node("p", "Use Save Replay or F8 to bookmark the rolling telemetry window.", "muted"),
+      ];
+    }
+    return [
+      node("h2", "Replay bookmarks"),
+      ...clips.map((clip) => {
+        const card = node("article", null, "replay-card");
+        card.append(node("div", clip.classification || clip.id, "replay-game"));
+        card.append(
+          node(
+            "div",
+            `${clip.severity || ""}${clip.has_video ? " · video" : " · telemetry"}`,
+            "replay-meta"
+          )
+        );
+        if (clip.created) card.append(node("div", clip.created, "replay-date"));
+        return card;
+      }),
+    ];
+  });
   update(pageParts.events, data.events || [], (events) => [node("h2", "Session events"), ...eventsList(events)]);
 }
 
