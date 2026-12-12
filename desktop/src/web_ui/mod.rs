@@ -74,6 +74,10 @@ mod commands {
         },
         SuggestHops,
         TestSound,
+        Onboarding {
+            command: String,
+        },
+        CheckUpdates,
         OpenRouter,
         RouterCommand {
             command: String,
@@ -272,6 +276,27 @@ mod commands {
                 app.start_isp_hop_suggest()
             }
             WebAction::TestSound => alerts::play_loss_alert(),
+            WebAction::Onboarding { command } => onboarding_command(ctx, app, &command)?,
+            WebAction::CheckUpdates => {
+                if app.update_request.is_some() {
+                    app.message = "Update check already running…".into();
+                    return Ok(());
+                }
+                app.update_status = "Checking GitHub Releases…".into();
+                app.message = app.update_status.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                app.update_request = Some(rx);
+                std::thread::spawn(move || {
+                    let result = (|| {
+                        let check = crate::updater::check_latest()?;
+                        if check.newer {
+                            crate::updater::open_update(&check)?;
+                        }
+                        Ok(check.summary)
+                    })();
+                    let _ = tx.send(result);
+                });
+            }
             WebAction::OpenRouter if can_reconfigure(app) => {
                 let settings = app
                     .settings
@@ -406,6 +431,102 @@ mod commands {
             && app.external.is_none()
             && app.saving.is_none()
             && !app.close_after_save
+    }
+
+    fn onboarding_command(
+        ctx: &Context,
+        app: &mut Dashboard,
+        command: &str,
+    ) -> Result<(), String> {
+        if app.setup_complete && command != "restart" {
+            return Err("Setup is already complete. Use Settings to change options.".into());
+        }
+        let windows_options = cfg!(windows);
+        let next_after_path = if windows_options { "options" } else { "router" };
+        match command {
+            "restart" => {
+                app.setup_complete = false;
+                app.onboarding_step = "welcome".into();
+                if let Some(root) = &app.workspace {
+                    let _ = std::fs::write(
+                        root.join("work/packetboss-setup-complete.txt"),
+                        "false",
+                    );
+                }
+            }
+            "next" => {
+                let step = if app.onboarding_step.is_empty() {
+                    "welcome"
+                } else {
+                    app.onboarding_step.as_str()
+                };
+                app.onboarding_step = match step {
+                    "welcome" => "path".into(),
+                    "path" => {
+                        if app.path_router.parse::<std::net::Ipv4Addr>().is_err() {
+                            return Err("Enter a valid router LAN IP before continuing.".into());
+                        }
+                        if can_reconfigure(app) {
+                            app.apply_path_targets()?;
+                            app.path_test_status = "Path targets saved.".into();
+                        }
+                        if !path_router_looks_set(app) {
+                            return Err("Save a valid router LAN IP before continuing.".into());
+                        }
+                        next_after_path.into()
+                    }
+                    "options" => "router".into(),
+                    "router" => "done".into(),
+                    "done" => {
+                        crate::mark_setup_complete(app)?;
+                        app.message = "Setup complete. Watching for a match.".into();
+                        return Ok(());
+                    }
+                    _ => "welcome".into(),
+                };
+            }
+            "back" => {
+                let step = app.onboarding_step.as_str();
+                app.onboarding_step = match step {
+                    "path" => "welcome".into(),
+                    "options" => "path".into(),
+                    "router" => {
+                        if windows_options {
+                            "options".into()
+                        } else {
+                            "path".into()
+                        }
+                    }
+                    "done" => "router".into(),
+                    _ => "welcome".into(),
+                };
+            }
+            "skip-router" => {
+                app.onboarding_step = "done".into();
+            }
+            "finish" => {
+                crate::mark_setup_complete(app)?;
+                app.message = "Setup complete. Watching for a match.".into();
+            }
+            "open-router" => {
+                dispatch(
+                    ctx,
+                    app,
+                    WebAction::OpenRouter,
+                )?;
+                app.view = View::Settings;
+            }
+            other => return Err(format!("Unknown onboarding command: {other}")),
+        }
+        Ok(())
+    }
+
+    fn path_router_looks_set(app: &Dashboard) -> bool {
+        app.probe_engine.is_some()
+            && app
+                .path_router
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok()
     }
 
     fn known_endpoint(app: &Dashboard, key: &str) -> bool {

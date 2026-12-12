@@ -168,11 +168,56 @@ function initPathSetup() {
     post("navigate", { page: "settings" });
   });
   $("setup-settings")?.addEventListener("click", () => post("navigate", { page: "settings" }));
+  $("setup-back")?.addEventListener("click", () => post("onboarding", { command: "back" }));
+  $("setup-next")?.addEventListener("click", (event) => {
+    const step = $("path-setup")?.dataset?.step || "";
+    if (step === "path") {
+      post("path-targets", pathSetupPayload(false));
+    }
+    postBusy(event.currentTarget, "onboarding", { command: "next" }, "Working…");
+  });
+  $("setup-skip-router")?.addEventListener("click", () => post("onboarding", { command: "skip-router" }));
+  $("setup-open-router")?.addEventListener("click", () => post("onboarding", { command: "open-router" }));
+  $("setup-finish")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, "onboarding", { command: "finish" }, "Finishing…");
+  });
+  $("setup-launch-admin")?.addEventListener("change", (event) => {
+    post("set-preference", { key: "launch-admin", value: Boolean(event.currentTarget.checked) });
+  });
+  $("setup-cod-ocr")?.addEventListener("change", (event) => {
+    post("set-preference", { key: "cod-ocr", value: Boolean(event.currentTarget.checked) });
+  });
+}
+
+function renderSetupSteps(steps, current) {
+  const host = $("setup-steps");
+  if (!host) return;
+  if (!steps?.length) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  const labels = {
+    welcome: "Welcome",
+    path: "Path probes",
+    options: "Options",
+    router: "Router SSH",
+    done: "Done",
+  };
+  host.replaceChildren(
+    ...steps.map((step) => {
+      const item = document.createElement("li");
+      item.textContent = labels[step] || step;
+      item.className = step === current ? "is-current" : "";
+      if (steps.indexOf(step) < steps.indexOf(current)) item.classList.add("is-done");
+      return item;
+    }),
+  );
 }
 
 function applyPathSetup(setup) {
   const panel = $("path-setup");
-  const metrics = $("live-metrics");
   if (!panel) return;
   const dashboardParts = ["live-metrics", "path-section", "dashboard-alerts", "chart-section"];
   if (!setup) {
@@ -188,6 +233,11 @@ function applyPathSetup(setup) {
     const el = $(id);
     if (el) el.hidden = true;
   }
+  const onboarding = setup.mode === "onboarding";
+  const step = setup.step || "welcome";
+  panel.dataset.step = step;
+  panel.dataset.mode = setup.mode || "path";
+  renderSetupSteps(onboarding ? setup.steps : [], step);
   setText("setup-headline", setup.headline);
   setText("setup-detail", setup.detail);
   const syncField = (id, value) => {
@@ -206,6 +256,20 @@ function applyPathSetup(setup) {
     const input = $(id);
     if (input) input.disabled = !editable;
   }
+  const showPath = !onboarding || step === "path";
+  const showOptions = onboarding && step === "options" && setup.show_windows_options;
+  const pathFields = $("setup-path-fields");
+  const pathActions = $("setup-path-actions");
+  const options = $("setup-options");
+  const onboardActions = $("setup-onboarding-actions");
+  if (pathFields) pathFields.hidden = !showPath;
+  if (pathActions) pathActions.hidden = onboarding ? step !== "path" : false;
+  if (options) options.hidden = !showOptions;
+  if (onboardActions) onboardActions.hidden = !onboarding;
+  const admin = $("setup-launch-admin");
+  if (admin && document.activeElement !== admin) admin.checked = Boolean(setup.launch_admin);
+  const ocr = $("setup-cod-ocr");
+  if (ocr && document.activeElement !== ocr) ocr.checked = Boolean(setup.cod_ocr);
   const busy = Boolean(setup.path_busy);
   for (const id of ["setup-save", "setup-test", "setup-suggest"]) {
     const btn = $(id);
@@ -213,6 +277,24 @@ function applyPathSetup(setup) {
     if (!busy) clearBusy(btn);
     btn.disabled = busy || !editable || btn.dataset.busy === "1";
   }
+  for (const id of ["setup-next", "setup-finish", "setup-back", "setup-skip-router", "setup-open-router"]) {
+    const btn = $(id);
+    if (!btn) continue;
+    if (btn.dataset.busy !== "1") clearBusy(btn);
+  }
+  const back = $("setup-back");
+  if (back) back.hidden = !onboarding || step === "welcome";
+  const next = $("setup-next");
+  if (next) {
+    next.hidden = !onboarding || step === "done";
+    next.textContent = step === "router" ? "Continue without SSH" : "Continue";
+  }
+  const skip = $("setup-skip-router");
+  if (skip) skip.hidden = !(onboarding && step === "router");
+  const openRouter = $("setup-open-router");
+  if (openRouter) openRouter.hidden = !(onboarding && step === "router");
+  const finish = $("setup-finish");
+  if (finish) finish.hidden = !(onboarding && step === "done");
   const status = $("setup-status");
   if (status) {
     const text = setup.path_status || "";

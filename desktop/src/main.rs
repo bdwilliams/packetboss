@@ -2,6 +2,7 @@
 
 mod alerts;
 mod archive;
+mod updater;
 #[cfg(windows)]
 mod cod_overlay;
 mod debug_log;
@@ -247,6 +248,11 @@ struct Dashboard {
     path_isp_upstream: String,
     path_test_request: Option<mpsc::Receiver<String>>,
     path_test_status: String,
+    /// First-run wizard step: welcome | path | options | router | done.
+    onboarding_step: String,
+    setup_complete: bool,
+    update_status: String,
+    update_request: Option<mpsc::Receiver<Result<String, String>>>,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
     last_auto_poll: Instant,
     last_router_observation: Option<Timestamp>,
@@ -446,6 +452,21 @@ impl Dashboard {
             })
             .is_some_and(|value| value.trim() == "true");
         let path_health_days = path_health::load_retention_days(workspace.as_deref());
+        let mut setup_complete =
+            preference_enabled_exact(workspace.as_deref(), "setup-complete");
+        // Existing installs that already have path probes configured skip the first-run wizard.
+        if !setup_complete
+            && probe_engine.is_some()
+            && !path_router.trim().is_empty()
+            && workspace.is_some()
+        {
+            if let Some(root) = workspace.as_ref() {
+                let _ = fs::create_dir_all(root.join("work"));
+                if fs::write(root.join("work/packetboss-setup-complete.txt"), "true").is_ok() {
+                    setup_complete = true;
+                }
+            }
+        }
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -501,6 +522,14 @@ impl Dashboard {
             path_isp_upstream: path_isp_upstream.clone(),
             path_test_request: None,
             path_test_status: String::new(),
+            onboarding_step: if setup_complete {
+                String::new()
+            } else {
+                "welcome".into()
+            },
+            setup_complete,
+            update_status: String::new(),
+            update_request: None,
             auto_poll: None,
             last_auto_poll: Instant::now() - monitor::ROUTER_POLL_INTERVAL,
             last_router_observation: None,
@@ -734,6 +763,25 @@ impl Dashboard {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.path_test_status = "Path probe test stopped unexpectedly.".into();
                     self.path_test_request = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = self.update_request.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok(Ok(status)) => {
+                    self.update_request = None;
+                    self.update_status = status.clone();
+                    self.message = status;
+                }
+                Ok(Err(error)) => {
+                    self.update_request = None;
+                    self.update_status = error.clone();
+                    self.message = error;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.update_request = None;
+                    self.update_status = "Update check stopped unexpectedly.".into();
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -3373,6 +3421,17 @@ fn preference_enabled_exact(workspace: Option<&Path>, name: &str) -> bool {
         .map(|root| root.join(format!("work/packetboss-{name}.txt")))
         .and_then(|path| fs::read_to_string(path).ok())
         .is_some_and(|value| value.trim() == "true")
+}
+
+pub(crate) fn mark_setup_complete(app: &mut Dashboard) -> Result<(), String> {
+    if let Some(root) = &app.workspace {
+        fs::create_dir_all(root.join("work")).map_err(|error| error.to_string())?;
+        fs::write(root.join("work/packetboss-setup-complete.txt"), "true")
+            .map_err(|error| error.to_string())?;
+    }
+    app.setup_complete = true;
+    app.onboarding_step.clear();
+    Ok(())
 }
 
 fn format_ms(ms: Option<f64>) -> String {

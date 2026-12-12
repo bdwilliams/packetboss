@@ -54,6 +54,11 @@ pub struct LiveHealth {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct PathSetupWizard {
+    /// `onboarding` for first-run multi-step flow, `path` for the Live path-only card.
+    pub mode: &'static str,
+    /// welcome | path | options | router | done (onboarding); empty for path-only.
+    pub step: String,
+    pub steps: Vec<&'static str>,
     pub headline: String,
     pub detail: String,
     pub router: String,
@@ -62,6 +67,9 @@ pub struct PathSetupWizard {
     pub path_status: String,
     pub path_busy: bool,
     pub editable: bool,
+    pub launch_admin: bool,
+    pub cod_ocr: bool,
+    pub show_windows_options: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -342,18 +350,83 @@ fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
 }
 
 fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWizard> {
-    if health.path_configured && health.path_live {
-        return None;
-    }
     if app.capture.is_some() || app.external.is_some() || app.saving.is_some() {
         return None;
     }
+    let editable = true;
+    #[cfg(windows)]
+    let launch_admin = app.launch_admin;
+    #[cfg(not(windows))]
+    let launch_admin = false;
+    #[cfg(windows)]
+    let cod_ocr = app.cod_ocr_enabled;
+    #[cfg(not(windows))]
+    let cod_ocr = false;
+    #[cfg(windows)]
+    let show_windows_options = true;
+    #[cfg(not(windows))]
+    let show_windows_options = false;
+
+    if !app.setup_complete {
+        let step = if app.onboarding_step.is_empty() {
+            "welcome".to_string()
+        } else {
+            app.onboarding_step.clone()
+        };
+        let (headline, detail) = match step.as_str() {
+            "path" => (
+                "Set up path probes".into(),
+                "Enter your router’s LAN IP (usually this PC’s default gateway). PacketBoss pings your router, optional ISP hops, and the public internet every few seconds. Save targets before continuing.".into(),
+            ),
+            "options" => (
+                "Windows monitoring options".into(),
+                "These defaults keep Packet Monitor, Call of Duty OCR, and elevation ready for Live sessions. You can change them later in Settings.".into(),
+            ),
+            "router" => (
+                "Optional: router SSH enrichment".into(),
+                "Advanced. PacketBoss can read conntrack over SSH for stronger NAT-side server identification. Path probes already work without this—skip if you are unsure.".into(),
+            ),
+            "done" => (
+                "You’re ready".into(),
+                "Path monitoring is configured. Open Live to watch for a match, or fine-tune Settings anytime.".into(),
+            ),
+            _ => (
+                "Welcome to PacketBoss".into(),
+                "This short setup points path probes at your router, reviews Windows options, and optionally configures router SSH. You can revisit everything in Settings.".into(),
+            ),
+        };
+        let mut steps = vec!["welcome", "path"];
+        if show_windows_options {
+            steps.push("options");
+        }
+        steps.push("router");
+        steps.push("done");
+        return Some(PathSetupWizard {
+            mode: "onboarding",
+            step,
+            steps,
+            headline,
+            detail,
+            router: app.path_router.clone(),
+            isp_first: app.path_isp_first.clone(),
+            isp_upstream: app.path_isp_upstream.clone(),
+            path_status: app.path_test_status.clone(),
+            path_busy: app.path_test_request.is_some(),
+            editable: editable && app.workspace.is_some() && app.settings.is_some(),
+            launch_admin,
+            cod_ocr,
+            show_windows_options,
+        });
+    }
+
     if health.path_configured {
         return None;
     }
-    let editable = app.capture.is_none() && app.external.is_none() && app.saving.is_none();
     if app.workspace.is_none() || app.settings.is_none() {
         return Some(PathSetupWizard {
+            mode: "path",
+            step: String::new(),
+            steps: Vec::new(),
             headline: "Workspace not ready".into(),
             detail: "PacketBoss needs a workspace folder with monitoring settings before path probes can run. Check the message at the top of the window or restart from your PacketBoss data folder.".into(),
             router: app.path_router.clone(),
@@ -362,9 +435,15 @@ fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWi
             path_status: app.path_test_status.clone(),
             path_busy: app.path_test_request.is_some(),
             editable: false,
+            launch_admin,
+            cod_ocr,
+            show_windows_options,
         });
     }
     Some(PathSetupWizard {
+        mode: "path",
+        step: String::new(),
+        steps: Vec::new(),
         headline: "Set up path probes".into(),
         detail: "Enter your router’s LAN IP (usually the default gateway on this PC). PacketBoss pings your router, ISP hops, and the public internet every few seconds—this powers the path table and readiness chart. ISP hops are optional; suggest them after the router IP is saved.".into(),
         router: app.path_router.clone(),
@@ -373,6 +452,9 @@ fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWi
         path_status: app.path_test_status.clone(),
         path_busy: app.path_test_request.is_some(),
         editable,
+        launch_admin,
+        cod_ocr,
+        show_windows_options,
     })
 }
 

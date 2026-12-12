@@ -90,9 +90,10 @@
       <p class="detection-status" id="detection-status" hidden></p>
 
       <section class="setup-wizard" id="path-setup" hidden>
+        <ol class="setup-steps" id="setup-steps" hidden></ol>
         <h2 class="setup-title" id="setup-headline">Set up path probes</h2>
         <p class="setup-detail" id="setup-detail"></p>
-        <div class="setup-fields">
+        <div class="setup-fields" id="setup-path-fields">
           <label class="field">
             <span>Router LAN IP</span>
             <input type="text" id="setup-router" inputmode="decimal" autocomplete="off" placeholder="192.168.1.1" />
@@ -106,12 +107,29 @@
             <input type="text" id="setup-isp-upstream" inputmode="decimal" autocomplete="off" />
           </label>
         </div>
-        <div class="setup-actions">
+        <div class="setup-options" id="setup-options" hidden>
+          <label class="check-field">
+            <input type="checkbox" id="setup-launch-admin" />
+            <span>Launch as Administrator (Packet Monitor / full capture)</span>
+          </label>
+          <label class="check-field">
+            <input type="checkbox" id="setup-cod-ocr" />
+            <span>Read Call of Duty telemetry (OCR)</span>
+          </label>
+        </div>
+        <div class="setup-actions" id="setup-path-actions">
           <button type="button" class="btn primary" id="setup-save">Save targets</button>
           <button type="button" class="btn outline" id="setup-test">Test targets</button>
           <button type="button" class="btn outline" id="setup-suggest">Suggest ISP hops</button>
           <button type="button" class="btn ghost" id="setup-router-ssh">Router SSH setup…</button>
           <button type="button" class="btn ghost" id="setup-settings">All settings…</button>
+        </div>
+        <div class="setup-actions" id="setup-onboarding-actions" hidden>
+          <button type="button" class="btn ghost" id="setup-back">Back</button>
+          <button type="button" class="btn primary" id="setup-next">Continue</button>
+          <button type="button" class="btn outline" id="setup-skip-router" hidden>Skip router SSH</button>
+          <button type="button" class="btn outline" id="setup-open-router" hidden>Open router wizard…</button>
+          <button type="button" class="btn primary" id="setup-finish" hidden>Finish setup</button>
         </div>
         <p class="setup-status" id="setup-status" role="status" hidden></p>
       </section>

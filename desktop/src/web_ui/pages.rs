@@ -539,6 +539,7 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         "build_id": crate::debug_log::build_id(),
         "debug_logging": app.debug_logging,
         "debug_log_path": crate::debug_log::log_path().map(|path| path.display().to_string()),
+        "update_status": app.update_status,
         "wizard": wizard.open.then(|| json!({
             "router": wizard.router, "client": wizard.client, "username": wizard.ssh_user,
             "port": wizard.ssh_port, "key": wizard.key_name, "hosts": wizard.hosts_name,

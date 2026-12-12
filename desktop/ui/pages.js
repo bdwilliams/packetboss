@@ -426,6 +426,7 @@ function mountSettings(data) {
     "Settings",
     action("Start recording", "start-recording"),
     action("Test sound", "test-sound"),
+    action("Check for updates", "check-updates"),
     action("Copy debug dump", "copy-debug-dump"),
   );
   const requirements = section(pane, "What you need");
@@ -452,7 +453,18 @@ function mountSettings(data) {
   const suggest = action("Suggest ISP hops", "suggest-hops");
   const pathStatus = node("p", null, "muted");
   const wizardHost = node("div");
-  prefs.append(profileControls, controls, intelNote, buildInfo, action("Set up router SSH", "open-router"));
+  const updateStatus = node("p", null, "muted");
+  prefs.append(
+    profileControls,
+    controls,
+    intelNote,
+    buildInfo,
+    updateStatus,
+    toolbar(
+      action("Set up router SSH", "open-router"),
+      action("Replay first-run setup", "onboarding", { command: "restart" }),
+    ),
+  );
   path.append(toolbar(router.wrapper, first.wrapper, upstream.wrapper), toolbar(save, test, suggest), pathStatus);
   pane.append(wizardHost);
   const setProfile = () => {
@@ -463,7 +475,7 @@ function mountSettings(data) {
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
   pageParts = { requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
-    buildInfo, intelNote, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
+    buildInfo, intelNote, updateStatus, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
 }
 
 function renderSettings(data) {
@@ -504,6 +516,10 @@ function renderSettings(data) {
     state.buildInfo.textContent = data.debug_logging
       ? `Build ${data.build_id || "unknown"} · debug logging on${path}`
       : `Build ${data.build_id || "unknown"} · debug logging off`;
+  }
+  if (state.updateStatus) {
+    state.updateStatus.textContent = data.update_status || "";
+    state.updateStatus.hidden = !data.update_status;
   }
   if (state.intelNote && data.intelligence) {
     const intel = data.intelligence;
