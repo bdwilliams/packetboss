@@ -119,9 +119,8 @@ mod commands {
             WebAction::Navigate { page } => {
                 app.view = match page.as_str() {
                     "live" => View::Live,
-                    "sessions" => View::History,
+                    "sessions" | "map" => View::History,
                     "settings" => View::Settings,
-                    "map" => View::Map,
                     "events" => View::Events,
                     _ => return Err("Unknown PacketBoss page.".into()),
                 };
@@ -172,6 +171,7 @@ mod commands {
             }
             WebAction::ServerCommand { command } => server_command(app, &command)?,
             WebAction::MapRange { range } => {
+                app.view = View::History;
                 app.map_period = match range.as_str() {
                     "7" => map::Period::Week,
                     "30" => map::Period::Month,

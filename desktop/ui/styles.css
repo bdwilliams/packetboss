@@ -1098,6 +1098,12 @@ body.phase-match .waiting-only {
 .public-key { white-space: pre-wrap; overflow-wrap: anywhere; }
 .map-canvas, .archive-chart { display: block; width: 100%; max-width: 100%; height: auto; }
 
+.sessions-map-canvas {
+  max-height: 280px;
+  border-radius: 12px;
+  border: 1px solid var(--card-border);
+}
+
 @container live (max-width: 520px) {
   .metric-grid {
     grid-template-columns: minmax(0, 1fr);

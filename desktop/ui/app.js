@@ -6,7 +6,7 @@ const PAGE_TITLES = {
   live: "Live",
   sessions: "Sessions",
   settings: "Settings",
-  map: "Server map",
+  map: "Sessions",
   events: "Events",
   details: "Session details",
   server: "Server details",
@@ -59,7 +59,7 @@ function pollSoon() {
 
 function navKeyForPage(page) {
   if (page === "details") return "live";
-  if (page === "server") return "sessions";
+  if (page === "server" || page === "map") return "sessions";
   return page;
 }
 

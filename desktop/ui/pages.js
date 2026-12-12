@@ -155,6 +155,9 @@ function renderDiagnostics(target, data) {
 function mountSessions(data) {
   title("Sessions", action("Export ISP report", "export-report", { copy: false }),
     action("Copy ISP report", "export-report", { copy: true }));
+  const map = mapPanel(pane, false);
+  map.canvas.classList.add("sessions-map-canvas");
+  map.canvas.height = 280;
   const search = field("Search dates, servers, and findings", data.query, { type: "search" });
   const filter = node("div", null, "page-toolbar");
   const results = section(pane, "Recorded sessions");
@@ -173,11 +176,12 @@ function mountSessions(data) {
       query: search.control.value, endpoint: pageData.endpoint,
     }), 240);
   });
-  pageParts = { search, filter, table, raw, rawRows, detail, compare, compareRows };
+  pageParts = { map, search, filter, table, raw, rawRows, detail, compare, compareRows };
 }
 
 function renderSessions(data) {
-  const { search, filter, table, raw, rawRows, detail, compare, compareRows } = pageParts;
+  const { map, search, filter, table, raw, rawRows, detail, compare, compareRows } = pageParts;
+  renderMap(map, data.map || {});
   const filterEndpoint = (endpoint) => post("filter-sessions", { query: search.control.value, endpoint });
   update(filter, data.endpoint, (endpoint) => endpoint ? [
     node("span", endpoint, "status-accent"), button("Show all servers", () => filterEndpoint(null)),
@@ -541,13 +545,12 @@ function renderPage(name, data) {
     pane.replaceChildren();
     pane.closest("main").scrollTop = 0;
     switch (name) {
-      case "sessions": mountSessions(data); break;
+      case "sessions":
+      case "map":
+        mountSessions(data);
+        break;
       case "settings": mountSettings(data); break;
       case "details": mountDetails(); break;
-      case "map":
-        title("Server map");
-        pageParts = { map: mapPanel(pane) };
-        break;
       case "events": {
         title("Events");
         const severity = node("select");
@@ -565,10 +568,12 @@ function renderPage(name, data) {
     }
   }
   switch (name) {
-    case "sessions": renderSessions(data); break;
+    case "sessions":
+    case "map":
+      renderSessions(data);
+      break;
     case "settings": renderSettings(data); break;
     case "details": renderDetails(data); break;
-    case "map": renderMap(pageParts.map, data); break;
     case "events": {
       const selected = pageParts.severity.value;
       const filtered = (data.events || []).filter((item) => selected === "All" || item.severity === selected);

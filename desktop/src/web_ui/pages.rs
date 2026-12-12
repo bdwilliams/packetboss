@@ -11,13 +11,12 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
     match app.view {
         View::Live if app.live_session_details => ("details", details(app, now)),
         View::Live => ("live", Value::Null),
-        View::History => ("sessions", history(app)),
+        View::History | View::Map => ("sessions", history(app)),
         View::Settings => ("settings", settings(app, now)),
         View::Events => (
             "events",
             json!({ "events": app.notes.iter().map(event).collect::<Vec<_>>() }),
         ),
-        View::Map => ("map", map_data(app, false)),
     }
 }
 
@@ -100,6 +99,7 @@ fn history(app: &Dashboard) -> Value {
         }).collect::<Vec<_>>(),
         "detail": detail,
         "compare": compare,
+        "map": map_data(app, false),
     })
 }
 

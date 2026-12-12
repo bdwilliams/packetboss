@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Combine Sessions and Server map into one page (map on top, recorded sessions below); remove the separate map nav item.
 - Keep the Live recent-event banner sticky for 60 seconds (a newer spike resets the window), bump Live typography for second-monitor glanceability, and stop showing the “Session archived.” banner between matches.
 - Keep one capture for a whole Call of Duty match while the same game server stays visible; still end on lobby/post-match OCR or a server change.
 - Pin the sidebar collapse control to the bottom, and switch pages immediately with a loading state so navigation doesn’t wait on the next poll.
