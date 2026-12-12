@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Keep one capture for a whole Call of Duty match while the same game server stays visible; still end on lobby/post-match OCR or a server change.
 - Pin the sidebar collapse control to the bottom, and switch pages immediately with a loading state so navigation doesn’t wait on the next poll.
 - Skip the legacy HTML dashboard refresh quietly when Node is missing so archive success is not drowned out by “program not found”.
 - Shorten Game server path results, show match-average ping under Game Reports, and fill the Live window on the secondary monitor without scrolling.

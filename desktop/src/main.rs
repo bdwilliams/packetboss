@@ -1112,25 +1112,33 @@ impl Dashboard {
                     .as_mut()
                     .is_some_and(|session| session.quiet(polled, &activity, &poll_rows))
             {
-                let detail = if self.router_enrichment {
-                    format!(
-                        "The router no longer showed traffic refreshes for the detected game endpoint for at least {} seconds.",
-                        session::QUIET_SECONDS
-                    )
-                } else {
-                    format!(
-                        "This PC no longer showed active game sockets for the detected endpoint for at least {} seconds.",
-                        session::QUIET_SECONDS
-                    )
-                };
-                self.add_event("Automatic recording ended".into(), Severity::Info, detail);
                 #[cfg(windows)]
-                if self.session_game() == "Call of Duty" {
-                    self.last_idle_packet_check = None;
+                let keep_for_ocr = self.session_game() == "Call of Duty"
+                    && (self.cod_telemetry_fresh(polled)
+                        || (self.cod_hud_session && self.cod_hud.sustained(polled)));
+                #[cfg(not(windows))]
+                let keep_for_ocr = false;
+                if !keep_for_ocr {
+                    let detail = if self.router_enrichment {
+                        format!(
+                            "The router no longer showed the detected game endpoint for at least {} seconds.",
+                            session::QUIET_SECONDS
+                        )
+                    } else {
+                        format!(
+                            "This PC no longer showed the detected game endpoint for at least {} seconds.",
+                            session::QUIET_SECONDS
+                        )
+                    };
+                    self.add_event("Automatic recording ended".into(), Severity::Info, detail);
+                    #[cfg(windows)]
+                    if self.session_game() == "Call of Duty" {
+                        self.last_idle_packet_check = None;
+                    }
+                    self.pending_restart = None;
+                    self.finish();
+                    return;
                 }
-                self.pending_restart = None;
-                self.finish();
-                return;
             }
         }
         self.observed_since

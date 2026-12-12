@@ -756,15 +756,12 @@ impl AutomaticSession {
     pub fn quiet(&mut self, time: Timestamp, activity: &[Endpoint], poll_rows: &[Endpoint]) -> bool {
         let key = self.endpoint.key();
         let matching = |entry: &&Endpoint| entry.key() == key;
-        let endpoint = activity.iter().find(matching).or_else(|| {
-            if self.endpoint.game == Some(GameProfile::CallOfDuty) {
-                None
-            } else {
-                poll_rows.iter().find(matching)
-            }
-        });
-        if let Some(endpoint) = endpoint
-        {
+        // Same server still visible (even without counter growth) means the match is ongoing.
+        let endpoint = activity
+            .iter()
+            .find(matching)
+            .or_else(|| poll_rows.iter().find(matching));
+        if let Some(endpoint) = endpoint {
             self.endpoint = endpoint.clone();
             self.last_active = time;
         }
@@ -993,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn call_of_duty_session_ends_even_if_stale_endpoint_remains_visible() {
+    fn call_of_duty_keeps_recording_while_same_server_remains_visible() {
         let start = crate::monitor::now();
         let mut row = Endpoint {
             game: Some(crate::monitor::GameProfile::CallOfDuty),
@@ -1015,19 +1012,37 @@ mod tests {
         };
         let mut alternate = row.clone();
         alternate.address = "203.0.113.43".parse().unwrap();
-        let mut switching = AutomaticSession { endpoint: row.clone(), last_active: start };
+        let mut switching = AutomaticSession {
+            endpoint: row.clone(),
+            last_active: start,
+        };
         let after = start + chrono::Duration::seconds(28);
-        assert!(switching.follow_active_cod_endpoint(after, &alternate, std::slice::from_ref(&row)).is_none());
-        assert_eq!(switching.follow_active_cod_endpoint(after, &alternate, std::slice::from_ref(&alternate)), Some(row.key()));
+        assert!(switching
+            .follow_active_cod_endpoint(after, &alternate, std::slice::from_ref(&row))
+            .is_none());
+        assert_eq!(
+            switching.follow_active_cod_endpoint(
+                after,
+                &alternate,
+                std::slice::from_ref(&alternate)
+            ),
+            Some(row.key())
+        );
         assert_eq!(switching.endpoint.key(), alternate.key());
         assert!(!switching.quiet(after, &[], &[]));
+
+        // Same server still in poll_rows keeps the session alive without counter growth.
         row.time = start + chrono::Duration::seconds(40);
         row.ttl = 26;
         assert!(!session.quiet(row.time, &[], std::slice::from_ref(&row)));
         row.time = start + chrono::Duration::seconds(80);
         row.ttl = 22;
-        assert!(session.quiet(row.time, &[], std::slice::from_ref(&row)));
+        assert!(!session.quiet(row.time, &[], std::slice::from_ref(&row)));
         assert!(!session.quiet(row.time, std::slice::from_ref(&row), &[]));
+
+        // Endpoint gone for QUIET_SECONDS ends the session.
+        let gone = row.time + chrono::Duration::seconds(QUIET_SECONDS);
+        assert!(session.quiet(gone, &[], &[]));
     }
 
     #[test]
