@@ -620,12 +620,14 @@ mod commands {
         }
         if key == "video-capture" {
             app.replays.config.video_enabled = value;
-            if let Some(root) = &app.workspace {
+            if let Some(root) = app.workspace.clone() {
                 std::fs::write(
                     root.join("work").join("packetboss-video-capture.txt"),
                     value.to_string(),
                 )
                 .map_err(|error| error.to_string())?;
+                let match_active = app.match_is_active_for_api(crate::monitor::now());
+                app.replays.sync_capture(match_active, &root);
             }
             return Ok(());
         }

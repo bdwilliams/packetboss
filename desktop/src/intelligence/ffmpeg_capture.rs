@@ -1,0 +1,319 @@
+//! FFmpeg-based rolling gameplay capture for automatic incident clips.
+//!
+//! Uses short segmented MP4 files as a bounded ring buffer. Hardware encoders
+//! are preferred (AMF / NVENC / QSV). Software libx264 is never used silently
+//! when hardware encoding is required.
+
+use super::replay::{CaptureBackend, CaptureHealth, VideoSettings};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+pub fn find_ffmpeg() -> Option<PathBuf> {
+    which("ffmpeg").or_else(|| {
+        [
+            r"C:\ffmpeg\bin\ffmpeg.exe",
+            r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
+            r"C:\ProgramData\chocolatey\bin\ffmpeg.exe",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    })
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        let exe = dir.join(format!("{name}.exe"));
+        if exe.is_file() {
+            return Some(exe);
+        }
+    }
+    None
+}
+
+fn pick_hw_encoder(prefer_hardware: bool) -> Result<&'static str, String> {
+    #[cfg(windows)]
+    {
+        let encoders = super::capture_windows::detect_encoders();
+        for enc in &encoders {
+            let codec = match enc.id.as_str() {
+                "amf" => "h264_amf",
+                "nvenc" => "h264_nvenc",
+                "qsv" => "h264_qsv",
+                _ => continue,
+            };
+            return Ok(codec);
+        }
+        if prefer_hardware {
+            return Err(
+                "No hardware encoder detected (AMF/NVENC/QSV). Enable software encode explicitly or install GPU drivers."
+                    .into(),
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = prefer_hardware;
+    }
+    if prefer_hardware {
+        return Err("Hardware encoding required but unavailable on this platform.".into());
+    }
+    Ok("libx264")
+}
+
+pub struct FfmpegCaptureBackend {
+    health: CaptureHealth,
+    ffmpeg: Option<PathBuf>,
+    child: Option<Child>,
+    ring_dir: Option<PathBuf>,
+    segment_secs: u32,
+    wrap: u32,
+}
+
+impl Default for FfmpegCaptureBackend {
+    fn default() -> Self {
+        let ffmpeg = find_ffmpeg();
+        Self {
+            health: CaptureHealth {
+                rolling: false,
+                encoder: None,
+                dropped_frames: 0,
+                last_error: if ffmpeg.is_none() {
+                    Some("FFmpeg not found on PATH".into())
+                } else {
+                    None
+                },
+                capture_latency_ms: None,
+            },
+            ffmpeg,
+            child: None,
+            ring_dir: None,
+            segment_secs: 2,
+            wrap: 35,
+        }
+    }
+}
+
+impl FfmpegCaptureBackend {
+    pub fn available() -> bool {
+        find_ffmpeg().is_some()
+    }
+
+    fn stop_child(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.health.rolling = false;
+    }
+
+    fn list_segments(&self) -> Vec<PathBuf> {
+        let Some(dir) = &self.ring_dir else {
+            return Vec::new();
+        };
+        let mut files: Vec<_> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+            })
+            .filter(|p| {
+                fs::metadata(p)
+                    .map(|m| m.len() > 1_024)
+                    .unwrap_or(false)
+            })
+            .collect();
+        files.sort();
+        // Drop the newest segment while rolling — it may still be open for write.
+        if self.health.rolling && files.len() > 1 {
+            files.pop();
+        }
+        files
+    }
+}
+
+impl CaptureBackend for FfmpegCaptureBackend {
+    fn name(&self) -> &'static str {
+        "ffmpeg-segments"
+    }
+
+    fn start_rolling(&mut self, settings: &VideoSettings) -> Result<(), String> {
+        self.stop_child();
+        let ffmpeg = self
+            .ffmpeg
+            .clone()
+            .or_else(find_ffmpeg)
+            .ok_or_else(|| "FFmpeg not found. Install FFmpeg and ensure it is on PATH.".to_string())?;
+        self.ffmpeg = Some(ffmpeg.clone());
+        let encoder = pick_hw_encoder(settings.hardware_encode)?;
+        self.health.encoder = Some(encoder.into());
+
+        let ring = settings.storage_dir.join("capture-ring");
+        let _ = fs::remove_dir_all(&ring);
+        fs::create_dir_all(&ring).map_err(|e| e.to_string())?;
+        self.ring_dir = Some(ring.clone());
+        self.segment_secs = 2;
+        self.wrap = (settings.buffer_secs / self.segment_secs).max(15) + 5;
+
+        let pattern = ring.join("seg_%03d.mp4");
+        let pattern_s = pattern.to_string_lossy().into_owned();
+        let fps = settings.fps.min(60).max(1).to_string();
+        let bitrate = format!("{}k", settings.bitrate_kbps.min(15_000));
+        let seg = self.segment_secs.to_string();
+        let wrap = self.wrap.to_string();
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        #[cfg(windows)]
+        {
+            // Desktop capture via GDI. Game-window capture can replace this later.
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "gdigrab",
+                "-framerate",
+                &fps,
+                "-i",
+                "desktop",
+                "-an",
+                "-c:v",
+                encoder,
+                "-b:v",
+                &bitrate,
+                "-pix_fmt",
+                "yuv420p",
+                "-g",
+                &fps,
+                "-f",
+                "segment",
+                "-segment_time",
+                &seg,
+                "-segment_wrap",
+                &wrap,
+                "-reset_timestamps",
+                "1",
+                &pattern_s,
+            ]);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (&pattern, encoder, settings);
+            return Err("FFmpeg desktop capture is Windows-first for now.".into());
+        }
+
+        let child = cmd.spawn().map_err(|e| format!("Failed to start FFmpeg: {e}"))?;
+        self.child = Some(child);
+        self.health.rolling = true;
+        self.health.last_error = None;
+        Ok(())
+    }
+
+    fn stop_rolling(&mut self) -> Result<(), String> {
+        self.stop_child();
+        Ok(())
+    }
+
+    fn save_clip(
+        &mut self,
+        pre: Duration,
+        post: Duration,
+        dest: &Path,
+    ) -> Result<PathBuf, String> {
+        let ffmpeg = self
+            .ffmpeg
+            .clone()
+            .or_else(find_ffmpeg)
+            .ok_or_else(|| "FFmpeg not found".to_string())?;
+        if !self.health.rolling && self.list_segments().is_empty() {
+            return Err("Rolling capture is not running; no video buffer available".into());
+        }
+        let segments = self.list_segments();
+        if segments.is_empty() {
+            return Err("No capture segments available yet".into());
+        }
+        let need = ((pre.as_secs() + post.as_secs()) / u64::from(self.segment_secs.max(1)) + 2)
+            as usize;
+        let take = segments.len().min(need.max(3));
+        let chosen = &segments[segments.len() - take..];
+
+        fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+        let list = dest.join("concat.txt");
+        let list_s = list.to_string_lossy().into_owned();
+        let out = dest.join("gameplay.mp4");
+        let out_s = out.to_string_lossy().into_owned();
+        let mut body = String::new();
+        for path in chosen {
+            // ffmpeg concat demuxer needs escaped single quotes on Windows paths.
+            let p = path.display().to_string().replace('\\', "/").replace('\'', "'\\''");
+            body.push_str(&format!("file '{p}'\n"));
+        }
+        fs::write(&list, body).map_err(|e| e.to_string())?;
+        let status = Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                &list_s,
+                "-c",
+                "copy",
+                &out_s,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .status()
+            .map_err(|e| format!("FFmpeg concat failed: {e}"))?;
+        if !status.success() || !out.is_file() {
+            return Err("FFmpeg could not assemble the replay clip".into());
+        }
+        let _ = fs::remove_file(list);
+        Ok(out)
+    }
+
+    fn health(&self) -> CaptureHealth {
+        self.health.clone()
+    }
+
+    fn encoder_available(&self) -> bool {
+        // Prefer hardware; never claim ready on silent software-only fallback.
+        find_ffmpeg().is_some() && pick_hw_encoder(true).is_ok()
+    }
+}
+
+impl Drop for FfmpegCaptureBackend {
+    fn drop(&mut self) {
+        self.stop_child();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_ffmpeg_does_not_panic() {
+        let _ = find_ffmpeg();
+    }
+}

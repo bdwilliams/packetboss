@@ -1057,6 +1057,13 @@ button.event-banner {
   border: 1px solid var(--card-border);
   border-radius: 10px;
   padding: 12px;
+  cursor: pointer;
+}
+
+.replay-card.selected,
+.replay-card:focus-visible {
+  border-color: var(--accent, #3d8bfd);
+  outline: none;
 }
 
 .replay-game {
@@ -1070,6 +1077,54 @@ button.event-banner {
   margin-top: 6px;
   font-size: 12px;
   color: var(--muted);
+}
+
+.replay-player {
+  position: relative;
+  background: #07090d;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  overflow: hidden;
+  min-height: 220px;
+}
+
+.replay-video {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  background: #000;
+}
+
+.replay-video-empty {
+  display: grid;
+  place-items: center;
+  min-height: 220px;
+  padding: 24px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.replay-overlay {
+  position: absolute;
+  left: 12px;
+  bottom: 48px;
+  max-width: min(420px, 70%);
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(6, 8, 12, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.replay-overlay-line {
+  font-size: 13px;
+  line-height: 1.35;
+  color: #e8eef8;
+}
+
+.replay-overlay-line + .replay-overlay-line {
+  margin-top: 4px;
 }
 
 .chart-canvas-wrap canvas {

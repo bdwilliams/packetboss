@@ -27,11 +27,16 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
 }
 
 fn replays(app: &Dashboard) -> Value {
+    let capture = app.replays.capture_health();
     let clips: Vec<_> = app
         .replays
         .clips
         .iter()
         .map(|clip| {
+            let video_url = clip.video_url.clone().or_else(|| {
+                clip.has_video
+                    .then(|| format!("/api/replay/{}/gameplay.mp4", clip.id))
+            });
             json!({
                 "id": clip.id,
                 "game": clip.game,
@@ -47,6 +52,9 @@ fn replays(app: &Dashboard) -> Value {
                 "has_video": clip.has_video,
                 "path": clip.path,
                 "endpoint": clip.endpoint,
+                "overlay_preset": clip.overlay_preset.as_str(),
+                "video_url": video_url,
+                "telemetry_url": format!("/api/replay/{}/telemetry.json", clip.id),
             })
         })
         .collect();
@@ -55,7 +63,14 @@ fn replays(app: &Dashboard) -> Value {
         "hotkey": app.replays.config.hotkey,
         "video_enabled": app.replays.config.video_enabled,
         "recording_ready": app.replays.recording_ready(),
-        "note": "Telemetry bookmarks are local. Gameplay video capture requires an enabled hardware encoder backend.",
+        "rolling": capture.rolling,
+        "encoder": capture.encoder,
+        "overlay_preset": app.replays.config.overlay_preset.as_str(),
+        "note": if app.replays.config.video_enabled {
+            "Auto-clips save gameplay video + telemetry overlays on impact/warning events when a match is active. Opt-in video stays local."
+        } else {
+            "Telemetry bookmarks are local. Enable gameplay video capture in Settings (needs FFmpeg + hardware encoder)."
+        },
     })
 }
 
@@ -554,7 +569,10 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
             "encoder": app.replays.capture_health().encoder,
             "pre_event_secs": app.replays.config.pre_event.as_secs(),
             "post_event_secs": app.replays.config.post_event.as_secs(),
-            "note": "Gameplay video capture stays opt-in. Telemetry bookmarks work without video.",
+            "overlay_preset": app.replays.config.overlay_preset.as_str(),
+            "rolling": app.replays.capture_health().rolling,
+            "ffmpeg_available": crate::intelligence::ffmpeg_capture::FfmpegCaptureBackend::available(),
+            "note": "Gameplay video capture stays opt-in. Telemetry bookmarks work without video. Auto-clips attach overlays when video is enabled.",
         },
     })
 }

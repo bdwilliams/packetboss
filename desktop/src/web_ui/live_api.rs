@@ -269,8 +269,16 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
             enabled: app.replays.config.video_enabled,
             hotkey: app.replays.config.hotkey.clone(),
             status: {
-                let encoder = app.replays.capture_health().encoder;
-                if app.replays.recording_ready() {
+                let health = app.replays.capture_health();
+                let encoder = health.encoder.clone();
+                if health.rolling {
+                    format!(
+                        "Video buffer rolling{}",
+                        encoder
+                            .map(|e| format!(" ({e})"))
+                            .unwrap_or_default()
+                    )
+                } else if app.replays.recording_ready() {
                     format!(
                         "Capture ready{}",
                         encoder
@@ -278,7 +286,9 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
                             .unwrap_or_default()
                     )
                 } else if app.replays.config.video_enabled {
-                    "Encoder unavailable".into()
+                    health
+                        .last_error
+                        .unwrap_or_else(|| "Encoder unavailable — install FFmpeg + GPU encoder".into())
                 } else if app.replays.encoder_available() {
                     format!(
                         "Telemetry bookmarks on · {}",

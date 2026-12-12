@@ -145,6 +145,9 @@ fn serve_packetboss(
     live_json: &Arc<RwLock<Vec<u8>>>,
 ) -> Response<std::borrow::Cow<'static, [u8]>> {
     let path = resolve_asset_path(request.uri());
+    if let Some(response) = serve_replay_media(path.as_ref()) {
+        return response;
+    }
     match path.as_ref() {
         "index.html" => html_response(INDEX_HTML),
         "styles.css" => bytes_response(STYLES_CSS.as_bytes(), "text/css; charset=utf-8"),
@@ -170,6 +173,73 @@ fn serve_packetboss(
     }
 }
 
+/// `/api/replay/{clip_id}/gameplay.mp4` and `/api/replay/{clip_id}/telemetry.json`
+fn serve_replay_media(
+    path: &str,
+) -> Option<Response<std::borrow::Cow<'static, [u8]>>> {
+    let rest = path.strip_prefix("api/replay/")?;
+    let (clip_id, file) = rest.split_once('/')?;
+    if clip_id.is_empty()
+        || clip_id.contains("..")
+        || clip_id.contains('/')
+        || clip_id.contains('\\')
+    {
+        return Some(empty_404());
+    }
+    let asset = match file {
+        "gameplay.mp4" => "gameplay.mp4",
+        "telemetry.json" => "telemetry.json",
+        "metadata.json" => "metadata.json",
+        "incident.json" => "incident.json",
+        _ => return Some(empty_404()),
+    };
+    let root = crate::archive::workspace().ok()?;
+    let clip_dir = resolve_replay_clip_dir(&root, clip_id)?;
+    let file_path = clip_dir.join(asset);
+    if !file_path.is_file() {
+        return Some(empty_404());
+    }
+    let bytes = std::fs::read(&file_path).ok()?;
+    let content_type = match asset {
+        "gameplay.mp4" => "video/mp4",
+        _ => "application/json; charset=utf-8",
+    };
+    Some(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", content_type)
+            .header("Cache-Control", "private, max-age=60")
+            .body(std::borrow::Cow::Owned(bytes))
+            .unwrap_or_else(|_| empty_404()),
+    )
+}
+
+fn resolve_replay_clip_dir(workspace: &std::path::Path, clip_id: &str) -> Option<std::path::PathBuf> {
+    use crate::intelligence::replay::ReplayClipMeta;
+    let index: Vec<ReplayClipMeta> =
+        crate::intelligence::replay::ReplayController::load_index(workspace);
+    if let Some(meta) = index.iter().find(|c| c.id == clip_id) {
+        let dir = std::path::PathBuf::from(&meta.path);
+        if dir.is_dir() && dir.starts_with(workspace.join("replays")) {
+            return Some(dir);
+        }
+        // Fallback: trust path if it lives under workspace.
+        if dir.is_dir() && dir.starts_with(workspace) {
+            return Some(dir);
+        }
+    }
+    // Scan session folders when index is stale.
+    let replays = workspace.join("replays");
+    let entries = std::fs::read_dir(&replays).ok()?;
+    for session in entries.flatten() {
+        let candidate = session.path().join(clip_id);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// Resolve path-based custom-scheme URLs plus legacy host-only forms like `packetboss://styles.css`.
 fn resolve_asset_path(uri: &wry::http::Uri) -> std::borrow::Cow<'_, str> {
     let path = uri.path();
@@ -193,7 +263,7 @@ fn html_response(body: &'static str) -> Response<std::borrow::Cow<'static, [u8]>
         .header("Content-Type", "text/html; charset=utf-8")
         .header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'",
+            "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; media-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'",
         )
         .body(std::borrow::Cow::Borrowed(body.as_bytes()))
         .unwrap_or_else(|_| empty_404())

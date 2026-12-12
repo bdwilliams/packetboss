@@ -1419,6 +1419,9 @@ impl Dashboard {
         let match_active = self.match_is_active_for_api(time);
         self.system_perf.set_match_active(match_active);
         self.system_perf.tick();
+        if let Some(root) = self.workspace.clone() {
+            self.replays.sync_capture(match_active, &root);
+        }
         let input = intelligence::snapshot_input(self, time);
         self.replays.push_sample(intelligence::replay::TelemetrySample {
             t_mono_ms: 0,
