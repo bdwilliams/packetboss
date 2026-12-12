@@ -14,10 +14,32 @@ function node(tag, text, className) {
   return element;
 }
 
+function markBusy(control, busyLabel) {
+  if (!control || control.dataset.busy === "1") return;
+  control.dataset.busy = "1";
+  control.dataset.idleLabel = control.textContent || "";
+  control.disabled = true;
+  control.classList.add("is-busy");
+  if (busyLabel) control.textContent = busyLabel;
+}
+
+function clearBusy(control) {
+  if (!control || control.dataset.busy !== "1") return;
+  control.dataset.busy = "0";
+  control.disabled = false;
+  control.classList.remove("is-busy");
+  if (control.dataset.idleLabel != null) {
+    control.textContent = control.dataset.idleLabel;
+  }
+}
+
 function button(label, onClick, className = "btn outline") {
   const control = node("button", label, className);
   control.type = "button";
-  control.addEventListener("click", onClick);
+  control.addEventListener("click", () => {
+    markBusy(control, "Working…");
+    onClick();
+  });
   return control;
 }
 
@@ -230,7 +252,12 @@ function renderRequirements(host, rows) {
 }
 
 function mountSettings(data) {
-  title("Settings", action("Start recording", "start-recording"), action("Test sound", "test-sound"));
+  title(
+    "Settings",
+    action("Start recording", "start-recording"),
+    action("Test sound", "test-sound"),
+    action("Copy debug dump", "copy-debug-dump"),
+  );
   const requirements = section(pane, "What you need");
   const requirementsHost = node("div");
   requirements.append(requirementsHost);
@@ -241,6 +268,7 @@ function mountSettings(data) {
   profileLabel.append(detection);
   const port = field("Game port", data.game_port, { type: "number", min: 1, max: 65535 });
   const profileControls = toolbar(profileLabel, port.wrapper);
+  const buildInfo = node("p", null, "muted build-id");
   const path = section(pane, "Path probe targets");
   const router = field("Router LAN IP", data.router);
   const first = field("ISP first hop", data.isp_first);
@@ -253,7 +281,7 @@ function mountSettings(data) {
   const suggest = action("Suggest ISP hops", "suggest-hops");
   const pathStatus = node("p", null, "muted");
   const wizardHost = node("div");
-  prefs.append(profileControls, controls, action("Set up router SSH", "open-router"));
+  prefs.append(profileControls, controls, buildInfo, action("Set up router SSH", "open-router"));
   path.append(toolbar(router.wrapper, first.wrapper, upstream.wrapper), toolbar(save, test, suggest), pathStatus);
   pane.append(wizardHost);
   const setProfile = () => {
@@ -264,7 +292,7 @@ function mountSettings(data) {
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
   pageParts = { requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
-    wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
+    buildInfo, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
 }
 
 function renderSettings(data) {
@@ -292,9 +320,20 @@ function renderSettings(data) {
     if (control.lastSnapshot !== value && document.activeElement !== control) control.value = value ?? "";
     control.lastSnapshot = value;
   }
-  state.save.disabled = !data.editable_detection;
+  state.save.disabled = !data.editable_detection || Boolean(data.path_busy);
   state.test.disabled = state.suggest.disabled = Boolean(data.path_busy);
+  if (!data.path_busy) {
+    clearBusy(state.save);
+    clearBusy(state.test);
+    clearBusy(state.suggest);
+  }
   state.pathStatus.textContent = data.path_status || "";
+  if (state.buildInfo) {
+    const path = data.debug_log_path ? ` · ${data.debug_log_path}` : "";
+    state.buildInfo.textContent = data.debug_logging
+      ? `Build ${data.build_id || "unknown"} · debug logging on${path}`
+      : `Build ${data.build_id || "unknown"} · debug logging off`;
+  }
   renderDiagnostics(state.diagnostics, data);
   renderRouterWizard(state, data.wizard);
 }

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Confirm the match server while MATCH ACTIVE from router conntrack or Packet Monitor, and show which source locked the Game server row.
+- Wake the UI immediately on button clicks, with busy spinners until the action settles.
+- Add optional debug logging (Settings) tagged with build version and git hash, plus Copy debug dump for case analysis.
+- Add `desktop/build-and-restart.ps1` to rebuild `dist/PacketBoss.exe` and relaunch it without a manual close.
 - Embedded WebView UI on Windows, macOS, and Linux. Served over in-process `packetboss://` with JSON polling (no HTTP port). Build with `cargo build` in `desktop/`. Linux needs WebKitGTK 4.1 dev packages; Windows needs WebView2 Runtime.
 - Remove the legacy egui dashboard; Live, Sessions, Settings, Events, and the map are web-only (eframe still provides the native window).
 - Match the embedded Live UI to `design/live-state.png`: Barlow Semi Condensed, mockup colors, typography, chart axes, and phase-specific legends.

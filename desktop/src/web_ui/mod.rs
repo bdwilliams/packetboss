@@ -12,7 +12,7 @@ mod commands {
     use serde::Deserialize;
     use std::path::{Component, Path};
 
-    #[derive(Debug, Deserialize)]
+    #[derive(Clone, Debug, Deserialize)]
     #[serde(tag = "action", rename_all = "kebab-case")]
     pub(crate) enum WebAction {
         DragWindow,
@@ -84,10 +84,13 @@ mod commands {
         },
         RetryOcr,
         ConfirmServer,
+        CopyDebugDump,
     }
 
     pub(crate) fn dispatch_web_action(ctx: &Context, app: &mut Dashboard, action: WebAction) {
+        crate::debug_log::write(&format!("web action · {action:?}"));
         if let Err(error) = dispatch(ctx, app, action) {
+            crate::debug_log::write(&format!("web action failed · {error}"));
             app.message = error;
         }
     }
@@ -327,6 +330,14 @@ mod commands {
                 #[cfg(windows)]
                 app.check_match_server();
             }
+            WebAction::CopyDebugDump => {
+                let dump = app.debug_dump();
+                ctx.copy_text(dump);
+                app.message = format!(
+                    "Copied debug dump · {}",
+                    crate::debug_log::build_id()
+                );
+            }
             _ => {}
         }
         Ok(())
@@ -434,6 +445,7 @@ mod commands {
             "desktop-alerts" => &mut app.desktop_alerts,
             "audio-alerts" => &mut app.audio_alerts,
             "always-on-top" => &mut app.pin,
+            "debug-logging" => &mut app.debug_logging,
             #[cfg(windows)]
             "launch-admin" => &mut app.launch_admin,
             #[cfg(windows)]
@@ -450,6 +462,9 @@ mod commands {
             .map_err(|error| error.to_string())?;
         }
         *field = value;
+        if key == "debug-logging" {
+            crate::debug_log::set_enabled(value);
+        }
         if key == "always-on-top" {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if value {
                 WindowLevel::AlwaysOnTop

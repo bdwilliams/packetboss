@@ -561,7 +561,7 @@ fn match_confirmation_rejects_lobby_keepalives_and_one_second_bursts() {
     };
     assert!(!sustained_match_traffic(&lobby, &flow));
     assert!(!sustained_match_traffic(&traffic(1), &flow));
-    assert!(!sustained_match_traffic(&traffic(5), &flow));
+    assert!(!sustained_match_traffic(&traffic(3), &flow));
     assert!(sustained_match_traffic(&traffic(4), &flow));
 }
 

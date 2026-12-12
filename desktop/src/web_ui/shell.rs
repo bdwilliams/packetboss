@@ -38,6 +38,7 @@ impl LiveWebHost {
             let live_json = Arc::clone(&self.live_json);
             let (action_tx, action_rx) = mpsc::channel();
             let json_reader = Arc::clone(&live_json);
+            let repaint = ctx.clone();
             let mut builder = WebViewBuilder::new().with_url(entry_url());
             #[cfg(windows)]
             {
@@ -56,6 +57,7 @@ impl LiveWebHost {
                     if request.body().len() <= 4096 {
                         if let Ok(action) = serde_json::from_str(request.body()) {
                             let _ = action_tx.send(action);
+                            repaint.request_repaint();
                         }
                     }
                 });

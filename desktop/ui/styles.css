@@ -992,7 +992,28 @@ body.phase-match .waiting-only {
 
 .check-field input { accent-color: var(--accent); }
 .btn:disabled { opacity: .55; cursor: default; }
+.btn.is-busy {
+  position: relative;
+  padding-inline-start: 1.55rem;
+}
+.btn.is-busy::before {
+  content: "";
+  position: absolute;
+  left: 0.55rem;
+  top: 50%;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-top: -0.35rem;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: btn-spin 0.7s linear infinite;
+}
+@keyframes btn-spin {
+  to { transform: rotate(360deg); }
+}
 .btn[aria-pressed="true"] { color: var(--accent); }
+.build-id { margin-top: 8px; }
 
 .pane-table-wrap {
   max-width: 100%;

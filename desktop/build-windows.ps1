@@ -1,7 +1,13 @@
 $ErrorActionPreference = 'Stop'
 
+# Prefer a user cargo install; fall back to PATH for CI / custom toolchains.
+$cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
+if (-not [IO.File]::Exists($cargo)) {
+    $cargo = 'cargo'
+}
+
 $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
-$messages = & cargo build --release --locked --manifest-path $manifest --message-format=json-render-diagnostics
+$messages = & $cargo build --release --locked --manifest-path $manifest --message-format=json-render-diagnostics
 if ($LASTEXITCODE -ne 0) {
     throw "PacketBoss build failed with exit code $LASTEXITCODE."
 }

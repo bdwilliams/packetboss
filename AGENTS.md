@@ -39,6 +39,18 @@ rtk cargo test
 rtk cargo run
 ```
 
+Windows local test binary (fixed path for Start with Windows):
+
+```powershell
+# Build only → dist/PacketBoss.exe
+powershell -File desktop/build-windows.ps1
+
+# Build, stop the running app, reinstall, relaunch (use while gaming)
+powershell -File desktop/build-and-restart.ps1
+```
+
+When Brian says **“build and restart”**, **“rebuild”**, or **“restart PacketBoss”** after a code change: run `desktop/build-and-restart.ps1` from the repo root (do not ask him to close the app first). Prefer that over `cargo run` for Windows Live testing.
+
 From repo root:
 
 ```bash

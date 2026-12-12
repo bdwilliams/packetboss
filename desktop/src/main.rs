@@ -4,6 +4,7 @@ mod alerts;
 mod archive;
 #[cfg(windows)]
 mod cod_overlay;
+mod debug_log;
 mod glance;
 mod path_probes;
 mod web_ui;
@@ -214,7 +215,9 @@ struct Dashboard {
     probes: Vec<Probe>,
     endpoints: Vec<Endpoint>,
     candidate: Option<Endpoint>,
+    endpoint_source: String,
     endpoint_override: Option<Endpoint>,
+    debug_logging: bool,
     #[cfg(windows)]
     packet_monitor_request:
         Option<mpsc::Receiver<(String, io::Result<(packet_monitor::Flow, Option<packet_monitor::UdpRttEstimate>)>)>>,
@@ -452,13 +455,22 @@ impl Dashboard {
             probes: Vec::new(),
             endpoints: Vec::new(),
             candidate: None,
+            endpoint_source: String::new(),
             endpoint_override: None,
+            debug_logging: workspace
+                .as_ref()
+                .and_then(|root| {
+                    fs::read_to_string(root.join("work/packetboss-debug-logging.txt")).ok()
+                })
+                .is_some_and(|value| value.trim() == "true"),
             #[cfg(windows)]
             packet_monitor_request: None,
             #[cfg(windows)]
             packet_monitor_status: String::new(),
             #[cfg(windows)]
             last_idle_packet_check: None,
+            #[cfg(windows)]
+            last_server_confirm: None,
             #[cfg(windows)]
             full_packet_capture_enabled,
             #[cfg(windows)]
@@ -591,6 +603,11 @@ impl Dashboard {
             startup_match_checked: false,
             pending_restart: None,
         };
+        debug_log::set_enabled(app.debug_logging);
+        debug_log::write(&format!(
+            "PacketBoss started · {}",
+            debug_log::build_id()
+        ));
         app.reload();
         app
     }
@@ -1007,7 +1024,12 @@ impl Dashboard {
                 .filter(|row| row.time == polled)
                 .cloned()
                 .collect();
-            if (self.manual_cod_match || self.cod_hud_session) && self.auto_session.is_none() {
+            let wants_endpoint = self.auto_session.is_none()
+                && self.candidate.is_none()
+                && (self.manual_cod_match
+                    || self.cod_hud_session
+                    || self.match_is_active(polled));
+            if wants_endpoint {
                 let cod_match = |endpoint: &Endpoint| {
                     endpoint.game == Some(GameProfile::CallOfDuty)
                         || self.game_profile == GameProfile::CallOfDuty
@@ -1032,15 +1054,28 @@ impl Dashboard {
                     });
                 if let Some(endpoint) = confirmed {
                     self.session_candidates.insert(endpoint.key());
+                    self.endpoint_source = if self.router_enrichment {
+                        "Router conntrack".into()
+                    } else {
+                        "PC socket activity".into()
+                    };
                     self.auto_session = Some(session::AutomaticSession {
                         endpoint: endpoint.clone(),
                         last_active: polled,
                     });
+                    debug_log::write(
+                        &format!(
+                            "endpoint confirmed via {} · {}",
+                            self.endpoint_source,
+                            endpoint.key()
+                        ),
+                    );
                     self.add_event(
                         "Game server confirmed".into(),
                         Severity::Info,
                         format!(
-                            "Router activity with {} confirmed the endpoint.",
+                            "{} with {} confirmed the endpoint.",
+                            self.endpoint_source,
                             endpoint.key()
                         ),
                     );
@@ -1111,23 +1146,41 @@ impl Dashboard {
             }
         }
         self.candidate = if let Some(endpoint) = &self.endpoint_override {
+            if self.endpoint_source.is_empty() {
+                self.endpoint_source = "Packet Monitor".into();
+            }
             Some(endpoint.clone())
         } else if let Some(session) = &self.auto_session {
             Some(session.endpoint.clone())
         } else if self.manual_cod_match {
             None
-        } else if self.cod_hud_session {
-            monitor::candidate(&self.endpoints, time).cloned()
+        } else if self.cod_hud_session || self.match_is_active(time) {
+            let proposed = monitor::candidate(&self.endpoints, time).cloned();
+            if proposed.is_some() && self.endpoint_source.is_empty() {
+                self.endpoint_source = if self.router_enrichment {
+                    "Router candidate".into()
+                } else {
+                    "Traffic candidate".into()
+                };
+            }
+            proposed
         } else if self.capture.is_some() || self.external.is_some() {
-            self.endpoint_hold.update(
+            let held = self.endpoint_hold.update(
                 time,
                 &self.endpoints,
                 monitor::candidate(&self.endpoints, time).cloned(),
-            )
+            );
+            if held.is_some() && self.endpoint_source.is_empty() {
+                self.endpoint_source = "Traffic hold".into();
+            }
+            held
         } else {
             self.endpoint_hold = session::EndpointHold::default();
             None
         };
+        if self.candidate.is_none() {
+            self.endpoint_source.clear();
+        }
         if let Some(key) = self.candidate.as_ref().map(Endpoint::key) {
             self.warn_remembered_server(&key);
         }
@@ -1287,8 +1340,16 @@ impl Dashboard {
             endpoint: endpoint.clone(),
             last_active: time,
         });
+        if self.endpoint_source.is_empty() {
+            self.endpoint_source = if self.router_enrichment {
+                "Router conntrack".into()
+            } else {
+                "PC discovery".into()
+            };
+        }
         self.candidate = Some(endpoint.clone());
         self.session_candidates.insert(endpoint.key());
+        debug_log::write(&format!("auto session · {} · {detail}", endpoint.key()));
         self.add_event("Game detected".into(), Severity::Info, detail);
         self.startup_match_checked = true;
     }
@@ -1537,7 +1598,54 @@ impl Dashboard {
             && self.candidate.is_none()
             && (self.packet_monitor_request.is_some()
                 || self.cod_hud_session
-                || self.manual_cod_match)
+                || self.manual_cod_match
+                || self.cod_telemetry_fresh(monitor::now())
+                || self.match_is_active(monitor::now()))
+    }
+
+    pub(crate) fn game_server_status_detail(&self, now: Timestamp) -> String {
+        if let Some(endpoint) = &self.candidate {
+            let source = if self.endpoint_source.is_empty() {
+                "endpoint confirmed"
+            } else {
+                self.endpoint_source.as_str()
+            };
+            let (latency, _) = self.server_latency_primary(now);
+            return format!("{latency} · {source}");
+        }
+        let mut parts = Vec::new();
+        if self.router_enrichment {
+            if self.router_status.is_empty() {
+                parts.push("router SSH on".into());
+            } else {
+                parts.push(format!("router: {}", self.router_status));
+            }
+        } else {
+            parts.push("router SSH off".into());
+        }
+        #[cfg(windows)]
+        {
+            if self.packet_monitor_request.is_some() {
+                parts.push("Packet Monitor checking…".into());
+            } else if !self.packet_monitor_status.is_empty() {
+                parts.push(self.packet_monitor_status.clone());
+            } else if self.packet_monitor_elevated {
+                parts.push("Packet Monitor ready".into());
+            } else {
+                parts.push("Packet Monitor needs admin".into());
+            }
+        }
+        let recent = self
+            .endpoints
+            .iter()
+            .filter(|row| (now - row.time).num_seconds() <= 25)
+            .count();
+        parts.push(format!("{recent} recent flows"));
+        if parts.is_empty() {
+            "No match endpoint detected".into()
+        } else {
+            format!("No endpoint yet · {}", parts.join(" · "))
+        }
     }
 
     #[cfg(windows)]
@@ -1668,7 +1776,56 @@ impl Dashboard {
         });
     }
 
+    pub(crate) fn debug_dump(&self) -> String {
+        let now = monitor::now();
+        let candidate = self
+            .candidate
+            .as_ref()
+            .map(Endpoint::key)
+            .unwrap_or_else(|| "(none)".into());
+        let extra = format!(
+            "phase hints: match_active={} recording={} router_enrichment={} elevated={}\ncandidate={} source={}\nrouter_status={}\npc_detection={}\npacket_monitor={}\nendpoints_recent={}",
+            self.match_is_active_for_api(now),
+            self.capture.is_some() || self.external.is_some(),
+            self.router_enrichment,
+            {
+                #[cfg(windows)]
+                {
+                    self.packet_monitor_elevated
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            },
+            candidate,
+            if self.endpoint_source.is_empty() {
+                "(unset)"
+            } else {
+                self.endpoint_source.as_str()
+            },
+            self.router_status,
+            self.pc_detection_status,
+            {
+                #[cfg(windows)]
+                {
+                    self.packet_monitor_status.as_str()
+                }
+                #[cfg(not(windows))]
+                {
+                    "(n/a)"
+                }
+            },
+            self.endpoints
+                .iter()
+                .filter(|row| (now - row.time).num_seconds() <= 25)
+                .count()
+        );
+        debug_log::dump(&extra)
+    }
+
     pub(crate) fn add_event(&mut self, summary: String, severity: Severity, detail: String) {
+        debug_log::write(&format!("event · {summary} · {detail}"));
         if glance::event_is_spike_worthy(&summary, severity) {
             self.spike_banner = Some((monitor::now(), format!("{summary} — {detail}"), severity));
         }
@@ -1816,6 +1973,7 @@ impl Dashboard {
         self.manual_cod_match = false;
         self.cod_hud_session = false;
         self.candidate = None;
+        self.endpoint_source.clear();
         self.endpoint_override = None;
         self.watch.reset();
         self.pc_game_streak = 0;
@@ -2633,8 +2791,13 @@ impl Dashboard {
                             );
                         }
                         self.startup_match_checked = true;
+                        self.endpoint_source = "Packet Monitor".into();
                         self.endpoint_override = Some(endpoint.clone());
                         self.candidate = Some(endpoint);
+                        debug_log::write(&format!(
+                            "endpoint confirmed via Packet Monitor · {}:{}",
+                            flow.address, flow.port
+                        ));
                         if let Some(estimate) = rtt {
                             self.udp_flow_rtt =
                                 Some((time, estimate.median_ms, estimate.samples));

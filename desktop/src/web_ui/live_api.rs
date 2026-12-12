@@ -30,6 +30,9 @@ pub struct LivePayload {
     pub confirm_label: Option<String>,
     pub health: LiveHealth,
     pub path_setup: Option<PathSetupWizard>,
+    pub build_id: String,
+    pub debug_logging: bool,
+    pub endpoint_source: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -167,6 +170,9 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         network_monitoring,
         health,
         path_setup,
+        build_id: crate::debug_log::build_id(),
+        debug_logging: app.debug_logging,
+        endpoint_source: (!app.endpoint_source.is_empty()).then(|| app.endpoint_source.clone()),
     }
 }
 
@@ -360,38 +366,31 @@ pub(super) fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> 
             result,
         });
     }
-    let (status, kind, result) = if match_active && app.candidate.is_some() {
-        (
-            "OK",
-            "ok",
-            format!(
-                "{} · endpoint confirmed",
-                probe_latency_display(app, now)
-            ),
-        )
+    let (status, kind, result) = if app.candidate.is_some() {
+        ("OK", "ok", app.game_server_status_detail(now))
     } else if match_active {
         #[cfg(windows)]
         let pending = app.server_identification_pending();
         #[cfg(not(windows))]
-        let pending = false;
+        let pending = app.capture.is_some() || app.external.is_some();
         if pending {
             (
                 "WAITING",
                 "waiting",
-                "Identifying match server…".to_owned(),
+                format!("Identifying… · {}", app.game_server_status_detail(now)),
             )
         } else {
             (
                 "WAITING",
                 "waiting",
-                "No match endpoint detected".to_owned(),
+                app.game_server_status_detail(now),
             )
         }
     } else {
         (
             "WAITING",
             "waiting",
-            "No match endpoint detected".to_owned(),
+            app.game_server_status_detail(now),
         )
     };
     rows.push(PathRow {

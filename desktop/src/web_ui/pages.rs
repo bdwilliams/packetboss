@@ -371,6 +371,11 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         ),
         ("audio-alerts", "Audible loss alerts", app.audio_alerts),
         ("always-on-top", "Always on top", app.pin),
+        (
+            "debug-logging",
+            "Write debug log for match detection",
+            app.debug_logging,
+        ),
     ];
     #[cfg(windows)]
     let toggles = {
@@ -411,6 +416,9 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         "requirements": setup_requirements(app, now),
         "diagnostics": diagnostics(app, now),
         "sockets": app.local_discovery.sockets.iter().take(20).collect::<Vec<_>>(),
+        "build_id": crate::debug_log::build_id(),
+        "debug_logging": app.debug_logging,
+        "debug_log_path": crate::debug_log::log_path().map(|path| path.display().to_string()),
         "wizard": wizard.open.then(|| json!({
             "router": wizard.router, "client": wizard.client, "username": wizard.ssh_user,
             "port": wizard.ssh_port, "key": wizard.key_name, "hosts": wizard.hosts_name,

@@ -8,6 +8,30 @@ function post(action, payload) {
   }
 }
 
+function markBusy(control, busyLabel) {
+  if (!control || control.dataset.busy === "1") return;
+  control.dataset.busy = "1";
+  control.dataset.idleLabel = control.textContent || "";
+  control.disabled = true;
+  control.classList.add("is-busy");
+  if (busyLabel) control.textContent = busyLabel;
+}
+
+function clearBusy(control) {
+  if (!control || control.dataset.busy !== "1") return;
+  control.dataset.busy = "0";
+  control.disabled = false;
+  control.classList.remove("is-busy");
+  if (control.dataset.idleLabel != null) {
+    control.textContent = control.dataset.idleLabel;
+  }
+}
+
+function postBusy(control, action, payload, busyLabel) {
+  markBusy(control, busyLabel || "Working…");
+  post(action, payload);
+}
+
 function $(id) {
   return document.getElementById(id);
 }
@@ -44,9 +68,15 @@ function pathSetupPayload(test) {
 function initPathSetup() {
   if (pathSetupBound) return;
   pathSetupBound = true;
-  $("setup-save")?.addEventListener("click", () => post("path-targets", pathSetupPayload(false)));
-  $("setup-test")?.addEventListener("click", () => post("path-targets", pathSetupPayload(true)));
-  $("setup-suggest")?.addEventListener("click", () => post("suggest-hops"));
+  $("setup-save")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, "path-targets", pathSetupPayload(false), "Saving…");
+  });
+  $("setup-test")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, "path-targets", pathSetupPayload(true), "Testing…");
+  });
+  $("setup-suggest")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, "suggest-hops", undefined, "Tracing…");
+  });
   $("setup-router-ssh")?.addEventListener("click", () => {
     post("open-router");
     post("navigate", { page: "settings" });
@@ -93,7 +123,9 @@ function applyPathSetup(setup) {
   const busy = Boolean(setup.path_busy);
   for (const id of ["setup-save", "setup-test", "setup-suggest"]) {
     const btn = $(id);
-    if (btn) btn.disabled = busy || !editable;
+    if (!btn) continue;
+    if (!busy) clearBusy(btn);
+    btn.disabled = busy || !editable || btn.dataset.busy === "1";
   }
   const status = $("setup-status");
   if (status) {
@@ -268,8 +300,19 @@ function applyPayload(data) {
     const showMonitoring = Boolean(data.network_monitoring) && !match;
     monitoring.hidden = !showMonitoring;
   }
-  setText("detection-status", data.detection);
-  $("detection-status").hidden = !data.detection;
+  let detection = data.detection || "";
+  if (data.debug_logging && data.build_id) {
+    const source = data.endpoint_source ? ` · source ${data.endpoint_source}` : "";
+    detection = detection
+      ? `${detection} · ${data.build_id}${source}`
+      : `${data.build_id}${source}`;
+  } else if (data.endpoint_source) {
+    detection = detection
+      ? `${detection} · source ${data.endpoint_source}`
+      : `Match endpoint source · ${data.endpoint_source}`;
+  }
+  setText("detection-status", detection);
+  $("detection-status").hidden = !detection;
   const healthRow = $("health-row");
   if (healthRow) {
     const h = data.health || {};
@@ -287,7 +330,12 @@ function applyPayload(data) {
   const confirm = $("btn-confirm");
   if (confirm) {
     confirm.hidden = !data.can_confirm;
-    if (data.confirm_label) confirm.textContent = data.confirm_label;
+    if (confirm.dataset.busy === "1" && !data.can_confirm) {
+      clearBusy(confirm);
+    } else if (confirm.dataset.busy !== "1" && data.confirm_label) {
+      confirm.textContent = data.confirm_label;
+      confirm.dataset.idleLabel = data.confirm_label;
+    }
   }
   const rec = $("recording");
   if (rec) {
@@ -302,16 +350,30 @@ function applyPayload(data) {
   const finish = $("btn-finish");
   if (finish) {
     finish.hidden = !data.recording_active;
-    finish.textContent = data.correcting_cod ? "Not in a game" : "Finish session";
+    const finishLabel = data.correcting_cod ? "Not in a game" : "Finish session";
     finish.dataset.action = data.correcting_cod ? "not-in-game" : "finish-session";
     finish.classList.toggle("btn-outline-danger", data.correcting_cod);
+    if (finish.dataset.busy !== "1") {
+      finish.textContent = finishLabel;
+      finish.dataset.idleLabel = finishLabel;
+    } else if (!data.recording_active) {
+      clearBusy(finish);
+      finish.textContent = finishLabel;
+    }
   }
 
   const details = $("btn-details");
   if (details) {
-    details.textContent = data.details_open
+    const detailsLabel = data.details_open
       ? "Hide session details"
       : "Full session details";
+    if (details.dataset.busy !== "1") {
+      details.textContent = detailsLabel;
+      details.dataset.idleLabel = detailsLabel;
+    } else {
+      clearBusy(details);
+      details.textContent = detailsLabel;
+    }
   }
 
   const gr = data.game_reports || {};
@@ -442,12 +504,20 @@ function wireControls() {
     post("drag-window");
   };
   document.querySelector(".page-header")?.addEventListener("mousedown", beginDrag);
-  $("btn-finish")?.addEventListener("click", (event) => post(event.currentTarget.dataset.action || "finish-session"));
-  $("btn-confirm")?.addEventListener("click", () => post("confirm-match"));
-  $("btn-details")?.addEventListener("click", () => post("toggle-details"));
+  $("btn-finish")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, event.currentTarget.dataset.action || "finish-session", undefined, "Finishing…");
+  });
+  $("btn-confirm")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, "confirm-match", undefined, "Confirming…");
+  });
+  $("btn-details")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, "toggle-details", undefined, "Opening…");
+  });
   document.querySelectorAll(".nav-item[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      markBusy(btn);
       post("navigate", { page: btn.dataset.nav });
+      setTimeout(() => clearBusy(btn), 250);
     });
   });
 }
