@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app sidebar-collapsed">
+  <div class="app">
     <aside class="sidebar" id="sidebar">
       <div class="brand">
         <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
@@ -179,8 +179,8 @@
           <canvas id="chart" width="800" height="160" role="img" aria-label="Last three minutes chart"></canvas>
         </div>
         <div class="legend">
-          <span><i class="swatch router"></i> Router RTT (ms)</span>
-          <span><i class="swatch public"></i> Public RTT (ms)</span>
+          <span class="waiting-only"><i class="swatch router"></i> Router RTT (ms)</span>
+          <span class="waiting-only"><i class="swatch public"></i> Public RTT (ms)</span>
           <span class="match-only" id="legend-server"><i class="swatch server"></i> Server RTT (ms)</span>
           <span class="match-only" id="legend-loss"><i class="swatch loss"></i> Game loss (%)</span>
         </div>

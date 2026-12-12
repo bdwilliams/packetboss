@@ -209,8 +209,31 @@ function probeChart(points) {
   return canvas;
 }
 
+function renderRequirements(host, rows) {
+  update(host, rows || [], (items) => {
+    if (!items.length) {
+      return [node("p", "No setup checks available.", "muted")];
+    }
+    const list = node("ul", null, "setup-checklist");
+    for (const item of items) {
+      const row = node("li", null, `setup-check ${item.ok ? "ok" : item.severity || "warn"}`);
+      const head = node("div", null, "setup-check-head");
+      head.append(
+        node("span", item.title, "setup-check-title"),
+        node("span", item.status, "setup-check-status"),
+      );
+      row.append(head, node("p", item.detail, "setup-check-detail"));
+      list.append(row);
+    }
+    return [list];
+  });
+}
+
 function mountSettings(data) {
   title("Settings", action("Start recording", "start-recording"), action("Test sound", "test-sound"));
+  const requirements = section(pane, "What you need");
+  const requirementsHost = node("div");
+  requirements.append(requirementsHost);
   const prefs = section(pane, "Monitoring and startup");
   const controls = node("div", null, "settings-grid");
   const detection = node("select");
@@ -240,12 +263,13 @@ function mountSettings(data) {
   };
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
-  pageParts = { controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
+  pageParts = { requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
     wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
 }
 
 function renderSettings(data) {
   const state = pageParts;
+  renderRequirements(state.requirementsHost, data.requirements);
   update(state.controls, data.toggles || [], (toggles) => toggles.map(([key, label, checked]) => {
     const toggle = node("input");
     toggle.type = "checkbox";

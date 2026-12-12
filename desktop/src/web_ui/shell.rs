@@ -12,6 +12,7 @@ const STYLES_CSS: &str = include_str!("../../ui/styles.css");
 const APP_JS: &str = include_str!("../../ui/app.js");
 const PAGES_JS: &str = include_str!("../../ui/pages.js");
 const WORLD_LAND: &str = include_str!("../world-land.txt");
+const BARLOW_MEDIUM: &[u8] = include_bytes!("../../assets/BarlowSemiCondensed-Medium.ttf");
 
 pub struct LiveWebHost {
     view: Option<WebView>,
@@ -147,6 +148,9 @@ fn serve_packetboss(
         "styles.css" => bytes_response(STYLES_CSS.as_bytes(), "text/css; charset=utf-8"),
         "app.js" => bytes_response(APP_JS.as_bytes(), "text/javascript; charset=utf-8"),
         "pages.js" => bytes_response(PAGES_JS.as_bytes(), "text/javascript; charset=utf-8"),
+        "assets/BarlowSemiCondensed-Medium.ttf" => {
+            bytes_response(BARLOW_MEDIUM, "font/ttf")
+        }
         "world-land.txt" => bytes_response(WORLD_LAND.as_bytes(), "text/plain; charset=utf-8"),
         "api/live" => {
             let body = live_json
@@ -187,7 +191,7 @@ fn html_response(body: &'static str) -> Response<std::borrow::Cow<'static, [u8]>
         .header("Content-Type", "text/html; charset=utf-8")
         .header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'",
+            "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'",
         )
         .body(std::borrow::Cow::Borrowed(body.as_bytes()))
         .unwrap_or_else(|_| empty_404())
@@ -243,6 +247,7 @@ fn serves_embedded_assets_and_live_json_for_both_webview_origins() {
             "/styles.css",
             "/app.js",
             "/pages.js",
+            "/assets/BarlowSemiCondensed-Medium.ttf",
             "/world-land.txt",
             "/api/live",
         ] {

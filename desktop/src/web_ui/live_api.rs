@@ -1,5 +1,5 @@
 use crate::{
-    dashboard_ui, format_duration, format_ms, glance, monitor, network_check_counts, Dashboard,
+    format_duration, format_ms, glance, monitor, network_check_counts, path_probes, Dashboard,
 };
 use crate::server::LatencyTarget;
 use monitor::{Method, Timestamp};
@@ -304,7 +304,7 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
 
 fn packetboss_checks(app: &Dashboard, now: Timestamp, match_active: bool) -> PacketbossChecks {
     if !match_active {
-        let public = format_ms(dashboard_ui::recent_path_pings(&app.probes, now)[2]);
+        let public = format_ms(path_probes::recent_path_pings(&app.probes, now)[2]);
         let ago = app
             .probes
             .iter()
@@ -338,7 +338,7 @@ fn packetboss_checks(app: &Dashboard, now: Timestamp, match_active: bool) -> Pac
 
 pub(super) fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec<PathRow> {
     let path = glance::path_snapshot(&app.probes, now, 15);
-    let pings = dashboard_ui::recent_path_pings(&app.probes, now);
+    let pings = path_probes::recent_path_pings(&app.probes, now);
     let counts = network_check_counts(&app.probes, now);
     let labels = ["PC → Router", "ISP", "Public internet"];
     let lights = [path.router, path.isp, path.public];

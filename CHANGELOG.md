@@ -2,7 +2,9 @@
 
 ## [Unreleased]
 
-- Embedded WebView UI on Windows, macOS, and Linux (default `web-ui` Cargo feature). Served over in-process `packetboss://` with JSON polling (no HTTP port). Build with `cargo build` in `desktop/`; legacy egui UI with `cargo build --no-default-features`. Linux needs WebKitGTK 4.1 dev packages; Windows needs WebView2 Runtime.
+- Embedded WebView UI on Windows, macOS, and Linux. Served over in-process `packetboss://` with JSON polling (no HTTP port). Build with `cargo build` in `desktop/`. Linux needs WebKitGTK 4.1 dev packages; Windows needs WebView2 Runtime.
+- Remove the legacy egui dashboard; Live, Sessions, Settings, Events, and the map are web-only (eframe still provides the native window).
+- Match the embedded Live UI to `design/live-state.png`: Barlow Semi Condensed, mockup colors, typography, chart axes, and phase-specific legends.
 - Redesign the Live page to match the new waiting and match-active mockups: sidebar navigation, paired metric cards, signal-path table, standby or game-impact banners, and three-minute trend charts.
 - Tighten Live layout polish: centered max-width content, matched card heights, grid path table, ghost details button, and calmer typography/spacing.
 - Align Live shell with mockups: full-width dashboard, mock accent palette, bar-chart brand, no bottom control bar on Live, header actions, path table separators, and in-chart legends.

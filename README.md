@@ -24,13 +24,7 @@ Desktop builds use the platform WebView to display Live, session details, Sessio
 - **macOS** — WKWebView (included with the OS).
 - **Linux** — WebKitGTK 4.1 and GTK 3 dev libraries (for example `libwebkit2gtk-4.1-dev` and `libgtk-3-dev` on Debian/Ubuntu).
 
-The embedded web UI is enabled by default. To build the legacy egui interface instead:
-
-```bash
-cargo run --no-default-features
-```
-
-The sidebar starts collapsed on first launch; use the toggle at the bottom of the sidebar to expand it.
+The sidebar starts expanded like the Live mockup; use the toggle at the bottom of the sidebar to collapse it to the icon rail.
 
 Assets and collector data are served inside the WebView through an in-process `packetboss://` protocol. PacketBoss does not open a TCP listener for the interface.
 

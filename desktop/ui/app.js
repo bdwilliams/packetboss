@@ -151,57 +151,92 @@ function redrawChart() {
   drawChart($("chart"), chartView.chart, chartView.match);
 }
 
+const CHART_FONT = '11px "Barlow Semi Condensed", "Segoe UI", system-ui, sans-serif';
+const CHART_COLORS = {
+  bg: "#161d21",
+  grid: "#252f35",
+  axis: "#627179",
+  router: "#6b8cff",
+  public: "#e8ac0f",
+  server: "#14d890",
+  loss: "#e8ac0f",
+};
+
 function drawChart(canvas, chart, match) {
   if (!canvas || !chart) return;
   const ctx = canvas.getContext("2d");
   const w = canvas.clientWidth || canvas.width;
   const h = canvas.clientHeight || canvas.height;
   if (w < 2 || h < 2) return;
-  const pad = { l: 44, r: 44, t: 8, b: 22 };
+  const pad = { l: match ? 40 : 36, r: match ? 42 : 12, t: 12, b: 28 };
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = "#0f1218";
+  ctx.fillStyle = CHART_COLORS.bg;
   ctx.fillRect(0, 0, w, h);
 
   const series = [
-    { pts: chart.router_rtt, color: "#6b8cff", max: 60 },
-    { pts: chart.public_rtt, color: "#54ded4", max: 60 },
+    { pts: chart.router_rtt, color: CHART_COLORS.router, max: 60 },
+    { pts: chart.public_rtt, color: CHART_COLORS.public, max: 60 },
   ];
   if (match) {
-    series.push({ pts: chart.server_rtt, color: "#2ee6a8", max: 60 });
-    series.push({ pts: chart.game_loss, color: "#ffb74c", max: 5, right: true });
+    series.push({ pts: chart.server_rtt, color: CHART_COLORS.server, max: 60 });
+    series.push({ pts: chart.game_loss, color: CHART_COLORS.loss, max: 5, right: true });
   }
 
+  const plotW = w - pad.l - pad.r;
+  const plotH = h - pad.t - pad.b;
   const xmax = 180;
-  ctx.strokeStyle = "#222832";
+  ctx.strokeStyle = CHART_COLORS.grid;
   ctx.lineWidth = 1;
-  for (let g = 0; g <= 4; g++) {
-    const y = pad.t + ((h - pad.t - pad.b) * g) / 4;
+  for (let g = 0; g <= 6; g++) {
+    const y = pad.t + (plotH * g) / 6;
     ctx.beginPath();
     ctx.moveTo(pad.l, y);
     ctx.lineTo(w - pad.r, y);
     ctx.stroke();
   }
 
+  ctx.fillStyle = CHART_COLORS.axis;
+  ctx.font = CHART_FONT;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  for (let g = 0; g <= 6; g++) {
+    const y = pad.t + (plotH * g) / 6;
+    const val = 60 - (60 * g) / 6;
+    ctx.fillText(String(val), pad.l - 6, y);
+  }
+  if (match) {
+    ctx.textAlign = "left";
+    for (let g = 0; g <= 5; g++) {
+      const y = pad.t + (plotH * g) / 5;
+      const val = (5 - (5 * g) / 5).toFixed(1);
+      ctx.fillText(val, w - pad.r + 6, y);
+    }
+  }
+
   for (const s of series) {
     if (!s.pts || !s.pts.length) continue;
     ctx.strokeStyle = s.color;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.25;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
     ctx.beginPath();
     for (let i = 0; i < s.pts.length; i++) {
       const [x, yVal] = s.pts[i];
-      const xPos = pad.l + (x / xmax) * (w - pad.l - pad.r);
+      const xPos = pad.l + (x / xmax) * plotW;
       const yMax = s.max;
-      const yPos = pad.t + (1 - yVal / yMax) * (h - pad.t - pad.b);
+      const yPos = pad.t + (1 - yVal / yMax) * plotH;
       if (i === 0) ctx.moveTo(xPos, yPos);
       else ctx.lineTo(xPos, yPos);
     }
     ctx.stroke();
   }
 
-  ctx.fillStyle = "#76808e";
-  ctx.font = "12px system-ui";
-  ctx.fillText("0s", pad.l, h - 6);
-  ctx.fillText("3m", w - pad.r - 18, h - 6);
+  ctx.fillStyle = CHART_COLORS.axis;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText("0s", pad.l, h - 8);
+  ctx.textAlign = "right";
+  ctx.fillText("3m", w - pad.r, h - 8);
 }
 
 function applyPayload(data) {
@@ -373,9 +408,11 @@ function setSidebarCollapsed(collapsed) {
 }
 
 function initSidebar() {
-  let collapsed = true;
+  let collapsed = false;
   try {
-    collapsed = localStorage.getItem(SIDEBAR_KEY) !== "0";
+    const stored = localStorage.getItem(SIDEBAR_KEY);
+    if (stored === "1") collapsed = true;
+    if (stored === "0") collapsed = false;
   } catch (_) {
     /* Keep the default when storage is unavailable. */
   }

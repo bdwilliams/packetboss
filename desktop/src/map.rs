@@ -1,14 +1,9 @@
 use crate::{archive::Entry, server};
 use chrono::{Duration, Local, NaiveDate};
-use eframe::egui::{self, pos2, vec2, Color32, Sense, Stroke};
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::Ipv4Addr,
-    sync::OnceLock,
 };
-
-static LAND: OnceLock<Vec<Vec<(f32, f32)>>> = OnceLock::new();
-static REGIONS: OnceLock<Vec<Vec<(f32, f32)>>> = OnceLock::new();
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 pub enum Period {
@@ -141,32 +136,7 @@ pub fn include_current(points: &mut Vec<Point>, location: &server::Location, end
     }
 }
 
-pub struct Camera {
-    zoom: f32,
-    focus: Option<(f32, f32)>,
-}
-
-impl Default for Camera {
-    fn default() -> Self {
-        Self {
-            zoom: 1.0,
-            focus: None,
-        }
-    }
-}
-
-impl Camera {
-    #[cfg(not(feature = "web-ui"))]
-    pub fn zoom_by(&mut self, factor: f32) {
-        self.zoom = (self.zoom * factor).clamp(0.5, 12.0);
-    }
-    #[cfg(not(feature = "web-ui"))]
-    pub fn focus(&mut self, point: &Point) {
-        self.focus = Some((point.longitude, point.latitude));
-        self.zoom = 3.0;
-    }
-}
-
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy)]
 struct Bounds {
     longitude: f32,
@@ -175,10 +145,12 @@ struct Bounds {
     height: f32,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn delta(longitude: f32, center: f32) -> f32 {
     (longitude - center + 180.0).rem_euclid(360.0) - 180.0
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn fit(points: &[Point], aspect: f32) -> Bounds {
     if points.is_empty() {
         return Bounds {
@@ -222,235 +194,6 @@ fn fit(points: &[Point], aspect: f32) -> Bounds {
         width: width.max(height * aspect).min(360.0),
         height: height.max(width / aspect).min(180.0),
     }
-}
-
-#[cfg(not(feature = "web-ui"))]
-pub fn draw(ui: &mut egui::Ui, points: &[Point], heat: bool, camera: &Camera) -> Option<usize> {
-    draw_map(ui, points, heat, false, false, camera).1
-}
-
-pub fn draw_live(
-    ui: &mut egui::Ui,
-    archived: &[Point],
-    current: Option<(&server::Location, String)>,
-    show_all: bool,
-) -> egui::Rect {
-    let mut points = archived.to_vec();
-    if let Some((location, endpoint)) = current {
-        include_current(&mut points, location, endpoint);
-    }
-    let focus_current = !show_all && points.iter().any(|point| point.current);
-    let camera = Camera {
-        zoom: if focus_current { 1.35 } else { 1.0 },
-        focus: None,
-    };
-    draw_map(ui, &points, false, true, focus_current, &camera).0
-}
-
-fn read_lines(data: &str) -> Vec<Vec<(f32, f32)>> {
-    data.lines()
-        .map(|line| {
-            line.split_whitespace()
-                .filter_map(|part| {
-                    let (lon, lat) = part.split_once(',')?;
-                    Some((lon.parse().ok()?, lat.parse().ok()?))
-                })
-                .collect()
-        })
-        .collect()
-}
-
-fn draw_map(
-    ui: &mut egui::Ui,
-    points: &[Point],
-    heat: bool,
-    live: bool,
-    focus_current: bool,
-    camera: &Camera,
-) -> (egui::Rect, Option<usize>) {
-    let width = if live {
-        ui.available_width().max(1.0)
-    } else {
-        ui.available_width().clamp(200.0, 1220.0)
-    };
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(
-            width,
-            if live {
-                (width * 0.36).clamp(300.0, 440.0)
-            } else {
-                (width * 0.47).clamp(220.0, 495.0)
-            },
-        ),
-        Sense::click(),
-    );
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(
-        rect,
-        9,
-        if live {
-            Color32::from_rgb(12, 27, 36)
-        } else {
-            Color32::from_rgb(9, 22, 36)
-        },
-    );
-    let centered = if focus_current {
-        points
-            .iter()
-            .find(|point| point.current)
-            .map(std::slice::from_ref)
-    } else {
-        None
-    };
-    let mut bounds = fit(centered.unwrap_or(points), rect.width() / rect.height());
-    if let Some((longitude, latitude)) = camera.focus {
-        bounds.longitude = longitude;
-        bounds.latitude = latitude;
-        bounds.width = bounds.width.min(60.0);
-        bounds.height = bounds.height.min(35.0);
-    }
-    bounds.width = (bounds.width / camera.zoom).clamp(2.0, 360.0);
-    bounds.height = (bounds.height / camera.zoom).clamp(1.0, 180.0);
-    bounds.latitude = bounds
-        .latitude
-        .clamp(-90.0 + bounds.height / 2.0, 90.0 - bounds.height / 2.0);
-    let transform = |lon: f32, lat: f32| {
-        pos2(
-            rect.center().x + delta(lon, bounds.longitude) / bounds.width * rect.width(),
-            rect.center().y - (lat - bounds.latitude) / bounds.height * rect.height(),
-        )
-    };
-    let step = if bounds.width <= 16.0 {
-        2
-    } else if bounds.width <= 60.0 {
-        5
-    } else {
-        30
-    };
-    let grid = Stroke::new(
-        1.0_f32,
-        if live {
-            Color32::from_rgb(39, 58, 69)
-        } else {
-            Color32::from_rgb(23, 42, 62)
-        },
-    );
-    for lon in (-180..180).step_by(step) {
-        let x = transform(lon as f32, 0.0).x;
-        if rect.x_range().contains(x) {
-            painter.vline(x, rect.y_range(), grid);
-        }
-    }
-    for lat in (-90..=90).step_by(step) {
-        let y = transform(0.0, lat as f32).y;
-        if rect.y_range().contains(y) {
-            painter.hline(rect.x_range(), y, grid);
-        }
-    }
-    let lines = |groups: &[Vec<(f32, f32)>], stroke: Stroke| {
-        for group in groups {
-            let mut segment = Vec::new();
-            for (index, &(lon, lat)) in group.iter().enumerate() {
-                if index > 0
-                    && (delta(lon, bounds.longitude) - delta(group[index - 1].0, bounds.longitude))
-                        .abs()
-                        > 180.0
-                {
-                    if segment.len() > 1 {
-                        painter.add(egui::Shape::line(std::mem::take(&mut segment), stroke));
-                    } else {
-                        segment.clear();
-                    }
-                }
-                segment.push(transform(lon, lat));
-            }
-            if segment.len() > 1 {
-                painter.add(egui::Shape::line(segment, stroke));
-            }
-        }
-    };
-    lines(
-        LAND.get_or_init(|| read_lines(include_str!("world-land.txt"))),
-        Stroke::new(1.05_f32, Color32::from_rgb(59, 86, 112)),
-    );
-    if bounds.width < 120.0 {
-        lines(
-            REGIONS.get_or_init(|| read_lines(include_str!("world-regions.txt"))),
-            Stroke::new(1.0_f32, Color32::from_rgb(47, 69, 87)),
-        );
-    }
-    let pointer = response
-        .hover_pos()
-        .or_else(|| response.interact_pointer_pos());
-    let mut hovered = None;
-    let mut distance = f32::INFINITY;
-    let ordered = points
-        .iter()
-        .enumerate()
-        .filter(|(_, point)| !point.current)
-        .chain(points.iter().enumerate().filter(|(_, point)| point.current));
-    for (index, point) in ordered {
-        let position = transform(point.longitude, point.latitude);
-        if !rect.contains(position) {
-            continue;
-        }
-        let color = if point.current {
-            Color32::from_rgb(101, 243, 176)
-        } else {
-            Color32::from_rgb(139, 145, 159)
-        };
-        let radius = if point.current {
-            8.0
-        } else if heat {
-            10.0 + 9.0 * (point.sessions as f32).sqrt().min(5.0)
-        } else {
-            6.0
-        };
-        if point.current {
-            painter.circle_stroke(position, radius + 4.0, Stroke::new(1.5_f32, color));
-        } else if heat {
-            for (scale, alpha) in [(1.0, 25), (0.72, 42), (0.45, 72)] {
-                painter.circle_filled(
-                    position,
-                    radius * scale,
-                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
-                );
-            }
-        }
-        painter.circle_filled(
-            position,
-            if heat && !point.current { 3.5 } else { radius },
-            color,
-        );
-        if let Some(pointer) = pointer {
-            let next = pointer.distance(position);
-            if next <= radius + 5.0 && next <= distance {
-                hovered = Some(index);
-                distance = next;
-            }
-        }
-    }
-    let clicked = if response.clicked() { hovered } else { None };
-    if let Some(index) = hovered {
-        let point = &points[index];
-        let description = if live {
-            point.label.clone()
-        } else {
-            format!(
-                "{}{} · {} saved sessions · {} with reported loss",
-                point.label,
-                if point.current {
-                    " · Current server"
-                } else {
-                    ""
-                },
-                point.sessions,
-                point.spikes
-            )
-        };
-        response.on_hover_text(description);
-    }
-    (rect, clicked)
 }
 
 #[cfg(test)]

@@ -184,7 +184,7 @@ pub fn record_latency(
     Ok(())
 }
 
-#[cfg_attr(feature = "web-ui", allow(dead_code))]
+#[allow(dead_code)]
 pub fn associated<'a>(entries: &'a [Entry], key: &str) -> impl Iterator<Item = &'a Entry> {
     let key = key.to_owned();
     entries

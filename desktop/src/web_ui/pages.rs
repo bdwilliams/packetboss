@@ -1,6 +1,8 @@
 use crate::{archive, format_ms, map, monitor, server, Dashboard, View};
-use monitor::{GameProfile, Timestamp};
+use monitor::{GameProfile, Method, Timestamp};
 use serde_json::{json, Value};
+use std::net::Ipv4Addr;
+use std::str::FromStr;
 
 pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
     if let Some(endpoint) = &app.selected_server {
@@ -135,6 +137,224 @@ fn diagnostics(app: &Dashboard, now: Timestamp) -> Vec<Value> {
     base_rows
 }
 
+fn path_router_valid(router: &str) -> bool {
+    Ipv4Addr::from_str(router.trim()).is_ok()
+}
+
+fn path_probes_live(app: &Dashboard, now: Timestamp) -> bool {
+    app.probes.iter().any(|probe| {
+        probe.method == Method::Icmp && (0..=10).contains(&(now - probe.time).num_seconds())
+    })
+}
+
+fn requirement(ok: bool, severity: &str, title: &str, status: &str, detail: &str) -> Value {
+    json!({
+        "ok": ok,
+        "severity": if ok { "ok" } else { severity },
+        "title": title,
+        "status": status,
+        "detail": detail,
+    })
+}
+
+fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
+    let mut rows = Vec::new();
+
+    let (workspace_ok, workspace_status, workspace_detail) = match (&app.workspace, &app.settings) {
+        (None, _) => (
+            false,
+            "Missing",
+            "Set PACKETBOSS_WORKSPACE or add workspace.local.txt beside the app (or in the repo root) so PacketBoss can read settings and save sessions.",
+        ),
+        (Some(_), None) => (
+            false,
+            "Unreadable",
+            "The workspace folder is set but monitor settings failed to load. Fix or recreate settings in the workspace work/ folder.",
+        ),
+        _ => (
+            true,
+            "Ready",
+            "Capture workspace and monitor settings are loaded.",
+        ),
+    };
+    rows.push(requirement(
+        workspace_ok,
+        "high",
+        "Workspace",
+        workspace_status,
+        workspace_detail,
+    ));
+
+    let path_configured = app.probe_engine.is_some() && path_router_valid(&app.path_router);
+    let path_live = path_configured && path_probes_live(app, now);
+    rows.push(if !path_configured {
+        requirement(
+            false,
+            "high",
+            "Path probes",
+            "Needs router IP",
+            "Enter your router LAN IP (default gateway) under Path probe targets—or use the setup card on Live—then Save and Test targets.",
+        )
+    } else if !path_live {
+        requirement(
+            false,
+            "warn",
+            "Path probes",
+            "Waiting for samples",
+            "Targets are saved but no router/ISP/public ICMP arrived in the last 10 seconds. Run Test targets or check that the router allows ping from this PC.",
+        )
+    } else {
+        requirement(
+            true,
+            "ok",
+            "Path probes",
+            "Live",
+            "Continuous path probes are running (router, ISP hops, public internet).",
+        )
+    });
+
+    #[cfg(windows)]
+    {
+        rows.push(if app.packet_monitor_elevated {
+            requirement(
+                true,
+                "ok",
+                "Windows permissions",
+                "Administrator",
+                "Packet Monitor, full-match capture, and UDP flow RTT sampling can run.",
+            )
+        } else {
+            requirement(
+                false,
+                "warn",
+                "Windows permissions",
+                "Standard user",
+                "Turn on “Request administrator access on launch” below and restart PacketBoss, or run the app as administrator. Match traffic capture and Packet Monitor need elevation.",
+            )
+        });
+
+        rows.push(requirement(
+            true,
+            "ok",
+            "Web interface (WebView2)",
+            "Running",
+            "This screen uses the Microsoft Edge WebView2 runtime. If the window is blank after an update, install the WebView2 Runtime from Microsoft’s WebView2 download page.",
+        ));
+
+        if app.full_packet_capture_enabled && !app.packet_monitor_elevated {
+            rows.push(requirement(
+                false,
+                "warn",
+                "Full-match Packet Monitor",
+                "Blocked",
+                "The setting is on but this process is not elevated. Approve administrator access on launch or run as administrator.",
+            ));
+        }
+
+        let cod_profile = matches!(
+            app.game_profile,
+            GameProfile::Automatic | GameProfile::CallOfDuty
+        );
+        if !app.cod_ocr_enabled && cod_profile {
+            rows.push(requirement(
+                false,
+                "warn",
+                "Call of Duty telemetry (OCR)",
+                "Disabled",
+                "Enable “Read Call of Duty telemetry (OCR)” below and show Ping and Packet Loss on the in-game HUD (borderless fullscreen helps).",
+            ));
+        } else if app.cod_ocr_enabled && cod_profile && app.cod_running == Some(true) {
+            let fresh = app.cod_ocr_latest.latency(now).is_some()
+                || app.cod_ocr_latest.loss(now).is_some();
+            rows.push(if fresh {
+                requirement(
+                    true,
+                    "ok",
+                    "Call of Duty telemetry (OCR)",
+                    "Reading HUD",
+                    &app.cod_ocr_status,
+                )
+            } else {
+                requirement(
+                    false,
+                    "warn",
+                    "Call of Duty telemetry (OCR)",
+                    "No fresh readings",
+                    "Call of Duty is open but PacketBoss is not reading ping/loss. Show both HUD widgets, use borderless windowed mode if needed, or use Retry OCR on session details.",
+                )
+            });
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        rows.push(requirement(
+            true,
+            "ok",
+            "Web interface",
+            "Running",
+            "Embedded WebKit/WebView serves the PacketBoss UI on this platform.",
+        ));
+    }
+
+    if app.router_enrichment {
+        let ssh_configured = app.workspace.as_ref().zip(app.settings.as_ref()).is_some_and(
+            |(root, settings)| monitor::router_ssh_configured(&root.join("work"), settings),
+        );
+        let router_ready = app.router_online == Some(true)
+            && app
+                .router_live_verified
+                .is_some_and(|time| (0..=15).contains(&(now - time).num_seconds()));
+        rows.push(if !ssh_configured {
+            requirement(
+                false,
+                "high",
+                "Router enrichment (SSH)",
+                "Not configured",
+                "Router enrichment is enabled but SSH keys or host settings are incomplete. Choose “Set up router SSH” below and finish the wizard.",
+            )
+        } else if app.router_online == Some(false) {
+            requirement(
+                false,
+                "warn",
+                "Router enrichment (SSH)",
+                "Connection failed",
+                if app.router_status.is_empty() {
+                    "SSH to the router failed. Verify LAN IP, user, port, and keys in the router setup wizard."
+                } else {
+                    app.router_status.as_str()
+                },
+            )
+        } else if router_ready {
+            requirement(
+                true,
+                "ok",
+                "Router enrichment (SSH)",
+                "Connected",
+                "Live conntrack and router-side checks are available.",
+            )
+        } else {
+            requirement(
+                false,
+                "warn",
+                "Router enrichment (SSH)",
+                "Waiting",
+                "SSH is configured; waiting for the next live router poll (every few seconds during monitoring).",
+            )
+        });
+    } else {
+        rows.push(requirement(
+            true,
+            "ok",
+            "Router enrichment (SSH)",
+            "Off",
+            "PC-only mode: game discovery and path probes run from this PC without router SSH.",
+        ));
+    }
+
+    rows
+}
+
 fn settings(app: &Dashboard, now: Timestamp) -> Value {
     let base_toggles = vec![
         ("auto-detect", "Auto-detect games", app.auto_detect),
@@ -188,6 +408,7 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         "editable_detection": app.capture.is_none() && app.saving.is_none() && app.external.is_none(),
         "router": app.path_router, "isp_first": app.path_isp_first, "isp_upstream": app.path_isp_upstream,
         "path_status": app.path_test_status, "path_busy": app.path_test_request.is_some(),
+        "requirements": setup_requirements(app, now),
         "diagnostics": diagnostics(app, now),
         "sockets": app.local_discovery.sockets.iter().take(20).collect::<Vec<_>>(),
         "wizard": wizard.open.then(|| json!({
