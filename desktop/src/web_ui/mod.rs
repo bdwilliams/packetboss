@@ -121,7 +121,6 @@ mod commands {
                     "live" => View::Live,
                     "sessions" | "map" => View::History,
                     "settings" => View::Settings,
-                    "events" => View::Events,
                     _ => return Err("Unknown PacketBoss page.".into()),
                 };
                 app.selected_server = None;

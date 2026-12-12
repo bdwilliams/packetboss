@@ -18,7 +18,7 @@ Only one PacketBoss window per OS user can run, even across capture workspaces.
 
 ### Embedded Web UI
 
-Desktop builds use the platform WebView to display Live, session details, Sessions, Settings, Events, and the server map:
+Desktop builds use the platform WebView to display Live, session details, Sessions, Settings, and the server map:
 
 - **Windows** — Microsoft Edge WebView2 (install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if needed).
 - **macOS** — WKWebView (included with the OS).

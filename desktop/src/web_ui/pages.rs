@@ -13,10 +13,6 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
         View::Live => ("live", Value::Null),
         View::History => ("sessions", history(app)),
         View::Settings => ("settings", settings(app, now)),
-        View::Events => (
-            "events",
-            json!({ "events": app.notes.iter().map(event).collect::<Vec<_>>() }),
-        ),
     }
 }
 

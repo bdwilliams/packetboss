@@ -729,16 +729,6 @@ function renderPage(name, data) {
         break;
       case "settings": mountSettings(data); break;
       case "details": mountDetails(); break;
-      case "events": {
-        title("Events");
-        const severity = node("select");
-        severity.append(...["All", "Info", "Warning", "High"].map((name) => new Option(name)));
-        severity.setAttribute("aria-label", "Filter by event severity");
-        pane.append(toolbar(severity));
-        pageParts = { severity, list: section(pane) };
-        severity.addEventListener("change", () => renderPage(name, pageData));
-        break;
-      }
       case "server":
         title("Server details", action("Back to Sessions", "navigate", { page: "sessions" }));
         pageParts = { body: section(pane) };
@@ -752,12 +742,6 @@ function renderPage(name, data) {
       break;
     case "settings": renderSettings(data); break;
     case "details": renderDetails(data); break;
-    case "events": {
-      const selected = pageParts.severity.value;
-      const filtered = (data.events || []).filter((item) => selected === "All" || item.severity === selected);
-      update(pageParts.list, filtered, eventsList);
-      break;
-    }
     case "server": renderServer(data); break;
   }
 }

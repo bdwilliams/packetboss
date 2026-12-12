@@ -184,7 +184,6 @@ fn instance_lock_prevents_a_second_claim_and_releases_on_close() -> io::Result<(
 enum View {
     Live,
     History,
-    Events,
     Settings,
 }
 
@@ -292,7 +291,6 @@ struct Dashboard {
     events: Vec<Event>,
     notes: VecDeque<Event>,
     active_burst: Option<Burst>,
-    event_filter: Option<Severity>,
     desktop_alerts: bool,
     pending_attention: bool,
     audio_alerts: bool,
@@ -538,7 +536,6 @@ impl Dashboard {
             events: Vec::new(),
             notes: VecDeque::new(),
             active_burst: None,
-            event_filter: None,
             desktop_alerts,
             pending_attention: false,
             audio_alerts,

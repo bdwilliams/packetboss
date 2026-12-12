@@ -7,7 +7,6 @@ const PAGE_TITLES = {
   sessions: "Sessions",
   settings: "Settings",
   map: "Sessions",
-  events: "Events",
   details: "Session details",
   server: "Server details",
 };

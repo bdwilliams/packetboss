@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Remove the standalone Events page; Live sticky alerts and Session detail timelines cover the same ground.
 - Sessions opens as a match grid; opening a match shows a zoomed decorative map hero (location / hostname / IP:port), full analysis, and other visits to that server.
 - Keep match-average ping beside the Ping label and tint current ping amber when it rises above that average.
 - Redesign Sessions as a post-game review: session cards on the left, analysis (headline, timeline, path summary, map) on the right.
