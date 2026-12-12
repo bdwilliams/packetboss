@@ -26,12 +26,12 @@
   --event-bg: #2e181f;
   --event-border: #5c2838;
   --font: "Barlow Semi Condensed", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --text-base: 15px;
-  --text-sm: 13px;
-  --text-xs: 11px;
-  --text-label: 11px;
-  --text-section: 11px;
-  --text-metric: 56px;
+  --text-base: 17px;
+  --text-sm: 15px;
+  --text-xs: 13px;
+  --text-label: 13px;
+  --text-section: 13px;
+  --text-metric: 60px;
   --gap-cards: 18px;
   --gap-section: 12px;
   --chart-plot-height: min(280px, 28vh);
@@ -116,7 +116,7 @@ body {
 
 .brand-name {
   font-weight: 700;
-  font-size: 18px;
+  font-size: 20px;
   letter-spacing: 0.02em;
 }
 
@@ -136,7 +136,7 @@ body {
   background: transparent;
   color: var(--body);
   font: inherit;
-  font-size: 15px;
+  font-size: 17px;
   padding: 12px 14px;
   border-radius: 12px;
   cursor: pointer;
@@ -183,7 +183,7 @@ body {
   background: var(--card);
   color: var(--body);
   font: inherit;
-  font-size: 13px;
+  font-size: 15px;
   padding: 10px 12px;
   cursor: pointer;
   flex-shrink: 0;
@@ -394,7 +394,7 @@ body {
   align-items: center;
   gap: 10px;
   font-weight: 700;
-  font-size: 19px;
+  font-size: 22px;
   letter-spacing: 0.05em;
   text-transform: uppercase;
   max-width: 100%;
@@ -529,7 +529,7 @@ body.phase-waiting .status-dot {
 
 .card-title {
   margin: 0 0 6px;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -763,7 +763,7 @@ body.phase-waiting .status-dot {
 .event-kicker,
 .event-sep {
   color: var(--body);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 700;
   letter-spacing: 0.08em;
 }
@@ -780,18 +780,18 @@ body.phase-waiting .status-dot {
 
 .event-badge {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.1em;
   color: #ffb3bc;
   background: #5a1e2c;
-  padding: 3px 7px;
+  padding: 4px 8px;
   border-radius: 4px;
 }
 
 .event-body {
   margin: 0;
-  font-size: 13px;
+  font-size: 16px;
   line-height: 1.35;
   color: var(--card-sub);
   display: -webkit-box;

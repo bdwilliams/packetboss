@@ -909,17 +909,15 @@ impl Dashboard {
                 Ok(result) => {
                     self.saving = None;
                     self.message = match result {
-                        Ok((entry, html)) => {
+                        Ok((entry, _html)) => {
                             if entry.outcome.as_deref() == Some("spike") {
                                 if let Some(endpoint) = entry.endpoint.as_deref() {
                                     self.server_memory.note_spike(endpoint, &entry.title);
                                     self.persist_server_memory();
                                 }
                             }
-                            match html.filter(|text| !text.trim().is_empty()) {
-                                Some(extra) => format!("Session archived. {extra}"),
-                                None => "Session archived.".into(),
-                            }
+                            // Successful archives stay quiet on Live; failures still surface.
+                            String::new()
                         }
                         Err(error) => {
                             format!("Raw capture retained. Archive update failed: {error}")

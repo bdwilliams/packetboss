@@ -163,7 +163,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         packetboss_checks,
         paths,
         standby: !match_active,
-        recent_event: recent_event(app, match_active),
+        recent_event: recent_event(app, match_active, now),
         chart,
         monitoring_active: app.probe_engine.is_some(),
         recording_active,
@@ -464,13 +464,18 @@ fn chart_payload(app: &Dashboard, now: Timestamp, match_active: bool) -> ChartPa
     }
 }
 
-fn recent_event(app: &Dashboard, match_active: bool) -> Option<RecentEvent> {
+/// How long a spike/loss banner stays on Live after the newest qualifying event.
+const RECENT_EVENT_SECONDS: i64 = 60;
+
+fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<RecentEvent> {
     if !match_active {
         return None;
     }
+    // Newest first; a fresh event resets the 60s sticky window.
     let event = app.notes.iter().find(|event| {
-        glance::event_is_spike_worthy(&event.summary, event.severity)
-            || event.summary.contains("Game-reported")
+        (0..=RECENT_EVENT_SECONDS).contains(&(now - event.time).num_seconds())
+            && (glance::event_is_spike_worthy(&event.summary, event.severity)
+                || event.summary.contains("Game-reported"))
     })?;
     let time = event.time.format("%I:%M:%S %p").to_string();
     let time = time.trim_start_matches('0').trim_start_matches(' ').to_string();
