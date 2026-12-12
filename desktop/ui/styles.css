@@ -571,6 +571,21 @@ body.phase-waiting .status-dot {
   text-overflow: ellipsis;
 }
 
+.metric-value.is-ok {
+  color: var(--body);
+}
+
+.metric-value.is-high {
+  color: var(--watch);
+}
+
+.metric-avg {
+  margin-top: 4px;
+  color: var(--nav-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
 .metric-label {
   margin-top: 6px;
   color: var(--card-sub);

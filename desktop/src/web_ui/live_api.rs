@@ -64,6 +64,9 @@ pub struct GameReports {
     pub subtitle: String,
     pub latency: String,
     pub latency_label: String,
+    pub latency_avg: Option<String>,
+    /// `high` when current ping is above the running match average.
+    pub latency_tone: &'static str,
     pub loss: String,
     pub loss_label: String,
 }
@@ -276,6 +279,8 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
             subtitle: "Waiting for in-game telemetry".into(),
             latency: "—".into(),
             latency_label: "Ping".into(),
+            latency_avg: None,
+            latency_tone: "neutral",
             loss: "—".into(),
             loss_label: "Packet loss".into(),
         };
@@ -297,14 +302,20 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
         .flatten();
     #[cfg(not(windows))]
     let loss: Option<f64> = None;
-    let latency_label = app
-        .match_ping_average()
-        .map(|avg| format!("Ping · avg {avg:.0} ms"))
-        .unwrap_or_else(|| "Ping".into());
+    let current = app.overlay_latency();
+    let average = app.match_ping_average();
+    let latency_avg = average.map(|avg| format!("avg {avg:.0} ms"));
+    let latency_tone = match (current, average) {
+        (Some(current), Some(average)) if current > average => "high",
+        (Some(_), Some(_)) => "ok",
+        _ => "neutral",
+    };
     GameReports {
         subtitle,
-        latency: format_ms(app.overlay_latency()),
-        latency_label,
+        latency: format_ms(current),
+        latency_label: "Ping".into(),
+        latency_avg,
+        latency_tone,
         loss: loss
             .map(|v| format!("{v:.0}%"))
             .unwrap_or_else(|| "—".into()),

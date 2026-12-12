@@ -470,6 +470,17 @@ function applyPayload(data) {
   setText("game-sub", gr.subtitle);
   setText("game-latency", gr.latency);
   setText("game-latency-label", gr.latency_label);
+  const latencyEl = $("game-latency");
+  if (latencyEl) {
+    latencyEl.classList.toggle("is-high", gr.latency_tone === "high");
+    latencyEl.classList.toggle("is-ok", gr.latency_tone === "ok");
+  }
+  const avgEl = $("game-latency-avg");
+  if (avgEl) {
+    const avg = (gr.latency_avg || "").trim();
+    avgEl.hidden = !avg;
+    avgEl.textContent = avg;
+  }
   setText("game-loss", gr.loss);
   setText("game-loss-label", gr.loss_label);
 

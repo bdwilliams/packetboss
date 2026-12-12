@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Show match-average ping under Game Reports and tint current ping amber when it rises above that average.
 - Redesign Sessions as a post-game review: session cards on the left, analysis (headline, timeline, path summary, map) on the right.
 - Combine Sessions and Server map into one page (map on top, recorded sessions below); remove the separate map nav item.
 - Keep the Live recent-event banner sticky for 60 seconds (a newer spike resets the window), bump Live typography for second-monitor glanceability, and stop showing the “Session archived.” banner between matches.
