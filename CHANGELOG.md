@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Auto-save gameplay video clips with synchronized telemetry overlays on impact/warning incidents when opt-in video capture is enabled (FFmpeg + hardware encoder, rolling buffer during matches).
 - Add System Health strip (FPS, frame time, CPU, GPU, VRAM, RAM, SSD) and extend lag diagnosis with hardware bottleneck classifications; unavailable sensors stay labeled without disabling other collectors.
 - Professionalize the public repo face: MIT license, CONTRIBUTING, SECURITY, screenshot-led README, and docs images.
 - Add a first-run setup wizard on Live (path probes, Windows options, optional router SSH) with a durable setup-complete flag.

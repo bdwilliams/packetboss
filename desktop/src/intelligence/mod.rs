@@ -5,6 +5,7 @@ pub mod bandwidth;
 #[cfg(windows)]
 pub mod capture_windows;
 pub mod diagnosis;
+pub mod ffmpeg_capture;
 pub mod replay;
 pub mod reputation;
 pub mod system_perf;

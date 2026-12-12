@@ -28,6 +28,36 @@ pub struct TelemetrySample {
     pub incident_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayPreset {
+    #[default]
+    Minimal,
+    Network,
+    System,
+    Full,
+}
+
+impl OverlayPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Network => "network",
+            Self::System => "system",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Minimal => "Minimal",
+            Self::Network => "Network",
+            Self::System => "System",
+            Self::Full => "Full diagnostics",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ReplayConfig {
     pub pre_event: Duration,
@@ -36,6 +66,9 @@ pub struct ReplayConfig {
     pub hotkey: String,
     pub auto_record_incidents: bool,
     pub video_enabled: bool,
+    pub overlay_preset: OverlayPreset,
+    /// Also auto-clip Warning-severity diagnosed incidents (not only Impact).
+    pub auto_record_warnings: bool,
 }
 
 impl Default for ReplayConfig {
@@ -47,6 +80,8 @@ impl Default for ReplayConfig {
             hotkey: "F8".into(),
             auto_record_incidents: true,
             video_enabled: false,
+            overlay_preset: OverlayPreset::Network,
+            auto_record_warnings: true,
         }
     }
 }
@@ -69,6 +104,10 @@ pub struct ReplayClipMeta {
     pub has_video: bool,
     pub bytes: u64,
     pub path: String,
+    #[serde(default)]
+    pub overlay_preset: OverlayPreset,
+    #[serde(default)]
+    pub video_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -225,7 +264,6 @@ impl CaptureBackend for NullCaptureBackend {
     }
 }
 
-#[derive(Default)]
 pub struct ReplayController {
     pub config: ReplayConfig,
     pub video: VideoSettings,
@@ -233,18 +271,65 @@ pub struct ReplayController {
     pub clips: Vec<ReplayClipMeta>,
     pub pending_post_until: Option<Stamp>,
     pub last_auto_clip: Option<Stamp>,
-    capture: NullCaptureBackend,
+    capture: Box<dyn CaptureBackend>,
     hotkey_armed: bool,
+}
+
+impl Default for ReplayController {
+    fn default() -> Self {
+        Self {
+            config: ReplayConfig::default(),
+            video: VideoSettings::default(),
+            ring: TelemetryRing::default(),
+            clips: Vec::new(),
+            pending_post_until: None,
+            last_auto_clip: None,
+            capture: Box::new(NullCaptureBackend::default()),
+            hotkey_armed: true,
+        }
+    }
 }
 
 impl ReplayController {
     pub fn new(config: ReplayConfig) -> Self {
         let ring = TelemetryRing::new(config.buffer);
+        let capture: Box<dyn CaptureBackend> =
+            if super::ffmpeg_capture::FfmpegCaptureBackend::available() {
+                Box::new(super::ffmpeg_capture::FfmpegCaptureBackend::default())
+            } else {
+                Box::new(NullCaptureBackend::default())
+            };
         Self {
             config,
             ring,
+            capture,
             hotkey_armed: true,
             ..Self::default()
+        }
+    }
+
+    pub fn ensure_backend(&mut self) {
+        if self.capture.name() == "null"
+            && super::ffmpeg_capture::FfmpegCaptureBackend::available()
+        {
+            self.capture = Box::new(super::ffmpeg_capture::FfmpegCaptureBackend::default());
+        }
+    }
+
+    /// Start/stop rolling desktop capture when match state or video preference changes.
+    pub fn sync_capture(&mut self, match_active: bool, workspace: &Path) {
+        self.ensure_backend();
+        self.video.storage_dir = workspace.join("replays");
+        self.video.buffer_secs = self.config.buffer.as_secs().max(30) as u32;
+        let want = self.config.video_enabled && match_active && self.encoder_available();
+        let rolling = self.capture.health().rolling;
+        if want && !rolling {
+            if let Err(error) = self.capture.start_rolling(&self.video) {
+                // Health already records last_error; avoid spamming UI every tick.
+                let _ = error;
+            }
+        } else if !want && rolling {
+            let _ = self.capture.stop_rolling();
         }
     }
 
@@ -320,6 +405,24 @@ impl ReplayController {
             .join(&id);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
+        let mut has_video = false;
+        let mut bytes = 0u64;
+        let mut video_url = None;
+        if self.config.video_enabled && self.capture.health().rolling {
+            // Assemble from the rolling pre-buffer only (no UI-thread sleep for post).
+            if let Ok(path) = self.capture.save_clip(
+                self.config.pre_event,
+                Duration::from_secs(0),
+                &dir,
+            ) {
+                bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                has_video = bytes > 0;
+                if has_video {
+                    video_url = Some(format!("/api/replay/{id}/gameplay.mp4"));
+                }
+            }
+        }
+
         let meta = ReplayClipMeta {
             id: id.clone(),
             session_id: incident.session_id.clone(),
@@ -338,9 +441,11 @@ impl ReplayController {
                 .or(incident.peaks.server_latency_ms),
             peak_loss_pct: incident.peaks.game_loss_pct,
             protected: false,
-            has_video: false,
-            bytes: 0,
+            has_video,
+            bytes,
             path: dir.display().to_string(),
+            overlay_preset: self.config.overlay_preset,
+            video_url,
         };
 
         let bundle = ReplayBundle {
@@ -363,7 +468,20 @@ impl ReplayController {
         if !self.config.auto_record_incidents || !incident.active {
             return None;
         }
-        if incident.severity != super::types::IncidentSeverity::Impact {
+        let severity_ok = match incident.severity {
+            super::types::IncidentSeverity::Impact => true,
+            super::types::IncidentSeverity::Warning => self.config.auto_record_warnings,
+            _ => false,
+        };
+        // Extra signal: high game loss or sharp latency even if severity enum is soft.
+        let loss_spike = incident.peaks.game_loss_pct.unwrap_or(0.0) >= 3.0;
+        let latency_spike = incident
+            .peaks
+            .game_latency_ms
+            .or(incident.peaks.server_latency_ms)
+            .unwrap_or(0.0)
+            >= 120.0;
+        if !severity_ok && !(loss_spike || latency_spike) {
             return None;
         }
         if self
@@ -374,6 +492,10 @@ impl ReplayController {
         }
         self.last_auto_clip = Some(now);
         Some(self.bookmark(now, incident, workspace))
+    }
+
+    pub fn find_clip(&self, id: &str) -> Option<&ReplayClipMeta> {
+        self.clips.iter().find(|c| c.id == id)
     }
 }
 
@@ -500,6 +622,46 @@ mod tests {
         let bundle = ctrl.bookmark(stamp(), &incident, &dir).unwrap();
         assert!(!bundle.meta.has_video);
         assert!(PathBuf::from(&bundle.meta.path).join("telemetry.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_clip_fires_on_warning_when_enabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "packetboss-replay-auto-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = ReplayConfig::default();
+        cfg.auto_record_warnings = true;
+        let mut ctrl = ReplayController::new(cfg);
+        let incident = Incident {
+            id: "inc-warn".into(),
+            classification: Classification::GameReportedOnly,
+            severity: IncidentSeverity::Warning,
+            confidence: Confidence::Medium,
+            headline: "WARNING".into(),
+            summary: "test".into(),
+            supporting: vec![],
+            contradictory: vec![],
+            started: stamp(),
+            ended: None,
+            active: true,
+            peaks: PeakMeasurements {
+                game_loss_pct: Some(4.0),
+                ..PeakMeasurements::default()
+            },
+            recommended_action: None,
+            manual_bookmark: false,
+            session_id: Some("sess".into()),
+            endpoint: None,
+            game: Some("Call of Duty".into()),
+            replay_id: None,
+        };
+        let result = ctrl.maybe_auto_clip(stamp(), &incident, &dir);
+        assert!(result.is_some());
+        assert!(result.unwrap().is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
