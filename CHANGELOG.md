@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Skip the legacy HTML dashboard refresh quietly when Node is missing so archive success is not drowned out by “program not found”.
 - Shorten Game server path results, show match-average ping under Game Reports, and fill the Live window on the secondary monitor without scrolling.
 - Embedded WebView UI on Windows, macOS, and Linux. Served over in-process `packetboss://` with JSON polling (no HTTP port). Build with `cargo build` in `desktop/`. Linux needs WebKitGTK 4.1 dev packages; Windows needs WebView2 Runtime.
 

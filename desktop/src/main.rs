@@ -916,7 +916,10 @@ impl Dashboard {
                                     self.persist_server_memory();
                                 }
                             }
-                            format!("Session archived. {}", html.unwrap_or_default())
+                            match html.filter(|text| !text.trim().is_empty()) {
+                                Some(extra) => format!("Session archived. {extra}"),
+                                None => "Session archived.".into(),
+                            }
                         }
                         Err(error) => {
                             format!("Raw capture retained. Archive update failed: {error}")

@@ -356,21 +356,42 @@ pub fn update_legacy_dashboard(root: &Path) -> Option<String> {
     if !builder.is_file() {
         return None;
     }
-    let stored = fs::read_to_string(root.join("work/node-path.txt")).ok();
-    let node = stored
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| Path::new(path).is_file())
-        .unwrap_or("node");
-    let output = monitor::quiet(node).current_dir(root).arg(builder).output();
+    // Optional legacy HTML builder. If Node is missing (common after Codex runtime
+    // moves), stay quiet — the native Live UI already has the session.
+    let node = resolve_node(root)?;
+    let output = monitor::quiet(&node).current_dir(root).arg(&builder).output();
     Some(match output {
         Ok(output) if output.status.success() => "HTML dashboard updated.".into(),
-        Ok(output) => format!(
-            "HTML dashboard update failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-        Err(error) => format!("HTML dashboard update unavailable: {error}"),
+        Ok(output) => {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            if err.is_empty() {
+                "HTML dashboard update failed.".into()
+            } else {
+                format!("HTML dashboard update failed: {err}")
+            }
+        }
+        Err(_) => return None,
     })
+}
+
+fn resolve_node(root: &Path) -> Option<String> {
+    let stored = fs::read_to_string(root.join("work/node-path.txt")).ok();
+    if let Some(path) = stored
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty() && Path::new(path).is_file())
+    {
+        return Some(path.to_owned());
+    }
+    for candidate in [
+        r"C:\Program Files\nodejs\node.exe",
+        r"C:\Program Files (x86)\nodejs\node.exe",
+    ] {
+        if Path::new(candidate).is_file() {
+            return Some(candidate.to_owned());
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
