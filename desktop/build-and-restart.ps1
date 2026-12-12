@@ -10,6 +10,22 @@ if (-not [IO.File]::Exists($cargo)) {
     $cargo = 'cargo'
 }
 
+# Pull MSVC tools into this process when link.exe is missing (fresh shells).
+if (-not (Get-Command link.exe -ErrorAction SilentlyContinue)) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if ([IO.File]::Exists($vswhere)) {
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+        if ([IO.File]::Exists($vcvars)) {
+            cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+                if ($_ -match '^(.*?)=(.*)$') {
+                    Set-Item -Path "Env:$($matches[1])" -Value $matches[2]
+                }
+            }
+        }
+    }
+}
+
 function Stop-PacketBoss {
     $procs = @(Get-Process -Name 'PacketBoss' -ErrorAction SilentlyContinue)
     if ($procs.Count -eq 0) {

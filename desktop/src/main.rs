@@ -429,6 +429,12 @@ impl Dashboard {
         let router_enrichment = router_enrichment_enabled(workspace.as_deref());
         #[cfg(windows)]
         let launch_admin = preference_enabled(workspace.as_deref(), "launch-admin");
+        let debug_logging = workspace
+            .as_ref()
+            .and_then(|root| {
+                fs::read_to_string(root.join("work/packetboss-debug-logging.txt")).ok()
+            })
+            .is_some_and(|value| value.trim() == "true");
         let mut app = Self {
             icon: eframe::icon_data::from_png_bytes(APP_ICON)
                 .ok()
@@ -457,12 +463,7 @@ impl Dashboard {
             candidate: None,
             endpoint_source: String::new(),
             endpoint_override: None,
-            debug_logging: workspace
-                .as_ref()
-                .and_then(|root| {
-                    fs::read_to_string(root.join("work/packetboss-debug-logging.txt")).ok()
-                })
-                .is_some_and(|value| value.trim() == "true"),
+            debug_logging,
             #[cfg(windows)]
             packet_monitor_request: None,
             #[cfg(windows)]
@@ -1604,7 +1605,7 @@ impl Dashboard {
     }
 
     pub(crate) fn game_server_status_detail(&self, now: Timestamp) -> String {
-        if let Some(endpoint) = &self.candidate {
+        if self.candidate.is_some() {
             let source = if self.endpoint_source.is_empty() {
                 "endpoint confirmed"
             } else {
@@ -2196,7 +2197,7 @@ impl Dashboard {
                 return (format!("{ms:.0} ms"), "Game overlay (same reading)");
             }
             #[cfg(windows)]
-            if let Some((time, ms, _)) = self.udp_flow_rtt.filter(|(time, _, _)| {
+            if let Some((_time, ms, _)) = self.udp_flow_rtt.filter(|(time, _, _)| {
                 (end - *time).num_seconds() <= 45
             }) {
                 return (format!("{ms:.0} ms"), "UDP flow RTT (Packet Monitor)");
