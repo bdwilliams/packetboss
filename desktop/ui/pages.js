@@ -153,66 +153,169 @@ function renderDiagnostics(target, data) {
 }
 
 function mountSessions(data) {
-  title("Sessions", action("Export ISP report", "export-report", { copy: false }),
-    action("Copy ISP report", "export-report", { copy: true }));
-  const map = mapPanel(pane, false);
-  map.canvas.classList.add("sessions-map-canvas");
-  map.canvas.height = 280;
+  title(
+    "Sessions",
+    action("Export ISP report", "export-report", { copy: false }),
+    action("Copy ISP report", "export-report", { copy: true }),
+  );
+  const layout = node("div", null, "sessions-layout");
+  const rail = node("aside", null, "sessions-rail");
+  const main = node("div", null, "sessions-main");
   const search = field("Search dates, servers, and findings", data.query, { type: "search" });
   const filter = node("div", null, "page-toolbar");
-  const results = section(pane, "Recorded sessions");
-  const table = node("div");
-  const raw = node("details");
+  const list = node("div", null, "session-list");
+  const raw = node("details", null, "sessions-raw");
   const rawRows = node("div");
   raw.append(node("summary", "Raw probe captures"), rawRows);
-  const detail = section(pane);
-  const compare = section(pane, "Same-server comparison");
+  rail.append(search.wrapper, filter, list, raw);
+  const map = mapPanel(main, false);
+  map.canvas.classList.add("sessions-map-canvas");
+  map.canvas.height = 220;
+  const review = node("article", null, "session-review pane-card");
+  main.append(review);
+  const compare = section(main, "Same-server comparison");
   const compareRows = node("div");
   compare.append(compareRows);
-  results.append(search.wrapper, filter, table, raw);
+  layout.append(rail, main);
+  pane.append(layout);
   search.control.addEventListener("input", () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => post("filter-sessions", {
       query: search.control.value, endpoint: pageData.endpoint,
     }), 240);
   });
-  pageParts = { map, search, filter, table, raw, rawRows, detail, compare, compareRows };
+  pageParts = { map, search, filter, list, raw, rawRows, review, compare, compareRows };
+}
+
+function sessionCard(row, selected, rawSelected, filterEndpoint) {
+  const card = node("button", null, "session-card");
+  card.type = "button";
+  card.setAttribute("aria-pressed", String(row.id === selected && !rawSelected));
+  card.addEventListener("click", () => {
+    markBusy(card, "Opening…");
+    post("select-session", { index: row.id });
+    if (typeof pollSoon === "function") pollSoon();
+  });
+  const top = node("div", null, "session-card-top");
+  top.append(
+    node("strong", row.when || "Session"),
+    node("span", row.duration || "", "session-card-duration"),
+  );
+  const place = [row.location, row.endpoint].filter(Boolean).join(" · ") || "Server unconfirmed";
+  card.append(
+    top,
+    node("div", place, "session-card-place"),
+    node("div", row.headline || row.outcome || "", "session-card-headline"),
+  );
+  const badges = node("div", null, "session-card-badges");
+  if (row.game_loss_events > 0) badges.append(node("span", `Game loss ×${row.game_loss_events}`, "badge warn"));
+  if (row.probe_loss_events > 0) badges.append(node("span", `Probe burst ×${row.probe_loss_events}`, "badge high"));
+  if (row.ended) badges.append(node("span", row.ended, "badge"));
+  if (row.endpoint) {
+    const same = node("button", "Same server", "session-card-link");
+    same.type = "button";
+    same.addEventListener("click", (event) => {
+      event.stopPropagation();
+      filterEndpoint(row.endpoint);
+    });
+    badges.append(same);
+  }
+  card.append(badges);
+  return card;
+}
+
+function renderSessionReview(entry, filterEndpoint) {
+  if (!entry) {
+    return [node("p", "Select a session to see the post-game analysis.", "muted")];
+  }
+  if (entry.points && !entry.review) {
+    const children = [node("h2", entry.title || "Raw capture")];
+    if (entry.points?.length) children.push(probeChart(entry.points));
+    children.push(lines(entry.details || []));
+    return children;
+  }
+  const review = entry.review || {};
+  const children = [];
+  const head = node("div", null, "session-review-head");
+  head.append(node("h2", entry.title || "Session"));
+  if (review.duration) head.append(node("span", review.duration, "session-review-duration"));
+  children.push(head);
+  children.push(node("p", review.headline || entry.outcome || "Review", "session-review-headline"));
+  const meta = [
+    entry.location,
+    entry.hostname || review.hostname,
+    entry.endpoint,
+  ].filter(Boolean).join(" · ");
+  if (meta) children.push(node("p", meta, "muted"));
+  if (review.window) children.push(node("p", review.window, "muted"));
+  if (review.ended) {
+    children.push(node(
+      "p",
+      review.ended_detail ? `${review.ended} — ${review.ended_detail}` : review.ended,
+      "session-review-ended",
+    ));
+  }
+  const chips = node("div", null, "session-review-chips");
+  chips.append(node("span", `${review.game_loss_events || 0} game-loss events`, "badge"));
+  chips.append(node("span", `${review.probe_loss_events || 0} probe bursts`, "badge"));
+  children.push(chips);
+  if (entry.endpoint) {
+    children.push(toolbar(
+      button("Same-server sessions", () => filterEndpoint(entry.endpoint)),
+      action("Server details", "open-server", { endpoint: entry.endpoint }),
+      action("Copy ISP report", "export-report", { copy: true }),
+    ));
+  } else {
+    children.push(toolbar(action("Copy ISP report", "export-report", { copy: true })));
+  }
+  const timeline = review.timeline || [];
+  children.push(node("h3", "Match timeline"));
+  if (!timeline.length) {
+    children.push(node("p", "No timeline events in this capture.", "muted"));
+  } else {
+    const list = node("ol", null, "session-timeline");
+    for (const item of timeline) {
+      const row = node("li", null, item.notable ? "notable" : "");
+      row.append(
+        node("span", item.time, "session-timeline-time"),
+        node("strong", item.summary),
+      );
+      if (item.detail) row.append(node("p", item.detail, "muted"));
+      list.append(row);
+    }
+    children.push(list);
+  }
+  const path = review.path_summary || [];
+  children.push(node("h3", "Path and server summary"));
+  if (!path.length) children.push(node("p", "No path summary lines were archived.", "muted"));
+  else children.push(lines(path));
+  const extras = node("details", null, "session-review-raw");
+  extras.append(node("summary", "Full archive details"));
+  extras.append(lines(entry.details || []));
+  if (entry.events?.length) extras.append(...eventsList(entry.events));
+  children.push(extras);
+  return children;
 }
 
 function renderSessions(data) {
-  const { map, search, filter, table, raw, rawRows, detail, compare, compareRows } = pageParts;
+  const { map, search, filter, list, raw, rawRows, review, compare, compareRows } = pageParts;
   renderMap(map, data.map || {});
-  const filterEndpoint = (endpoint) => post("filter-sessions", { query: search.control.value, endpoint });
+  const filterEndpoint = (endpoint) => {
+    post("filter-sessions", { query: search.control.value, endpoint });
+    if (typeof pollSoon === "function") pollSoon();
+  };
   update(filter, data.endpoint, (endpoint) => endpoint ? [
-    node("span", endpoint, "status-accent"), button("Show all servers", () => filterEndpoint(null)),
+    node("span", `Filtered to ${endpoint}`, "status-accent"),
+    button("Show all servers", () => filterEndpoint(null)),
   ] : []);
-  update(table, [data.rows || [], data.selected, data.raw_selected], ([rows, selected, rawSelected]) => {
+  update(list, [data.rows || [], data.selected, data.raw_selected], ([rows, selected, rawSelected]) => {
     if (!rows.length) return [node("p", "No sessions match this filter.", "muted")];
-    return [buildTable(["When", "Server", "Outcome", "Events", "Visits"], rows.map((row) => {
-      const select = action(row.when, "select-session", { index: row.id }, "table-button");
-      select.title = row.title;
-      select.setAttribute("aria-pressed", String(row.id === selected && !rawSelected));
-      const server = row.endpoint ? action(row.endpoint, "open-server", { endpoint: row.endpoint }, "table-button") : "Unidentified";
-      if (server instanceof Node) server.title = [row.hostname, row.location].filter(Boolean).join(" · ") || row.endpoint;
-      return [select, server, row.outcome, row.events,
-        row.endpoint ? button(String(row.visits), () => filterEndpoint(row.endpoint), "table-button") : "—"];
-    }))];
+    return rows.map((row) => sessionCard(row, selected, rawSelected, filterEndpoint));
   });
   raw.hidden = Boolean(data.endpoint);
   update(rawRows, data.raw || [], (stamps) => [toolbar(...stamps.map((stamp) =>
     action(stamp, "select-capture", { stamp }, "table-button")))]);
-  update(detail, data.detail, (entry) => {
-    if (!entry) return [node("p", "Select a session or capture to see its details.", "muted")];
-    const children = [node("h2", entry.title)];
-    if (entry.endpoint) children.push(toolbar(
-      button("Same-server sessions", () => filterEndpoint(entry.endpoint)),
-      action("Server details", "open-server", { endpoint: entry.endpoint }),
-    ));
-    if (entry.points?.length) children.push(probeChart(entry.points));
-    children.push(lines(entry.details));
-    if (entry.events?.length) children.push(...eventsList(entry.events));
-    return children;
-  });
+  update(review, data.detail, (entry) => renderSessionReview(entry, filterEndpoint));
   compare.hidden = !data.compare;
   update(compareRows, data.compare, (value) => value ? [
     node("p", `${value.visits} visits · ${value.loss} reported loss · ${value.clear} clear · ${value.unknown} unreported · ${value.events} loss events`),

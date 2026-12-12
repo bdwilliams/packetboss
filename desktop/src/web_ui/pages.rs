@@ -64,8 +64,25 @@ fn history(app: &Dashboard) -> Value {
             .collect();
         json!({ "title": stamp, "details": archive::summarize(probes), "points": points })
     } else if let Some((_, entry)) = selected {
-        json!({ "title": entry.title, "endpoint": entry.endpoint, "details": entry.details,
-            "events": entry.events.iter().map(event).collect::<Vec<_>>() })
+        json!({
+            "title": entry.title,
+            "endpoint": entry.endpoint,
+            "details": entry.details,
+            "events": entry.events.iter().map(event).collect::<Vec<_>>(),
+            "review": archive::session_review(entry),
+            "outcome": crate::session_outcome(entry).0,
+            "location": entry
+                .endpoint
+                .as_deref()
+                .and_then(server::endpoint_address)
+                .and_then(|ip| app.locations.get(&ip))
+                .map(server::Location::label),
+            "hostname": entry
+                .endpoint
+                .as_deref()
+                .and_then(server::endpoint_address)
+                .and_then(|ip| app.hostnames.get(&ip)),
+        })
     } else {
         Value::Null
     };
@@ -88,6 +105,7 @@ fn history(app: &Dashboard) -> Value {
         "raw_selected": app.selected_capture,
         "rows": entries.iter().map(|(index, entry)| {
             let location = entry.endpoint.as_deref().and_then(server::endpoint_address);
+            let review = archive::session_review(entry);
             json!({
                 "id": index, "when": crate::session_time_ago(entry), "title": entry.title,
                 "endpoint": entry.endpoint, "outcome": crate::session_outcome(entry).0,
@@ -95,6 +113,11 @@ fn history(app: &Dashboard) -> Value {
                 "visits": entry.endpoint.as_deref().and_then(|key| visits.get(key)).copied().unwrap_or(0),
                 "location": location.and_then(|ip| app.locations.get(&ip)).map(server::Location::label),
                 "hostname": location.and_then(|ip| app.hostnames.get(&ip)),
+                "duration": review.get("duration").cloned().unwrap_or(Value::Null),
+                "headline": review.get("headline").cloned().unwrap_or(Value::Null),
+                "ended": review.get("ended").cloned().unwrap_or(Value::Null),
+                "game_loss_events": review.get("game_loss_events").cloned().unwrap_or(json!(0)),
+                "probe_loss_events": review.get("probe_loss_events").cloned().unwrap_or(json!(0)),
             })
         }).collect::<Vec<_>>(),
         "detail": detail,

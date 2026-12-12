@@ -595,6 +595,132 @@ fn event_belongs_in_isp_timeline(event: &Event) -> bool {
         || summary.contains("Latency")
 }
 
+fn event_belongs_in_review_timeline(event: &Event) -> bool {
+    event_belongs_in_isp_timeline(event)
+        || event.summary.contains("Game HUD detected")
+        || event.summary.contains("Game server confirmed")
+        || event.summary.contains("Match ended")
+        || event.summary.contains("Automatic recording ended")
+        || event.summary.contains("Call of Duty closed")
+        || event.summary.contains("Session boundary")
+}
+
+fn capture_window_seconds(entry: &Entry) -> Option<i64> {
+    let detail = entry
+        .details
+        .iter()
+        .find(|line| line.starts_with("Capture window "))?;
+    let rest = detail.strip_prefix("Capture window ")?;
+    let (start, end) = rest.split_once(" through ")?;
+    let parse = |value: &str| {
+        let value = value.trim().trim_end_matches('.');
+        Timestamp::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f %:z")
+            .or_else(|_| Timestamp::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.3f %:z"))
+            .ok()
+    };
+    let start = parse(start)?;
+    let end = parse(end)?;
+    Some((end - start).num_seconds().max(0))
+}
+
+fn format_duration_seconds(seconds: i64) -> String {
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {}m", seconds / 3600, (seconds % 3600) / 60),
+    }
+}
+
+/// Structured post-game review for the Sessions UI.
+pub fn session_review(entry: &Entry) -> serde_json::Value {
+    use serde_json::json;
+
+    let duration_secs = capture_window_seconds(entry);
+    let duration = duration_secs.map(format_duration_seconds);
+    let end = entry.events.iter().rev().find(|event| {
+        event.summary.contains("Match ended")
+            || event.summary.contains("Automatic recording ended")
+            || event.summary.contains("Call of Duty closed")
+            || event.summary.contains("Session boundary")
+    });
+    let game_loss = entry
+        .events
+        .iter()
+        .filter(|event| {
+            event.summary.contains("Game-reported")
+                || event.summary.contains("packet loss")
+                || event.summary.starts_with("Reported in-game loss")
+        })
+        .count();
+    let probe_loss = entry
+        .events
+        .iter()
+        .filter(|event| {
+            event.summary.contains("Probe-loss") || event.summary.contains("missed probes")
+        })
+        .count();
+    let headline = if game_loss > 0 && probe_loss > 0 {
+        "Game loss with path probe bursts"
+    } else if game_loss > 0 {
+        "Game-reported loss; path probes were quieter"
+    } else if probe_loss > 0 {
+        "Path probe bursts; game HUD stayed clean"
+    } else {
+        "No major loss events recorded"
+    };
+    let path_summary: Vec<_> = entry
+        .details
+        .iter()
+        .filter(|detail| {
+            detail.starts_with("ICMP ")
+                || detail.starts_with("TCP ")
+                || detail.contains("Median UDP RTT")
+                || detail.contains("inbound /")
+                || detail.contains("router observations")
+        })
+        .cloned()
+        .collect();
+    let window = entry
+        .details
+        .iter()
+        .find(|detail| detail.starts_with("Capture window "))
+        .cloned();
+    let hostname = entry.details.iter().find_map(|detail| {
+        detail
+            .strip_prefix("Server hostname (reverse DNS): ")
+            .map(str::to_owned)
+    });
+    let timeline: Vec<_> = entry
+        .events
+        .iter()
+        .filter(|event| event_belongs_in_review_timeline(event))
+        .map(|event| {
+            json!({
+                "time": event.time.format("%I:%M:%S %p").to_string().trim_start_matches('0').to_string(),
+                "severity": event.severity.label(),
+                "summary": event.summary,
+                "detail": event.detail,
+                "endpoint": event.endpoint,
+                "notable": event_belongs_in_isp_timeline(event),
+            })
+        })
+        .collect();
+
+    json!({
+        "headline": headline,
+        "duration": duration,
+        "duration_secs": duration_secs,
+        "window": window,
+        "hostname": hostname,
+        "ended": end.map(|event| event.summary.clone()),
+        "ended_detail": end.map(|event| event.detail.clone()).unwrap_or_default(),
+        "game_loss_events": game_loss,
+        "probe_loss_events": probe_loss,
+        "path_summary": path_summary,
+        "timeline": timeline,
+    })
+}
+
 pub fn report(root: &Path, entries: &[Entry]) -> io::Result<PathBuf> {
     let file = root.join("outputs").join(format!(
         "PacketBoss ISP report - {}.md",
@@ -644,6 +770,52 @@ mod tests {
         assert_eq!(compare.clears, 1);
         assert_eq!(compare.total_loss_events, 1);
         assert_eq!(compare.rows[0].headline, "Game-reported packet loss");
+    }
+
+    #[test]
+    fn session_review_summarizes_duration_and_headline() {
+        let start = monitor::now();
+        let end = start + chrono::Duration::seconds(553);
+        let entry = Entry {
+            title: "Call of Duty capture".into(),
+            details: vec![
+                format!(
+                    "Capture window {} through {}.",
+                    start.format("%Y-%m-%d %H:%M:%S%.3f %:z"),
+                    end.format("%Y-%m-%d %H:%M:%S%.3f %:z")
+                ),
+                "ICMP Router: 0/10 missed, p95 0.0 ms".into(),
+            ],
+            events: vec![
+                Event {
+                    time: start,
+                    summary: "Game HUD detected".into(),
+                    endpoint: None,
+                    severity: Severity::Info,
+                    detail: "started".into(),
+                },
+                Event {
+                    time: start + chrono::Duration::seconds(300),
+                    summary: "Probe-loss burst across public targets".into(),
+                    endpoint: Some("203.0.113.1:44998".into()),
+                    severity: Severity::High,
+                    detail: "public missed".into(),
+                },
+                Event {
+                    time: end,
+                    summary: "Match ended".into(),
+                    endpoint: Some("203.0.113.1:44998".into()),
+                    severity: Severity::Info,
+                    detail: "HUD absent".into(),
+                },
+            ],
+            ..Entry::default()
+        };
+        let review = session_review(&entry);
+        assert_eq!(review["duration"], "9m 13s");
+        assert_eq!(review["headline"], "Path probe bursts; game HUD stayed clean");
+        assert_eq!(review["probe_loss_events"], 1);
+        assert_eq!(review["ended"], "Match ended");
     }
 
     #[test]

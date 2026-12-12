@@ -1099,9 +1099,197 @@ body.phase-match .waiting-only {
 .map-canvas, .archive-chart { display: block; width: 100%; max-width: 100%; height: auto; }
 
 .sessions-map-canvas {
-  max-height: 280px;
+  max-height: 220px;
   border-radius: 12px;
   border: 1px solid var(--card-border);
+}
+
+.sessions-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.sessions-rail,
+.sessions-main {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.session-list {
+  display: grid;
+  gap: 8px;
+  max-height: min(70vh, 820px);
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.session-card {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--card-border);
+  background: var(--card);
+  color: var(--body);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.session-card:hover {
+  border-color: #3a4850;
+}
+
+.session-card[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.session-card-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.session-card-duration,
+.session-review-duration {
+  color: var(--nav-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-card-place {
+  font-size: var(--text-sm);
+  color: var(--card-sub);
+  overflow-wrap: anywhere;
+}
+
+.session-card-headline {
+  font-size: var(--text-sm);
+  line-height: 1.35;
+}
+
+.session-card-badges,
+.session-review-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #1a2328;
+  color: var(--nav-muted);
+}
+
+.badge.warn {
+  background: rgba(232, 172, 15, 0.16);
+  color: #f0c45a;
+}
+
+.badge.high {
+  background: rgba(255, 124, 130, 0.16);
+  color: #ff9aa0;
+}
+
+.session-card-link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+}
+
+.session-review {
+  display: grid;
+  gap: 10px;
+}
+
+.session-review-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.session-review-headline {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.session-review-ended {
+  margin: 0;
+  color: var(--card-sub);
+  font-size: var(--text-sm);
+}
+
+.session-review h3 {
+  margin: 8px 0 0;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.session-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.session-timeline li {
+  border-left: 2px solid var(--card-border);
+  padding-left: 12px;
+}
+
+.session-timeline li.notable {
+  border-left-color: #c43d52;
+}
+
+.session-timeline-time {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--nav-muted);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 2px;
+}
+
+.session-timeline p {
+  margin: 4px 0 0;
+}
+
+.sessions-raw,
+.session-review-raw {
+  margin-top: 4px;
+}
+
+@media (max-width: 980px) {
+  .sessions-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .session-list {
+    max-height: 320px;
+  }
 }
 
 @container live (max-width: 520px) {
