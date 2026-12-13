@@ -273,6 +273,8 @@ struct Dashboard {
     #[cfg(windows)]
     cod_running: Option<bool>,
     #[cfg(windows)]
+    cod_pid: Option<u32>,
+    #[cfg(windows)]
     last_cod_check: Option<Instant>,
     #[cfg(windows)]
     cod_ocr_enabled: bool,
@@ -554,6 +556,8 @@ impl Dashboard {
             auto_session: None,
             #[cfg(windows)]
             cod_running: None,
+            #[cfg(windows)]
+            cod_pid: None,
             #[cfg(windows)]
             last_cod_check: None,
             #[cfg(windows)]
@@ -1468,8 +1472,9 @@ impl Dashboard {
         self.system_perf.set_match_active(match_active);
         #[cfg(windows)]
         {
-            self.system_perf
-                .set_game_pid(session::call_of_duty_pid().and_then(|pid| pid));
+            // Reuse the cached CoD PID — a full process snapshot every tick
+            // starved auto-detect / OCR drain on the UI thread.
+            self.system_perf.set_game_pid(self.cod_pid);
             self.system_perf.set_game_overlay(
                 self.cod_ocr_latest.fps(time),
                 self.cod_ocr_latest.vram_pct(time),
@@ -1770,8 +1775,7 @@ impl Dashboard {
             self.game_profile,
             GameProfile::Automatic | GameProfile::CallOfDuty
         ) {
-            self.cod_running = session::call_of_duty_running();
-            self.last_cod_check = Some(Instant::now());
+            self.refresh_cod_process();
         }
         if from_router {
             self.router_verified(time);
@@ -2701,13 +2705,30 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn refresh_cod_process(&mut self) {
+        match session::call_of_duty_pid() {
+            Some(Some(pid)) => {
+                self.cod_running = Some(true);
+                self.cod_pid = Some(pid);
+            }
+            Some(None) => {
+                self.cod_running = Some(false);
+                self.cod_pid = None;
+            }
+            None => {
+                self.cod_running = None;
+            }
+        }
+        self.last_cod_check = Some(Instant::now());
+    }
+
+    #[cfg(windows)]
     fn refresh_cod_overlay(&mut self) {
         if self
             .last_cod_check
             .is_none_or(|last| last.elapsed() >= Duration::from_secs(4))
         {
-            self.cod_running = session::call_of_duty_running();
-            self.last_cod_check = Some(Instant::now());
+            self.refresh_cod_process();
         }
         if self.cod_running == Some(false) {
             self.cod_hud = session::CodHud::default();

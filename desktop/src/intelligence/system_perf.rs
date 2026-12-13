@@ -909,6 +909,9 @@ mod windows_pdh {
         disk: isize,
         disk_latency: isize,
         primed: bool,
+        last_gpu_read: Option<std::time::Instant>,
+        cached_system_gpu: Option<f64>,
+        cached_game_gpu: Option<f64>,
     }
 
     impl PdhSamplers {
@@ -934,6 +937,9 @@ mod windows_pdh {
                 disk,
                 disk_latency,
                 primed: false,
+                last_gpu_read: None,
+                cached_system_gpu: None,
+                cached_game_gpu: None,
             };
             // Rate counters need a priming collect.
             let _ = unsafe { PdhCollectQueryData(samplers.query) };
@@ -950,7 +956,20 @@ mod windows_pdh {
             if unsafe { PdhCollectQueryData(self.query) } != 0 {
                 return None;
             }
-            let (system_gpu_pct, game_gpu_pct) = read_gpu_3d(self.gpu, game_pid);
+            // GPU Engine(*) arrays are huge — refresh at most every 2s so the UI
+            // thread can still drain OCR / packet-monitor / auto-detect.
+            let refresh_gpu = self
+                .last_gpu_read
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
+            let (system_gpu_pct, game_gpu_pct) = if refresh_gpu {
+                let pair = read_gpu_3d(self.gpu, game_pid);
+                self.cached_system_gpu = pair.0;
+                self.cached_game_gpu = pair.1;
+                self.last_gpu_read = Some(std::time::Instant::now());
+                pair
+            } else {
+                (self.cached_system_gpu, self.cached_game_gpu)
+            };
             Some(PdhSample {
                 system_gpu_pct,
                 game_gpu_pct,

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Restore CoD match detection reliability: keep OCR ping/loss path first, shrink the HUD crop again, and stop per-tick process/PDH GPU scans from starving auto-detect.
 - Tighten CoD OCR FPS matching to the FPS label (avoid neighboring CPU/GPU/ping digits); frame time stays derived in ms.
 - Read CoD HUD FPS and VRAM USAGE via OCR; fix Windows PDH GPU/VRAM sampling; show game vs system GPU in the health detail; pin the Live alert rail under the header.
 - Restore second-monitor window height (~half screen) instead of filling the display; sample GPU/VRAM/SSD via Windows PDH and FPS via RTSS when Afterburner is running.
