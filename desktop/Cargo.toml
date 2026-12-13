@@ -1,6 +1,6 @@
 [package]
 name = "packetboss"
-version = "3.0.0-alpha.89"
+version = "3.0.0-alpha.90"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
