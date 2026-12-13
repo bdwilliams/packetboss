@@ -96,9 +96,9 @@ fn main() -> eframe::Result {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(concat!("PacketBoss v", env!("CARGO_PKG_VERSION")))
-        .with_inner_size([1680.0, 1000.0])
+        .with_inner_size([1480.0, 820.0])
         .with_minimize_button(true)
-        .with_min_inner_size([960.0, 700.0]);
+        .with_min_inner_size([960.0, 640.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON) {
         viewport = viewport.with_icon(icon);
     }
@@ -187,7 +187,6 @@ fn instance_lock_prevents_a_second_claim_and_releases_on_close() -> io::Result<(
 enum View {
     Live,
     History,
-    Replays,
     PathHealth,
     Settings,
 }
@@ -253,6 +252,10 @@ struct Dashboard {
     setup_complete: bool,
     update_status: String,
     update_request: Option<mpsc::Receiver<Result<String, String>>>,
+    link_capacity: Option<intelligence::link_capacity::LinkCapacityBaseline>,
+    speedtest_status: String,
+    speedtest_request:
+        Option<mpsc::Receiver<Result<intelligence::link_capacity::LinkCapacityBaseline, String>>>,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
     last_auto_poll: Instant,
     last_router_observation: Option<Timestamp>,
@@ -324,6 +327,7 @@ struct Dashboard {
     query: String,
     selected_entry: Option<usize>,
     history_endpoint: Option<String>,
+    history_replays_only: bool,
     selected_capture: Option<String>,
     history_probe: Vec<Probe>,
     selected_server: Option<String>,
@@ -531,6 +535,9 @@ impl Dashboard {
             setup_complete,
             update_status: String::new(),
             update_request: None,
+            link_capacity: None,
+            speedtest_status: String::new(),
+            speedtest_request: None,
             auto_poll: None,
             last_auto_poll: Instant::now() - monitor::ROUTER_POLL_INTERVAL,
             last_router_observation: None,
@@ -601,6 +608,7 @@ impl Dashboard {
             query: String::new(),
             selected_entry: None,
             history_endpoint: None,
+            history_replays_only: false,
             selected_capture: None,
             history_probe: Vec::new(),
             selected_server: None,
@@ -672,6 +680,14 @@ impl Dashboard {
             },
             hotkey_f8_down: false,
         };
+        if let Some(root) = workspace.as_deref() {
+            if let Some(cap) = intelligence::link_capacity::load(root) {
+                app.speedtest_status = cap.summary();
+                app.bandwidth
+                    .set_link_capacity_mbps(Some(cap.capacity_mbps()));
+                app.link_capacity = Some(cap);
+            }
+        }
         debug_log::set_enabled(app.debug_logging);
         debug_log::write(&format!(
             "PacketBoss started · {}",
@@ -784,6 +800,38 @@ impl Dashboard {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.update_request = None;
                     self.update_status = "Update check stopped unexpectedly.".into();
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = self.speedtest_request.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok(Ok(baseline)) => {
+                    self.speedtest_request = None;
+                    self.bandwidth
+                        .set_link_capacity_mbps(Some(baseline.capacity_mbps()));
+                    self.speedtest_status = baseline.summary();
+                    self.message = baseline.summary();
+                    if let Some(root) = &self.workspace {
+                        if let Err(error) =
+                            intelligence::link_capacity::save(root, &baseline)
+                        {
+                            self.message = format!(
+                                "{}; could not save baseline: {error}",
+                                baseline.summary()
+                            );
+                        }
+                    }
+                    self.link_capacity = Some(baseline);
+                }
+                Ok(Err(error)) => {
+                    self.speedtest_request = None;
+                    self.speedtest_status = error.clone();
+                    self.message = error;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.speedtest_request = None;
+                    self.speedtest_status = "Speedtest stopped unexpectedly.".into();
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -1418,6 +1466,16 @@ impl Dashboard {
         self.bandwidth.tick();
         let match_active = self.match_is_active_for_api(time);
         self.system_perf.set_match_active(match_active);
+        #[cfg(windows)]
+        {
+            self.system_perf
+                .set_game_pid(session::call_of_duty_pid().and_then(|pid| pid));
+            self.system_perf.set_game_overlay(
+                self.cod_ocr_latest.fps(time),
+                self.cod_ocr_latest.vram_pct(time),
+                self.cod_ocr_latest.vram_used_mb(time),
+            );
+        }
         self.system_perf.tick();
         if let Some(root) = self.workspace.clone() {
             self.replays.sync_capture(match_active, &root);
@@ -1461,8 +1519,17 @@ impl Dashboard {
         let incident = self.diagnosis.bookmark(time, &input, note).clone();
         if let Some(root) = self.workspace.clone() {
             match self.replays.bookmark(time, &incident, &root) {
-                Ok(_) => {
-                    self.message = format!("Replay saved ({})", incident.headline);
+                Ok(bundle) => {
+                    self.message = if bundle.meta.has_video {
+                        format!("Replay saved with video ({})", incident.headline)
+                    } else if self.replays.config.video_enabled {
+                        format!(
+                            "Replay bookmark saved ({}) · video unavailable this time",
+                            incident.headline
+                        )
+                    } else {
+                        format!("Replay bookmark saved ({})", incident.headline)
+                    };
                     self.add_event(
                         "Replay bookmark".into(),
                         Severity::Info,
@@ -3501,8 +3568,15 @@ fn matches_entry(entry: &Entry, query: &str) -> bool {
             .any(|detail| detail.to_lowercase().contains(&query))
 }
 
-fn matches_session(entry: &Entry, query: &str, endpoint: Option<&str>) -> bool {
+pub(crate) fn matches_session(entry: &Entry, query: &str, endpoint: Option<&str>) -> bool {
     endpoint.is_none_or(|key| entry.endpoint.as_deref() == Some(key)) && matches_entry(entry, query)
+}
+
+pub(crate) fn session_has_replay(app: &Dashboard, entry: &Entry) -> bool {
+    entry
+        .stamp
+        .as_deref()
+        .is_some_and(|stamp| !app.replays.clips_for_session(stamp).is_empty())
 }
 
 fn parse_required_ipv4(value: &str, label: &str) -> Result<Ipv4Addr, String> {

@@ -12,7 +12,6 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
         View::Live if app.live_session_details => ("details", details(app, now)),
         View::Live => ("live", Value::Null),
         View::History => ("sessions", history(app)),
-        View::Replays => ("replays", replays(app)),
         View::PathHealth => (
             "path-health",
             path_health::snapshot(
@@ -24,54 +23,6 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> (&'static str, Value) {
         ),
         View::Settings => ("settings", settings(app, now)),
     }
-}
-
-fn replays(app: &Dashboard) -> Value {
-    let capture = app.replays.capture_health();
-    let clips: Vec<_> = app
-        .replays
-        .clips
-        .iter()
-        .map(|clip| {
-            let video_url = clip.video_url.clone().or_else(|| {
-                clip.has_video
-                    .then(|| format!("/api/replay/{}/gameplay.mp4", clip.id))
-            });
-            json!({
-                "id": clip.id,
-                "game": clip.game,
-                "created": clip.created.to_rfc3339(),
-                "classification": clip.classification,
-                "severity": clip.severity,
-                "peak_latency_ms": clip.peak_latency_ms,
-                "peak_loss_pct": clip.peak_loss_pct,
-                "duration_secs": clip.duration_secs,
-                "region": clip.region,
-                "bytes": clip.bytes,
-                "protected": clip.protected,
-                "has_video": clip.has_video,
-                "path": clip.path,
-                "endpoint": clip.endpoint,
-                "overlay_preset": clip.overlay_preset.as_str(),
-                "video_url": video_url,
-                "telemetry_url": format!("/api/replay/{}/telemetry.json", clip.id),
-            })
-        })
-        .collect();
-    json!({
-        "clips": clips,
-        "hotkey": app.replays.config.hotkey,
-        "video_enabled": app.replays.config.video_enabled,
-        "recording_ready": app.replays.recording_ready(),
-        "rolling": capture.rolling,
-        "encoder": capture.encoder,
-        "overlay_preset": app.replays.config.overlay_preset.as_str(),
-        "note": if app.replays.config.video_enabled {
-            "Auto-clips save gameplay video + telemetry overlays on impact/warning events when a match is active. Opt-in video stays local."
-        } else {
-            "Telemetry bookmarks are local. Enable gameplay video capture in Settings (needs FFmpeg + hardware encoder)."
-        },
-    })
 }
 
 fn event(event: &monitor::Event) -> Value {
@@ -91,6 +42,7 @@ fn history(app: &Dashboard) -> Value {
         .enumerate()
         .filter(|(_, entry)| {
             crate::matches_session(entry, &app.query, app.history_endpoint.as_deref())
+                && (!app.history_replays_only || crate::session_has_replay(app, entry))
         })
         .collect();
     let mut visits = std::collections::BTreeMap::new();
@@ -120,6 +72,11 @@ fn history(app: &Dashboard) -> Value {
         json!({ "title": stamp, "details": archive::summarize(probes), "points": points })
     } else if let Some((index, entry)) = selected {
         let endpoint = entry.endpoint.as_deref();
+        let replays = entry
+            .stamp
+            .as_deref()
+            .map(|stamp| replay_clips_json(app, stamp))
+            .unwrap_or_default();
         json!({
             "id": index,
             "title": entry.title,
@@ -144,6 +101,7 @@ fn history(app: &Dashboard) -> Value {
                 }),
             "same_server": endpoint.map(|key| same_server_list(app, key, Some(index))),
             "map": endpoint.map(|key| session_focus_map(app, key)).unwrap_or_else(|| map_data(app, false)),
+            "replays": replays,
         })
     } else {
         Value::Null
@@ -152,12 +110,20 @@ fn history(app: &Dashboard) -> Value {
         "mode": if detail_open { "detail" } else { "list" },
         "query": app.query,
         "endpoint": app.history_endpoint,
+        "with_replays": app.history_replays_only,
         "selected": app.selected_entry,
         "raw": app.stamps.iter().filter(|stamp| stamp.contains(app.query.trim())).collect::<Vec<_>>(),
         "raw_selected": app.selected_capture,
         "rows": entries.iter().map(|(index, entry)| {
             let location = entry.endpoint.as_deref().and_then(server::endpoint_address);
             let review = archive::session_review(entry);
+            let clips = entry
+                .stamp
+                .as_deref()
+                .map(|stamp| app.replays.clips_for_session(stamp))
+                .unwrap_or_default();
+            let replay_count = clips.len();
+            let has_video = clips.iter().any(|c| c.has_video);
             json!({
                 "id": index, "when": crate::session_time_ago(entry), "title": entry.title,
                 "endpoint": entry.endpoint, "outcome": crate::session_outcome(entry).0,
@@ -170,11 +136,40 @@ fn history(app: &Dashboard) -> Value {
                 "ended": review.get("ended").cloned().unwrap_or(Value::Null),
                 "game_loss_events": review.get("game_loss_events").cloned().unwrap_or(json!(0)),
                 "probe_loss_events": review.get("probe_loss_events").cloned().unwrap_or(json!(0)),
+                "replay_count": replay_count,
+                "has_replay": replay_count > 0,
+                "has_video_replay": has_video,
             })
         }).collect::<Vec<_>>(),
         "detail": detail,
         "map": map_data(app, false),
     })
+}
+
+fn replay_clips_json(app: &Dashboard, stamp: &str) -> Vec<Value> {
+    app.replays
+        .clips_for_session(stamp)
+        .into_iter()
+        .map(|clip| {
+            let video_url = clip.video_url.clone().or_else(|| {
+                clip.has_video
+                    .then(|| format!("/api/replay/{}/gameplay.mp4", clip.id))
+            });
+            json!({
+                "id": clip.id,
+                "classification": clip.classification,
+                "severity": clip.severity,
+                "has_video": clip.has_video,
+                "peak_loss_pct": clip.peak_loss_pct,
+                "peak_latency_ms": clip.peak_latency_ms,
+                "created": clip.created.to_rfc3339(),
+                "overlay_preset": clip.overlay_preset.as_str(),
+                "video_url": video_url,
+                "telemetry_url": format!("/api/replay/{}/telemetry.json", clip.id),
+                "duration_secs": clip.duration_secs,
+            })
+        })
+        .collect()
 }
 
 fn same_server_list(app: &Dashboard, endpoint: &str, current_id: Option<usize>) -> Value {
@@ -477,6 +472,26 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
         ));
     }
 
+    rows.push(match &app.link_capacity {
+        Some(cap) => requirement(
+            true,
+            "ok",
+            "Link capacity baseline",
+            &format!("{:.0} Mbps down", cap.download_mbps),
+            &format!(
+                "{} This is a one-shot WAN speedtest (TCP), not game path health. Re-run from Settings after ISP changes.",
+                cap.summary()
+            ),
+        ),
+        None => requirement(
+            false,
+            "warn",
+            "Link capacity baseline",
+            "Not measured",
+            "Run a one-shot Cloudflare speedtest in Settings (away from a match) so PacketBoss knows your available WAN speed for congestion context.",
+        ),
+    });
+
     rows
 }
 
@@ -555,6 +570,21 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         "debug_logging": app.debug_logging,
         "debug_log_path": crate::debug_log::log_path().map(|path| path.display().to_string()),
         "update_status": app.update_status,
+        "speedtest_status": if app.speedtest_request.is_some() {
+            app.speedtest_status.clone()
+        } else if let Some(cap) = &app.link_capacity {
+            cap.summary()
+        } else if !app.speedtest_status.is_empty() {
+            app.speedtest_status.clone()
+        } else {
+            "No link capacity baseline yet.".into()
+        },
+        "speedtest_busy": app.speedtest_request.is_some(),
+        "link_capacity": app.link_capacity.as_ref().map(|cap| json!({
+            "download_mbps": cap.download_mbps,
+            "upload_mbps": cap.upload_mbps,
+            "summary": cap.summary(),
+        })),
         "wizard": wizard.open.then(|| json!({
             "router": wizard.router, "client": wizard.client, "username": wizard.ssh_user,
             "port": wizard.ssh_port, "key": wizard.key_name, "hosts": wizard.hosts_name,
@@ -572,9 +602,31 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
             "overlay_preset": app.replays.config.overlay_preset.as_str(),
             "rolling": app.replays.capture_health().rolling,
             "ffmpeg_available": crate::intelligence::ffmpeg_capture::FfmpegCaptureBackend::available(),
+            "readiness": capture_readiness_note(app),
             "note": "Gameplay video capture stays opt-in. Telemetry bookmarks work without video. Auto-clips attach overlays when video is enabled.",
         },
     })
+}
+
+fn capture_readiness_note(app: &Dashboard) -> String {
+    let ffmpeg = crate::intelligence::ffmpeg_capture::FfmpegCaptureBackend::available();
+    #[cfg(windows)]
+    let hw = crate::intelligence::capture_windows::detect_encoders()
+        .into_iter()
+        .any(|e| e.hardware);
+    #[cfg(not(windows))]
+    let hw = false;
+    if !app.replays.config.video_enabled {
+        return "Video capture is off.".into();
+    }
+    if !ffmpeg {
+        return "FFmpeg is not installed (or not on PATH). Install FFmpeg, then restart PacketBoss."
+            .into();
+    }
+    if !hw {
+        return "FFmpeg found, but no hardware encoder (AMF/NVENC/QSV) was detected.".into();
+    }
+    "FFmpeg and a hardware encoder are ready for rolling capture.".into()
 }
 
 fn server_details(app: &Dashboard, key: &str, now: Timestamp) -> Value {

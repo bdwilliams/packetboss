@@ -3,7 +3,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::{
     Foundation::{BOOL, LPARAM, RECT},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
-    UI::WindowsAndMessaging::{SetWindowPos, MONITORINFOF_PRIMARY, SWP_NOACTIVATE, SWP_NOZORDER},
+    UI::WindowsAndMessaging::{
+        GetWindowRect, SetWindowPos, MONITORINFOF_PRIMARY, SWP_NOACTIVATE, SWP_NOZORDER,
+    },
 };
 
 pub fn place_on_secondary(context: &CreationContext<'_>) {
@@ -25,15 +27,22 @@ pub fn place_on_secondary(context: &CreationContext<'_>) {
         );
     }
     let Some(work) = secondary else { return };
-    let margin = 12;
+    let mut window: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(hwnd, &mut window) } == 0 {
+        return;
+    }
+    let margin = 16;
     let available_width = work.right - work.left - 2 * margin;
     let available_height = work.bottom - work.top - 2 * margin;
     if available_width <= 0 || available_height <= 0 {
         return;
     }
-    // Fill the secondary monitor work area so Live can use the whole view.
-    let width = available_width;
-    let height = available_height;
+    // Keep the designed window size (≈ half a typical secondary), not a fake fullscreen.
+    let width = (window.right - window.left).min(available_width);
+    let height = (window.bottom - window.top)
+        .min(available_height)
+        .min((available_height as f64 * 0.55).round() as i32)
+        .max(700.min(available_height));
     unsafe {
         SetWindowPos(
             hwnd,

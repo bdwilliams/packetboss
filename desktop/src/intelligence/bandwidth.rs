@@ -30,17 +30,34 @@ pub struct BandwidthSnapshot {
 pub struct BandwidthMonitor {
     last_poll: Option<Instant>,
     latest: BandwidthSnapshot,
+    /// From optional one-shot WAN speedtest (not NIC link speed).
+    link_capacity_mbps: Option<f64>,
     #[cfg(windows)]
     prev_counters: Option<(u64, u64, Instant)>,
 }
 
 impl BandwidthMonitor {
     pub fn snapshot(&self) -> Option<BandwidthSnapshot> {
-        if self.latest.supported || self.latest.unavailable_reason.is_some() {
-            Some(self.latest.clone())
+        if self.latest.supported
+            || self.latest.unavailable_reason.is_some()
+            || self.link_capacity_mbps.is_some()
+        {
+            let mut snap = self.latest.clone();
+            snap.capacity_mbps = self.link_capacity_mbps.or(snap.capacity_mbps);
+            if !snap.supported && snap.unavailable_reason.is_none() && self.link_capacity_mbps.is_some()
+            {
+                // Capacity baseline alone is still useful when live counters are empty.
+                snap.supported = true;
+            }
+            Some(snap)
         } else {
             None
         }
+    }
+
+    pub fn set_link_capacity_mbps(&mut self, mbps: Option<f64>) {
+        self.link_capacity_mbps = mbps.filter(|v| *v > 0.0);
+        self.latest.capacity_mbps = self.link_capacity_mbps;
     }
 
     pub fn tick(&mut self) {
@@ -53,6 +70,7 @@ impl BandwidthMonitor {
         }
         self.last_poll = Some(now);
         self.latest = sample_bandwidth(self);
+        self.latest.capacity_mbps = self.link_capacity_mbps;
     }
 }
 
@@ -97,8 +115,8 @@ fn sample_windows(monitor: &mut BandwidthMonitor) -> BandwidthSnapshot {
                 unavailable_reason: None,
                 total_download_mbps: Some(down),
                 total_upload_mbps: Some(up),
-                // Link speed is NOT internet capacity — leave capacity unset unless configured.
-                capacity_mbps: None,
+                // NIC speed ≠ WAN capacity; filled from one-shot speedtest when present.
+                capacity_mbps: monitor.link_capacity_mbps,
                 adapter,
                 top_process_name: top,
                 processes,

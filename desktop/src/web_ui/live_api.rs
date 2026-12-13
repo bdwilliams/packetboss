@@ -52,6 +52,8 @@ pub struct LiveHealth {
     pub router_enrichment: bool,
     pub router_label: &'static str,
     pub router_ok: bool,
+    pub link_label: String,
+    pub link_ok: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -159,6 +161,8 @@ pub struct BandwidthPayload {
     pub reason: Option<String>,
     pub download: Option<String>,
     pub upload: Option<String>,
+    pub capacity: Option<String>,
+    pub capacity_summary: Option<String>,
     pub top: Option<String>,
     pub processes: Vec<BandwidthRow>,
 }
@@ -176,6 +180,14 @@ pub struct RecordingPayload {
     pub enabled: bool,
     pub hotkey: String,
     pub status: String,
+    pub rolling: bool,
+    pub paused: bool,
+    pub can_stop: bool,
+    pub can_resume: bool,
+    pub can_test: bool,
+    pub testing: bool,
+    pub encoder: Option<String>,
+    pub ffmpeg_installed: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -264,40 +276,61 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         baseline_summary: baseline_summary(app, now, match_active),
         reputation: reputation_payload(app, match_active),
         bandwidth: bandwidth_payload(app),
-        recording_intel: RecordingPayload {
-            ready: app.replays.recording_ready(),
-            enabled: app.replays.config.video_enabled,
-            hotkey: app.replays.config.hotkey.clone(),
-            status: {
-                let health = app.replays.capture_health();
-                let encoder = health.encoder.clone();
-                if health.rolling {
-                    format!(
-                        "Video buffer rolling{}",
-                        encoder
-                            .map(|e| format!(" ({e})"))
-                            .unwrap_or_default()
-                    )
-                } else if app.replays.recording_ready() {
-                    format!(
-                        "Capture ready{}",
-                        encoder
-                            .map(|e| format!(" ({e})"))
-                            .unwrap_or_default()
-                    )
-                } else if app.replays.config.video_enabled {
-                    health
-                        .last_error
-                        .unwrap_or_else(|| "Encoder unavailable — install FFmpeg + GPU encoder".into())
-                } else if app.replays.encoder_available() {
-                    format!(
-                        "Telemetry bookmarks on · {}",
-                        encoder.unwrap_or_else(|| "hardware encoder detected".into())
-                    )
-                } else {
-                    "Telemetry bookmarks on".into()
-                }
-            },
+        recording_intel: {
+            let health = app.replays.capture_health();
+            let encoder = health.encoder.clone();
+            let rolling = health.rolling;
+            let paused = app.replays.user_paused_capture;
+            let testing = app.replays.test_capture;
+            let ffmpeg_installed = app.replays.ffmpeg_installed();
+            let status = if rolling {
+                format!(
+                    "{}{}",
+                    if testing {
+                        "Test capture running"
+                    } else {
+                        "FFmpeg capturing"
+                    },
+                    encoder
+                        .as_ref()
+                        .map(|e| format!(" · {e}"))
+                        .unwrap_or_default()
+                )
+            } else if paused && app.replays.config.video_enabled {
+                "FFmpeg capture stopped".into()
+            } else if app.replays.recording_ready() {
+                format!(
+                    "Capture ready{}",
+                    encoder
+                        .as_ref()
+                        .map(|e| format!(" · {e}"))
+                        .unwrap_or_default()
+                )
+            } else if app.replays.config.video_enabled && !ffmpeg_installed {
+                "FFmpeg not installed — add FFmpeg to PATH, then restart PacketBoss".into()
+            } else if app.replays.config.video_enabled {
+                health.last_error.clone().unwrap_or_else(|| {
+                    "Hardware encoder unavailable (need AMF/NVENC/QSV)".into()
+                })
+            } else {
+                "Telemetry bookmarks on".into()
+            };
+            RecordingPayload {
+                ready: app.replays.recording_ready(),
+                enabled: app.replays.config.video_enabled,
+                hotkey: app.replays.config.hotkey.clone(),
+                status,
+                rolling,
+                paused,
+                can_stop: rolling,
+                can_resume: paused && app.replays.config.video_enabled && ffmpeg_installed,
+                // Allow the button when video is on so a missing FFmpeg/encoder
+                // surfaces a clear error instead of a silent hidden control.
+                can_test: app.replays.config.video_enabled && !rolling && !match_active,
+                testing,
+                encoder,
+                ffmpeg_installed,
+            }
         },
         system_health: Some(app.system_perf.snapshot().health_strip()),
         system_detail: match_active.then(|| app.system_perf.snapshot().clone()),
@@ -351,6 +384,13 @@ fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
             (None, _) => ("Waiting", false),
         }
     };
+    let (link_label, link_ok) = if app.speedtest_request.is_some() {
+        ("Testing…".into(), false)
+    } else if let Some(cap) = &app.link_capacity {
+        (format!("{:.0} Mbps", cap.download_mbps), true)
+    } else {
+        ("Not measured".into(), false)
+    };
     LiveHealth {
         elevated,
         elevated_label,
@@ -360,6 +400,8 @@ fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
         router_enrichment,
         router_label,
         router_ok,
+        link_label,
+        link_ok,
     }
 }
 
@@ -872,24 +914,48 @@ fn reputation_payload(app: &Dashboard, match_active: bool) -> Option<ReputationP
 }
 
 fn bandwidth_payload(app: &Dashboard) -> Option<BandwidthPayload> {
-    let snap = app.bandwidth.snapshot()?;
-    Some(BandwidthPayload {
-        supported: snap.supported,
-        reason: snap.unavailable_reason.clone(),
-        download: snap.total_download_mbps.map(|v| format!("{v:.1} Mbps")),
-        upload: snap.total_upload_mbps.map(|v| format!("{v:.1} Mbps")),
-        top: snap.top_process_name.clone(),
-        processes: snap
-            .processes
-            .iter()
-            .take(8)
-            .map(|p| BandwidthRow {
-                name: p.name.clone(),
-                download: format!("{:.1} Mbps", p.download_mbps),
-                upload: format!("{:.1} Mbps", p.upload_mbps),
-            })
-            .collect(),
-    })
+    let snap = app.bandwidth.snapshot();
+    let capacity = app
+        .link_capacity
+        .as_ref()
+        .map(|c| format!("{:.0} Mbps", c.capacity_mbps()))
+        .or_else(|| {
+            snap.as_ref()
+                .and_then(|s| s.capacity_mbps.map(|v| format!("{v:.0} Mbps")))
+        });
+    let capacity_summary = app.link_capacity.as_ref().map(|c| c.summary());
+    match snap {
+        Some(snap) => Some(BandwidthPayload {
+            supported: snap.supported,
+            reason: snap.unavailable_reason.clone(),
+            download: snap.total_download_mbps.map(|v| format!("{v:.1} Mbps")),
+            upload: snap.total_upload_mbps.map(|v| format!("{v:.1} Mbps")),
+            capacity,
+            capacity_summary,
+            top: snap.top_process_name.clone(),
+            processes: snap
+                .processes
+                .iter()
+                .take(8)
+                .map(|p| BandwidthRow {
+                    name: p.name.clone(),
+                    download: format!("{:.1} Mbps", p.download_mbps),
+                    upload: format!("{:.1} Mbps", p.upload_mbps),
+                })
+                .collect(),
+        }),
+        None if capacity.is_some() => Some(BandwidthPayload {
+            supported: true,
+            reason: None,
+            download: None,
+            upload: None,
+            capacity,
+            capacity_summary,
+            top: None,
+            processes: Vec::new(),
+        }),
+        None => None,
+    }
 }
 
 fn path_status(light: glance::PathLight) -> (&'static str, &'static str) {

@@ -1134,6 +1134,17 @@ mod tests {
 
 #[cfg(windows)]
 pub fn call_of_duty_running() -> Option<bool> {
+    match call_of_duty_pid() {
+        Some(Some(_)) => Some(true),
+        Some(None) => Some(false),
+        None => None,
+    }
+}
+
+/// `Some(Some(pid))` when cod.exe is running, `Some(None)` when the process list
+/// was read and CoD is absent, `None` if the snapshot failed.
+#[cfg(windows)]
+pub fn call_of_duty_pid() -> Option<Option<u32>> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::{
@@ -1159,12 +1170,12 @@ pub fn call_of_duty_running() -> Option<bool> {
                     .next()
                     .unwrap_or_default();
                 if String::from_utf16_lossy(name).eq_ignore_ascii_case("cod.exe") {
-                    found = Some(true);
+                    found = Some(Some(entry.th32ProcessID));
                     break;
                 }
                 if Process32NextW(snapshot, &mut entry) == 0 {
                     if GetLastError() == ERROR_NO_MORE_FILES {
-                        found = Some(false);
+                        found = Some(None);
                     }
                     break;
                 }

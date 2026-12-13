@@ -14,12 +14,20 @@ pub struct Sample {
     pub time: Timestamp,
     pub latency: Option<f64>,
     pub loss: Option<f64>,
+    pub fps: Option<f64>,
+    /// Game HUD VRAM as percent of budget when available.
+    pub vram_pct: Option<f64>,
+    /// Game HUD VRAM absolute usage in MB when reported as GB.
+    pub vram_used_mb: Option<f64>,
 }
 
 #[derive(Default)]
 pub struct Latest {
     latency: Option<(Timestamp, f64)>,
     loss: Option<(Timestamp, f64)>,
+    fps: Option<(Timestamp, f64)>,
+    vram_pct: Option<(Timestamp, f64)>,
+    vram_used_mb: Option<(Timestamp, f64)>,
 }
 
 impl Latest {
@@ -29,6 +37,15 @@ impl Latest {
         }
         if let Some(loss) = sample.loss {
             self.loss = Some((sample.time, loss));
+        }
+        if let Some(fps) = sample.fps {
+            self.fps = Some((sample.time, fps));
+        }
+        if let Some(vram_pct) = sample.vram_pct {
+            self.vram_pct = Some((sample.time, vram_pct));
+        }
+        if let Some(vram_used_mb) = sample.vram_used_mb {
+            self.vram_used_mb = Some((sample.time, vram_used_mb));
         }
     }
 
@@ -51,11 +68,29 @@ impl Latest {
         self.loss_sample(now).map(|(_, value)| value)
     }
 
+    pub fn fps(&self, now: Timestamp) -> Option<f64> {
+        Self::recent(self.fps, now)
+    }
+
+    pub fn vram_pct(&self, now: Timestamp) -> Option<f64> {
+        Self::recent(self.vram_pct, now)
+    }
+
+    pub fn vram_used_mb(&self, now: Timestamp) -> Option<f64> {
+        Self::recent(self.vram_used_mb, now)
+    }
+
     pub fn newest_time(&self) -> Option<Timestamp> {
-        [self.latency.map(|value| value.0), self.loss.map(|value| value.0)]
-            .into_iter()
-            .flatten()
-            .max()
+        [
+            self.latency.map(|value| value.0),
+            self.loss.map(|value| value.0),
+            self.fps.map(|value| value.0),
+            self.vram_pct.map(|value| value.0),
+            self.vram_used_mb.map(|value| value.0),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
     }
 }
 
@@ -88,19 +123,53 @@ impl Reading {
         if let Some(message) = line.strip_prefix("ERROR|") {
             return Some(Self::Error(message.into()));
         }
-        let (latency, loss) = line.strip_prefix("SAMPLE|")?.split_once('|')?;
+        let rest = line.strip_prefix("SAMPLE|")?;
+        let mut parts = rest.split('|');
+        let latency = parts.next().unwrap_or_default();
+        let loss = parts.next().unwrap_or_default();
+        let fps = parts.next().unwrap_or_default();
+        let vram = parts.next().unwrap_or_default();
         let number = |text: &str, max: f64| {
             text.replace(',', ".")
                 .parse::<f64>()
                 .ok()
                 .filter(|value| (0.0..=max).contains(value))
         };
+        let (vram_pct, vram_used_mb) = parse_vram_token(vram);
         Some(Self::Sample(Sample {
             time,
             latency: number(latency, 9999.0),
             loss: number(loss, 100.0),
+            fps: number(fps, 1000.0),
+            vram_pct,
+            vram_used_mb,
         }))
     }
+}
+
+fn parse_vram_token(raw: &str) -> (Option<f64>, Option<f64>) {
+    let text = raw.trim();
+    if text.is_empty() {
+        return (None, None);
+    }
+    let lower = text.to_ascii_lowercase();
+    if let Some(num) = lower.strip_suffix('%') {
+        let pct = num.replace(',', ".").parse::<f64>().ok()
+            .filter(|v| (0.0..=100.0).contains(v));
+        return (pct, None);
+    }
+    if let Some(num) = lower
+        .strip_suffix("gb")
+        .or_else(|| lower.strip_suffix('g'))
+    {
+        let gb = num.replace(',', ".").parse::<f64>().ok()
+            .filter(|v| (0.0..=64.0).contains(v));
+        return (None, gb.map(|v| v * 1024.0));
+    }
+    // Bare number → treat as percent (older/partial OCR).
+    let pct = text.replace(',', ".").parse::<f64>().ok()
+        .filter(|v| (0.0..=100.0).contains(v));
+    (pct, None)
 }
 
 pub struct Worker {
@@ -188,6 +257,9 @@ pub fn record(capture: &Capture, endpoint: &str, sample: Sample) -> io::Result<(
             "Endpoint",
             "ReportedLatencyMs",
             "ReportedLossPercent",
+            "ReportedFps",
+            "ReportedVramPercent",
+            "ReportedVramMb",
         ])?;
     }
     writer.write_record([
@@ -201,6 +273,18 @@ pub fn record(capture: &Capture, endpoint: &str, sample: Sample) -> io::Result<(
             .loss
             .map(|value| value.to_string())
             .unwrap_or_default(),
+        sample
+            .fps
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        sample
+            .vram_pct
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        sample
+            .vram_used_mb
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
     ])?;
     writer.flush()
 }
@@ -209,15 +293,23 @@ pub fn record(capture: &Capture, endpoint: &str, sample: Sample) -> io::Result<(
 #[test]
 fn parses_both_metrics_and_rejects_invalid_or_missing_values() {
     let time = monitor::now();
-    let Some(Reading::Sample(sample)) = Reading::parse("SAMPLE|42|24,5", time) else {
+    let Some(Reading::Sample(sample)) = Reading::parse("SAMPLE|42|24,5|120|48%", time) else {
         panic!("expected a sample");
     };
     assert_eq!((sample.latency, sample.loss), (Some(42.0), Some(24.5)));
+    assert_eq!(sample.fps, Some(120.0));
+    assert_eq!(sample.vram_pct, Some(48.0));
 
     let Some(Reading::Sample(sample)) = Reading::parse("SAMPLE||130", time) else {
         panic!("expected a sample");
     };
     assert_eq!((sample.latency, sample.loss), (None, None));
+
+    let Some(Reading::Sample(sample)) = Reading::parse("SAMPLE|20|0|90|6.5GB", time) else {
+        panic!("expected a sample");
+    };
+    assert_eq!(sample.fps, Some(90.0));
+    assert!((sample.vram_used_mb.unwrap() - 6.5 * 1024.0).abs() < 0.01);
     assert_eq!(encoded_command("AB"), "QQBCAA==");
 }
 
@@ -230,15 +322,23 @@ fn a_partial_read_does_not_wipe_the_other_metric_or_refresh_its_age() {
         time: now,
         latency: Some(42.0),
         loss: Some(24.0),
+        fps: Some(144.0),
+        vram_pct: Some(50.0),
+        vram_used_mb: None,
     });
     let later = now + chrono::Duration::seconds(3);
     latest.update(Sample {
         time: later,
         latency: None,
         loss: Some(0.0),
+        fps: None,
+        vram_pct: None,
+        vram_used_mb: None,
     });
     assert_eq!(latest.latency(later), Some(42.0));
     assert_eq!(latest.loss(later), Some(0.0));
+    assert_eq!(latest.fps(later), Some(144.0));
+    assert_eq!(latest.vram_pct(later), Some(50.0));
     let expired = now + chrono::Duration::seconds(7);
     assert_eq!(latest.latency(expired), None);
     assert_eq!(latest.loss(expired), Some(0.0));

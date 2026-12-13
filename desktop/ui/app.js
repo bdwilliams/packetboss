@@ -5,7 +5,6 @@ const SIDEBAR_KEY = "packetboss-nav-collapsed";
 const PAGE_TITLES = {
   live: "Live",
   sessions: "Sessions",
-  replays: "Replays",
   "path-health": "Path health",
   settings: "Settings",
   map: "Sessions",
@@ -219,13 +218,15 @@ function renderSetupSteps(steps, current) {
 function applyPathSetup(setup) {
   const panel = $("path-setup");
   if (!panel) return;
-  const dashboardParts = ["live-metrics", "path-section", "dashboard-alerts", "chart-section"];
+  const dashboardParts = ["live-metrics", "path-section", "dashboard-alerts"];
   if (!setup) {
     panel.hidden = true;
     for (const id of dashboardParts) {
       const el = $(id);
       if (el) el.hidden = false;
     }
+    const chart = $("chart-section");
+    if (chart) chart.hidden = true;
     return;
   }
   panel.hidden = false;
@@ -233,6 +234,8 @@ function applyPathSetup(setup) {
     const el = $(id);
     if (el) el.hidden = true;
   }
+  const chart = $("chart-section");
+  if (chart) chart.hidden = true;
   const onboarding = setup.mode === "onboarding";
   const step = setup.step || "welcome";
   panel.dataset.step = step;
@@ -456,8 +459,13 @@ function applyPayload(data) {
   $("web-live").hidden = !live;
   $("web-pane").hidden = live;
   setActiveNav(page);
-  setText("app-message", data.message);
-  $("app-message").hidden = !data.message;
+  setText("app-message-text", data.message || "");
+  const appMessage = $("app-message");
+  if (appMessage) appMessage.hidden = !data.message;
+  clearBusy($("btn-save-replay"));
+  clearBusy($("btn-stop-capture"));
+  clearBusy($("btn-resume-capture"));
+  clearBusy($("btn-test-capture"));
   if (!live) {
     renderPage(page, data.page_data || {});
     return;
@@ -496,7 +504,8 @@ function applyPayload(data) {
         "Router SSH",
         h.router_enrichment ? h.router_label || "—" : "Off",
         h.router_enrichment ? Boolean(h.router_ok) : true
-      )
+      ),
+      renderHealthChip("Link", h.link_label || "—", Boolean(h.link_ok))
     );
   }
   applyPathSetup(data.path_setup);
@@ -519,6 +528,7 @@ function applyPayload(data) {
       rec.hidden = true;
     }
   }
+  renderCapturePill(data.recording_intel || {});
 
   const finish = $("btn-finish");
   if (finish) {
@@ -580,26 +590,24 @@ function applyPayload(data) {
   renderIntel(data, match);
 
   const standby = $("standby-banner");
-  if (standby) {
-    const showStandby = data.standby && !match && data.monitoring_active;
-    standby.hidden = !showStandby;
-    if (showStandby && data.recording_active) {
-      setText(
-        "standby-copy",
-        "Recording started · waiting for in-game telemetry before labeling this a match"
-      );
-    } else if (showStandby) {
-      setText("standby-copy", "Waiting for game traffic · network checks are running");
-    }
-  }
+  if (standby) standby.hidden = true;
 
   const eventBanner = $("event-banner");
   const evidence = $("event-evidence");
   if (eventBanner) {
     const ev = data.recent_event;
     const showEvent = match && ev && (ev.body || "").trim().length > 0;
-    eventBanner.hidden = !showEvent;
-    eventBanner.classList.remove("tone-green", "tone-amber", "tone-red", "tone-gray", "is-recovered");
+    const showStandby = Boolean(data.standby) && !match && data.monitoring_active;
+    eventBanner.hidden = false;
+    eventBanner.classList.remove(
+      "tone-green",
+      "tone-amber",
+      "tone-red",
+      "tone-gray",
+      "is-recovered",
+      "is-idle",
+      "is-standby"
+    );
     if (showEvent) {
       const tone = ev.tone || "red";
       eventBanner.classList.add(`tone-${tone}`);
@@ -613,15 +621,42 @@ function applyPayload(data) {
       setText("event-body", body);
       $("event-body").title = body;
       eventBanner.dataset.incidentId = ev.incident_id || "";
+      eventBanner.style.cursor = "pointer";
       if (evidence) {
         evidence.hidden = evidence.dataset.open !== "1";
         if (evidence.dataset.open === "1") {
           renderEvidence(evidence, ev);
         }
       }
+    } else if (showStandby) {
+      eventBanner.classList.add("is-standby");
+      setText("event-kicker", "STANDBY");
+      setText("event-badge", data.recording_active ? "RECORDING" : "WAITING");
+      const body = data.recording_active
+        ? "Recording started · waiting for in-game telemetry before labeling this a match"
+        : "Waiting for game traffic · network checks are running";
+      setText("event-body", body);
+      $("event-body").title = body;
+      eventBanner.dataset.incidentId = "";
+      eventBanner.style.cursor = "default";
+      if (evidence) {
+        evidence.hidden = true;
+        evidence.dataset.open = "0";
+        evidence.replaceChildren();
+      }
     } else {
-      setText("event-body", "");
-      $("event-body").removeAttribute("title");
+      eventBanner.classList.add("is-idle");
+      setText("event-kicker", "STATUS");
+      setText("event-badge", match ? "CLEAR" : "MONITORING");
+      const body = match
+        ? "No active diagnosis"
+        : data.monitoring_active
+          ? "Network checks running · waiting for a match"
+          : "Network monitoring idle";
+      setText("event-body", body);
+      $("event-body").title = body;
+      eventBanner.dataset.incidentId = "";
+      eventBanner.style.cursor = "default";
       if (evidence) {
         evidence.hidden = true;
         evidence.dataset.open = "0";
@@ -630,21 +665,8 @@ function applyPayload(data) {
     }
   }
 
-  const alerts = document.querySelector(".dashboard-alerts");
-  if (alerts) {
-    const anyVisible = Array.from(alerts.children).some((el) => el.hidden === false);
-    alerts.classList.toggle("has-visible", anyVisible);
-  }
-
-  const chart = data.chart || {};
-  setText("chart-title", chart.title || "");
-  const matchChanged = chartView.match !== match;
-  chartView.chart = chart;
-  chartView.match = match;
-  redrawChart();
-  if (matchChanged) {
-    requestAnimationFrame(refreshChartLayout);
-  }
+  const chartSection = $("chart-section");
+  if (chartSection) chartSection.hidden = true;
 }
 
 function refreshChartLayout() {
@@ -733,10 +755,29 @@ function wireControls() {
   $("btn-save-replay")?.addEventListener("click", (event) => {
     postBusy(event.currentTarget, "save-replay", undefined, "Saving…");
   });
+  $("btn-stop-capture")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    postBusy(event.currentTarget, "stop-capture", undefined, "Stopping…");
+  });
+  $("btn-resume-capture")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    postBusy(event.currentTarget, "resume-capture", undefined, "Starting…");
+  });
+  $("btn-test-capture")?.addEventListener("click", (event) => {
+    postBusy(event.currentTarget, "test-capture", undefined, "Starting…");
+  });
+  $("btn-dismiss-message")?.addEventListener("click", () => {
+    const banner = $("app-message");
+    if (banner) banner.hidden = true;
+    setText("app-message-text", "");
+    post("dismiss-message");
+  });
   $("event-banner")?.addEventListener("click", () => {
     const evidence = $("event-evidence");
     const banner = $("event-banner");
-    if (!evidence || !banner || banner.hidden) return;
+    if (!evidence || !banner) return;
+    if (banner.classList.contains("is-idle") || banner.classList.contains("is-standby")) return;
+    if (!banner.dataset.incidentId) return;
     const open = evidence.dataset.open === "1";
     evidence.dataset.open = open ? "0" : "1";
     evidence.hidden = open;
@@ -805,18 +846,45 @@ function applyBaselines(rows) {
   setBaseline("game-loss-baseline", loss);
 }
 
+function renderCapturePill(rec) {
+  const pill = $("capture-pill");
+  const stopBtn = $("btn-stop-capture");
+  const resumeBtn = $("btn-resume-capture");
+  const testBtn = $("btn-test-capture");
+  if (testBtn) {
+    testBtn.hidden = !rec.can_test;
+    testBtn.title = rec.ffmpeg_installed === false
+      ? "FFmpeg is not installed — click for details"
+      : "Start an FFmpeg capture test without a match";
+  }
+  if (!pill) return;
+  const missing = Boolean(rec.enabled && rec.ffmpeg_installed === false);
+  const show = Boolean(rec.rolling || rec.paused || missing);
+  pill.hidden = !show;
+  pill.classList.toggle("is-paused", Boolean(rec.paused) && !rec.rolling);
+  pill.classList.toggle("is-missing", missing && !rec.rolling);
+  const label = $("capture-label");
+  if (label) {
+    if (rec.rolling) {
+      const kind = rec.testing ? "TEST CAPTURE" : "FFMPEG CAPTURE";
+      label.textContent = rec.encoder ? `${kind} · ${rec.encoder}` : kind;
+    } else if (rec.paused) {
+      label.textContent = "CAPTURE STOPPED";
+    } else if (missing) {
+      label.textContent = "FFMPEG NOT INSTALLED";
+    }
+  }
+  if (stopBtn) stopBtn.hidden = !rec.can_stop;
+  if (resumeBtn) resumeBtn.hidden = !rec.can_resume;
+}
+
 function renderIntel(data, match) {
   const row = $("intel-row");
   const rep = data.reputation;
   const rec = data.recording_intel || {};
-  const bw = data.bandwidth;
   if (row) {
     const showRep = match && rep && rep.matches > 0;
-    // Idle bookmark status must not steal chart space; F8 stays in the header.
-    const showRec =
-      Boolean(rec.enabled) ||
-      /rolling|buffer|capture ready/i.test(rec.status || "");
-    row.hidden = !showRep && !showRec;
+    row.hidden = !showRep;
     const card = $("reputation-card");
     if (card) {
       card.hidden = !showRep;
@@ -827,18 +895,7 @@ function renderIntel(data, match) {
       }
     }
     const recordingCard = $("recording-card");
-    if (recordingCard) {
-      recordingCard.hidden = !showRec;
-      if (showRec) {
-        setText("recording-status", rec.status || "Capture ready");
-        const detail = rec.enabled
-          ? rec.ready
-            ? `Hotkey ${rec.hotkey || "F8"} · hardware capture ready`
-            : `Hotkey ${rec.hotkey || "F8"} · encoder unavailable`
-          : `Hotkey ${rec.hotkey || "F8"} saves a telemetry bookmark`;
-        setText("recording-detail", detail);
-      }
-    }
+    if (recordingCard) recordingCard.hidden = true;
     const hint = $("hotkey-hint");
     if (hint) {
       hint.hidden = false;
@@ -846,38 +903,7 @@ function renderIntel(data, match) {
     }
   }
   const panel = $("bandwidth-panel");
-  if (panel) {
-    panel.hidden = !bw;
-    if (bw) {
-      const reason = $("bandwidth-reason");
-      if (reason) {
-        reason.hidden = !bw.reason;
-        reason.textContent = bw.reason || "";
-      }
-      const tbody = $("bandwidth-rows");
-      if (tbody) {
-        tbody.replaceChildren();
-        if (!bw.supported || !(bw.processes || []).length) {
-          const tr = document.createElement("tr");
-          const td = document.createElement("td");
-          td.colSpan = 3;
-          td.textContent = bw.reason || "No per-application samples yet.";
-          tr.append(td);
-          tbody.append(tr);
-        } else {
-          for (const proc of bw.processes) {
-            const tr = document.createElement("tr");
-            for (const value of [proc.name, proc.download, proc.upload]) {
-              const td = document.createElement("td");
-              td.textContent = value;
-              tr.append(td);
-            }
-            tbody.append(tr);
-          }
-        }
-      }
-    }
-  }
+  if (panel) panel.hidden = true;
 }
 
 function renderEvidence(host, ev) {

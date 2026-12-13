@@ -168,27 +168,33 @@ impl CaptureBackend for FfmpegCaptureBackend {
 
         let pattern = ring.join("seg_%03d.mp4");
         let pattern_s = pattern.to_string_lossy().into_owned();
-        let fps = settings.fps.min(60).max(1).to_string();
-        let bitrate = format!("{}k", settings.bitrate_kbps.min(15_000));
+        // Keep capture light — exclusive-fullscreen titles may still flicker; Stop is in the Live UI.
+        let fps = settings.fps.min(30).max(1).to_string();
+        let bitrate = format!("{}k", settings.bitrate_kbps.min(8_000));
         let seg = self.segment_secs.to_string();
         let wrap = self.wrap.to_string();
         let mut cmd = Command::new(&ffmpeg);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-
         #[cfg(windows)]
         {
-            // Desktop capture via GDI. Game-window capture can replace this later.
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            // Desktop GDI grab. Prefer borderless/windowed games; Stop from Live if it interferes.
             cmd.args([
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                "-nostdin",
                 "-y",
                 "-f",
                 "gdigrab",
                 "-framerate",
                 &fps,
+                "-draw_mouse",
+                "0",
                 "-i",
                 "desktop",
                 "-an",
@@ -213,7 +219,7 @@ impl CaptureBackend for FfmpegCaptureBackend {
         }
         #[cfg(not(windows))]
         {
-            let _ = (&pattern, encoder, settings);
+            let _ = (&pattern_s, encoder, settings, fps, bitrate, seg, wrap);
             return Err("FFmpeg desktop capture is Windows-first for now.".into());
         }
 
@@ -264,28 +270,56 @@ impl CaptureBackend for FfmpegCaptureBackend {
             body.push_str(&format!("file '{p}'\n"));
         }
         fs::write(&list, body).map_err(|e| e.to_string())?;
-        let status = Command::new(&ffmpeg)
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                &list_s,
-                "-c",
-                "copy",
-                &out_s,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .status()
+        // Never pipe stderr without reading it — a full pipe deadlocks the UI thread.
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            &list_s,
+            "-c",
+            "copy",
+            &out_s,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
+            .spawn()
             .map_err(|e| format!("FFmpeg concat failed: {e}"))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&list);
+                    return Err("FFmpeg concat timed out".into());
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&list);
+                    return Err(format!("FFmpeg concat failed: {e}"));
+                }
+            }
+        };
         if !status.success() || !out.is_file() {
+            let _ = fs::remove_file(&list);
             return Err("FFmpeg could not assemble the replay clip".into());
         }
         let _ = fs::remove_file(list);
@@ -297,7 +331,6 @@ impl CaptureBackend for FfmpegCaptureBackend {
     }
 
     fn encoder_available(&self) -> bool {
-        // Prefer hardware; never claim ready on silent software-only fallback.
         find_ffmpeg().is_some() && pick_hw_encoder(true).is_ok()
     }
 }
