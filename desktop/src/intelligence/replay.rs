@@ -236,8 +236,14 @@ impl CaptureBackend for NullCaptureBackend {
 
     fn start_rolling(&mut self, _settings: &VideoSettings) -> Result<(), String> {
         self.health.rolling = false;
-        self.health.last_error =
-            Some("Gameplay capture is not enabled. Enable recording in Settings when a backend is available.".into());
+        self.health.last_error = Some(
+            if super::ffmpeg_capture::find_ffmpeg().is_none() {
+                "FFmpeg is not installed (or not on PATH). Install FFmpeg, then restart PacketBoss."
+                    .into()
+            } else {
+                "Gameplay capture backend unavailable.".into()
+            },
+        );
         Err(self.health.last_error.clone().unwrap())
     }
 
@@ -271,6 +277,10 @@ pub struct ReplayController {
     pub clips: Vec<ReplayClipMeta>,
     pub pending_post_until: Option<Stamp>,
     pub last_auto_clip: Option<Stamp>,
+    /// User pressed Stop on Live — don't auto-restart until match ends or they resume.
+    pub user_paused_capture: bool,
+    /// Manual test run outside a live match (Settings/Live "Test capture").
+    pub test_capture: bool,
     capture: Box<dyn CaptureBackend>,
     hotkey_armed: bool,
 }
@@ -284,6 +294,8 @@ impl Default for ReplayController {
             clips: Vec::new(),
             pending_post_until: None,
             last_auto_clip: None,
+            user_paused_capture: false,
+            test_capture: false,
             capture: Box::new(NullCaptureBackend::default()),
             hotkey_armed: true,
         }
@@ -316,12 +328,22 @@ impl ReplayController {
         }
     }
 
-    /// Start/stop rolling desktop capture when match state or video preference changes.
+    /// Start/stop rolling desktop capture when match/test state or video preference changes.
     pub fn sync_capture(&mut self, match_active: bool, workspace: &Path) {
         self.ensure_backend();
         self.video.storage_dir = workspace.join("replays");
         self.video.buffer_secs = self.config.buffer.as_secs().max(30) as u32;
-        let want = self.config.video_enabled && match_active && self.encoder_available();
+        if !self.config.video_enabled {
+            self.test_capture = false;
+            self.user_paused_capture = false;
+        }
+        if !match_active && !self.test_capture {
+            self.user_paused_capture = false;
+        }
+        let want = self.config.video_enabled
+            && (match_active || self.test_capture)
+            && self.encoder_available()
+            && !self.user_paused_capture;
         let rolling = self.capture.health().rolling;
         if want && !rolling {
             if let Err(error) = self.capture.start_rolling(&self.video) {
@@ -331,6 +353,60 @@ impl ReplayController {
         } else if !want && rolling {
             let _ = self.capture.stop_rolling();
         }
+    }
+
+    pub fn start_test_capture(&mut self, workspace: &Path) -> Result<(), String> {
+        if !self.config.video_enabled {
+            return Err("Enable gameplay video capture in Settings first".into());
+        }
+        if super::ffmpeg_capture::find_ffmpeg().is_none() {
+            return Err(
+                "FFmpeg is not installed (or not on PATH). Install FFmpeg, then restart PacketBoss."
+                    .into(),
+            );
+        }
+        self.ensure_backend();
+        if !self.encoder_available() {
+            return Err(self.capture_health().last_error.unwrap_or_else(|| {
+                "No hardware encoder detected (AMF/NVENC/QSV). Update GPU drivers or pick a machine with hardware encode."
+                    .into()
+            }));
+        }
+        self.test_capture = true;
+        self.user_paused_capture = false;
+        self.sync_capture(false, workspace);
+        if self.capture.health().rolling {
+            Ok(())
+        } else {
+            Err(self
+                .capture
+                .health()
+                .last_error
+                .unwrap_or_else(|| "FFmpeg capture did not start".into()))
+        }
+    }
+
+    pub fn stop_capture_user(&mut self) {
+        self.user_paused_capture = true;
+        let _ = self.capture.stop_rolling();
+    }
+
+    pub fn resume_capture_user(&mut self, match_active: bool, workspace: &Path) {
+        self.user_paused_capture = false;
+        if !match_active {
+            self.test_capture = true;
+        }
+        self.sync_capture(match_active, workspace);
+    }
+
+    pub fn end_test_capture(&mut self) {
+        self.test_capture = false;
+        self.user_paused_capture = false;
+        let _ = self.capture.stop_rolling();
+    }
+
+    pub fn capture_rolling(&self) -> bool {
+        self.capture.health().rolling
     }
 
     pub fn load_index(workspace: &Path) -> Vec<ReplayClipMeta> {
@@ -355,6 +431,10 @@ impl ReplayController {
     }
 
     pub fn encoder_available(&self) -> bool {
+        // Hardware alone is not enough — rolling capture needs FFmpeg on PATH.
+        if !super::ffmpeg_capture::FfmpegCaptureBackend::available() {
+            return false;
+        }
         #[cfg(windows)]
         {
             if super::capture_windows::detect_encoders()
@@ -365,6 +445,10 @@ impl ReplayController {
             }
         }
         self.capture.encoder_available()
+    }
+
+    pub fn ffmpeg_installed(&self) -> bool {
+        super::ffmpeg_capture::FfmpegCaptureBackend::available()
     }
 
     pub fn capture_health(&self) -> CaptureHealth {
@@ -405,25 +489,9 @@ impl ReplayController {
             .join(&id);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-        let mut has_video = false;
-        let mut bytes = 0u64;
-        let mut video_url = None;
-        if self.config.video_enabled && self.capture.health().rolling {
-            // Assemble from the rolling pre-buffer only (no UI-thread sleep for post).
-            if let Ok(path) = self.capture.save_clip(
-                self.config.pre_event,
-                Duration::from_secs(0),
-                &dir,
-            ) {
-                bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                has_video = bytes > 0;
-                if has_video {
-                    video_url = Some(format!("/api/replay/{id}/gameplay.mp4"));
-                }
-            }
-        }
-
-        let meta = ReplayClipMeta {
+        // Write telemetry first so Save Replay always produces a bookmark even if
+        // video assembly fails or times out.
+        let mut meta = ReplayClipMeta {
             id: id.clone(),
             session_id: incident.session_id.clone(),
             incident_id: Some(incident.id.clone()),
@@ -441,11 +509,11 @@ impl ReplayController {
                 .or(incident.peaks.server_latency_ms),
             peak_loss_pct: incident.peaks.game_loss_pct,
             protected: false,
-            has_video,
-            bytes,
+            has_video: false,
+            bytes: 0,
             path: dir.display().to_string(),
             overlay_preset: self.config.overlay_preset,
-            video_url,
+            video_url: None,
         };
 
         let bundle = ReplayBundle {
@@ -454,9 +522,41 @@ impl ReplayController {
             incident: Some(incident.clone()),
         };
         write_bundle(&dir, &bundle)?;
-        self.clips.insert(0, meta);
+        self.clips.insert(0, meta.clone());
         let _ = self.save_index(workspace);
-        Ok(bundle)
+
+        if self.config.video_enabled && self.capture.health().rolling {
+            if let Ok(path) = self.capture.save_clip(
+                self.config.pre_event,
+                Duration::from_secs(0),
+                &dir,
+            ) {
+                let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                if bytes > 0 {
+                    meta.has_video = true;
+                    meta.bytes = bytes;
+                    meta.video_url = Some(format!("/api/replay/{id}/gameplay.mp4"));
+                    if let Some(slot) = self.clips.iter_mut().find(|c| c.id == id) {
+                        *slot = meta.clone();
+                    }
+                    let _ = write_bundle(
+                        &dir,
+                        &ReplayBundle {
+                            meta: meta.clone(),
+                            telemetry: bundle.telemetry.clone(),
+                            incident: bundle.incident.clone(),
+                        },
+                    );
+                    let _ = self.save_index(workspace);
+                }
+            }
+        }
+
+        Ok(ReplayBundle {
+            meta,
+            telemetry: bundle.telemetry,
+            incident: bundle.incident,
+        })
     }
 
     pub fn maybe_auto_clip(
@@ -497,6 +597,21 @@ impl ReplayController {
     pub fn find_clip(&self, id: &str) -> Option<&ReplayClipMeta> {
         self.clips.iter().find(|c| c.id == id)
     }
+
+    pub fn clips_for_session(&self, stamp: &str) -> Vec<&ReplayClipMeta> {
+        self.clips
+            .iter()
+            .filter(|clip| clip_belongs_to_session(clip, stamp))
+            .collect()
+    }
+}
+
+pub fn clip_belongs_to_session(clip: &ReplayClipMeta, stamp: &str) -> bool {
+    if clip.session_id.as_deref() == Some(stamp) {
+        return true;
+    }
+    let normalized = clip.path.replace('\\', "/");
+    normalized.contains(&format!("/{stamp}/")) || normalized.ends_with(&format!("/{stamp}"))
 }
 
 fn write_bundle(dir: &Path, bundle: &ReplayBundle) -> Result<(), String> {

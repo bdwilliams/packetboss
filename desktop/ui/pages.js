@@ -211,19 +211,30 @@ function mountSessions(data) {
   );
   const search = field("Search dates, servers, and findings", data.query, { type: "search" });
   const filter = node("div", null, "page-toolbar");
+  const replayFilter = node("label", null, "check-field session-replay-filter");
+  const replayToggle = document.createElement("input");
+  replayToggle.type = "checkbox";
+  replayToggle.checked = Boolean(data.with_replays);
+  replayFilter.append(replayToggle, document.createTextNode(" With replays only"));
   const grid = node("div", null, "session-grid");
   const raw = node("details", null, "sessions-raw");
   const rawRows = node("div");
   raw.append(node("summary", "Raw probe captures"), rawRows);
-  pane.append(search.wrapper, filter, grid, raw);
+  pane.append(search.wrapper, replayFilter, filter, grid, raw);
+  const pushFilter = (endpoint) => {
+    post("filter-sessions", {
+      query: search.control.value,
+      endpoint: endpoint === undefined ? pageData.endpoint : endpoint,
+      with_replays: replayToggle.checked,
+    });
+    if (typeof pollSoon === "function") pollSoon();
+  };
   search.control.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      post("filter-sessions", { query: search.control.value, endpoint: pageData.endpoint });
-      if (typeof pollSoon === "function") pollSoon();
-    }, 240);
+    searchTimer = setTimeout(() => pushFilter(), 240);
   });
-  pageParts = { mode, search, filter, grid, raw, rawRows };
+  replayToggle.addEventListener("change", () => pushFilter());
+  pageParts = { mode, search, filter, replayToggle, grid, raw, rawRows };
 }
 
 function sessionGridCard(row) {
@@ -245,6 +256,12 @@ function sessionGridCard(row) {
     node("div", row.headline || row.outcome || "No major findings", "session-card-headline"),
   );
   const badges = node("div", null, "session-card-badges");
+  if (row.has_replay) {
+    const label = row.has_video_replay
+      ? `Replay ×${row.replay_count || 1} · video`
+      : `Replay ×${row.replay_count || 1}`;
+    badges.append(node("span", label, "badge replay"));
+  }
   if (row.game_loss_events > 0) badges.append(node("span", `Game loss ×${row.game_loss_events}`, "badge warn"));
   if (row.probe_loss_events > 0) badges.append(node("span", `Probe burst ×${row.probe_loss_events}`, "badge high"));
   if (row.visits > 1) badges.append(node("span", `${row.visits} visits`, "badge"));
@@ -284,6 +301,31 @@ function renderSessionDetail(entry) {
   if (entry.endpoint) actions.push(action("Server details", "open-server", { endpoint: entry.endpoint }));
   actions.push(action("Copy ISP report", "export-report", { copy: true }));
   children.push(toolbar(...actions));
+  const clips = entry.replays || [];
+  if (clips.length) {
+    children.push(node("h3", "Replays"));
+    const playerHost = node("div", null, "session-replay-player");
+    const list = node("div", null, "session-replay-list");
+    for (const clip of clips) {
+      const item = node("button", null, "session-replay-item");
+      item.type = "button";
+      const bits = [
+        clip.classification || "bookmark",
+        clip.severity || "",
+        clip.has_video ? "video" : "telemetry",
+      ].filter(Boolean);
+      item.append(node("strong", bits.join(" · ")));
+      if (clip.created) item.append(node("span", clip.created, "muted"));
+      item.addEventListener("click", () => {
+        list.querySelectorAll(".session-replay-item").forEach((el) => el.classList.remove("selected"));
+        item.classList.add("selected");
+        mountSessionReplayPlayer(playerHost, clip);
+      });
+      list.append(item);
+    }
+    playerHost.append(node("p", "Select a replay clip to review.", "muted"));
+    children.push(list, playerHost);
+  }
   const timeline = review.timeline || [];
   children.push(node("h3", "Match timeline"));
   if (!timeline.length) {
@@ -362,16 +404,33 @@ function renderSessions(data) {
     return;
   }
 
-  const { search, filter, grid, raw, rawRows } = pageParts;
+  const { search, filter, replayToggle, grid, raw, rawRows } = pageParts;
+  if (replayToggle && document.activeElement !== replayToggle) {
+    replayToggle.checked = Boolean(data.with_replays);
+  }
   update(filter, data.endpoint, (endpoint) => endpoint ? [
     node("span", `Filtered to ${endpoint}`, "status-accent"),
     button("Show all servers", () => {
-      post("filter-sessions", { query: search.control.value, endpoint: null });
+      post("filter-sessions", {
+        query: search.control.value,
+        endpoint: null,
+        with_replays: replayToggle?.checked || false,
+      });
       if (typeof pollSoon === "function") pollSoon();
     }),
   ] : []);
   update(grid, data.rows || [], (rows) => {
-    if (!rows.length) return [node("p", "No sessions match this filter.", "muted")];
+    if (!rows.length) {
+      return [
+        node(
+          "p",
+          data.with_replays
+            ? "No sessions with saved replays match this filter."
+            : "No sessions match this filter.",
+          "muted"
+        ),
+      ];
+    }
     return rows.map((row) => sessionGridCard(row));
   });
   raw.hidden = Boolean(data.endpoint);
@@ -452,6 +511,18 @@ function mountSettings(data) {
   const test = button("Test targets", () => targets(true));
   const suggest = action("Suggest ISP hops", "suggest-hops");
   const pathStatus = node("p", null, "muted");
+  const link = section(pane, "Link capacity");
+  const speedtest = button("Run speedtest", () => {
+    post("run-speedtest");
+    if (typeof pollSoon === "function") pollSoon();
+  });
+  const speedtestStatus = node("p", null, "muted");
+  const speedtestNote = node(
+    "p",
+    "One-shot Cloudflare WAN test (~20 MB down). Use away from a match. This measures ISP capacity, not game UDP path health.",
+    "muted",
+  );
+  link.append(toolbar(speedtest), speedtestStatus, speedtestNote);
   const wizardHost = node("div");
   const updateStatus = node("p", null, "muted");
   prefs.append(
@@ -475,7 +546,7 @@ function mountSettings(data) {
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
   pageParts = { requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
-    buildInfo, intelNote, updateStatus, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
+    buildInfo, intelNote, updateStatus, speedtest, speedtestStatus, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
 }
 
 function renderSettings(data) {
@@ -521,11 +592,20 @@ function renderSettings(data) {
     state.updateStatus.textContent = data.update_status || "";
     state.updateStatus.hidden = !data.update_status;
   }
+  if (state.speedtestStatus) {
+    state.speedtestStatus.textContent = data.speedtest_status || "";
+  }
+  if (state.speedtest) {
+    state.speedtest.disabled = Boolean(data.speedtest_busy);
+    if (!data.speedtest_busy) clearBusy(state.speedtest);
+  }
   if (state.intelNote && data.intelligence) {
     const intel = data.intelligence;
     const encoder = intel.encoder ? ` · ${intel.encoder}` : "";
+    const ffmpeg = intel.ffmpeg_available ? "FFmpeg found" : "FFmpeg missing";
+    const readiness = intel.readiness ? ` ${intel.readiness}` : "";
     state.intelNote.textContent =
-      `${intel.note || ""} Hotkey ${intel.hotkey || "F8"}${encoder}. Pre ${intel.pre_event_secs || 30}s / post ${intel.post_event_secs || 15}s.`;
+      `${intel.note || ""}${readiness} ${ffmpeg}${encoder}. Hotkey ${intel.hotkey || "F8"}. Pre ${intel.pre_event_secs || 30}s / post ${intel.post_event_secs || 15}s.`;
   }
   renderDiagnostics(state.diagnostics, data);
   renderRouterWizard(state, data.wizard);
@@ -812,7 +892,9 @@ function renderDetails(data) {
 
 function leavePage() {
   if (!currentPage) return;
-  if (currentPage === "replays") stopReplayOverlay();
+  if (currentPage === "sessions" || currentPage === "replays" || currentPage === "map") {
+    stopReplayOverlay();
+  }
   clearTimeout(searchTimer);
   currentPage = "";
   pageParts = null;
@@ -961,16 +1043,53 @@ function pathStat(label, value) {
   return card;
 }
 
-function mountReplays() {
-  title("Replays");
-  pageParts = {
-    note: section(pane),
-    player: section(pane, "Player"),
-    gallery: section(pane, "Clips"),
-    selectedId: null,
-    telemetry: null,
-    overlayTimer: null,
-  };
+function mountSessionReplayPlayer(host, clip) {
+  stopReplayOverlay();
+  host.replaceChildren();
+  const stage = node("div", null, "replay-player");
+  const overlay = node("div", null, "replay-overlay");
+  overlay.dataset.preset = clip.overlay_preset || "network";
+  if (clip.has_video && clip.video_url) {
+    const video = document.createElement("video");
+    video.className = "replay-video";
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    video.src = clip.video_url;
+    stage.append(video, overlay);
+    host.append(stage);
+    fetch(clip.telemetry_url || `/api/replay/${clip.id}/telemetry.json`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then((telemetry) => {
+        const tick = () => {
+          const sample = sampleAtTime(telemetry, video.currentTime || 0);
+          renderOverlayHud(overlay, sample, overlay.dataset.preset);
+        };
+        video.addEventListener("timeupdate", tick);
+        video.addEventListener("play", () => {
+          stopReplayOverlay();
+          if (!pageParts) pageParts = {};
+          pageParts.overlayTimer = setInterval(tick, 200);
+        });
+        video.addEventListener("pause", stopReplayOverlay);
+        video.addEventListener("ended", stopReplayOverlay);
+        tick();
+      })
+      .catch(() => renderOverlayHud(overlay, null, overlay.dataset.preset));
+  } else {
+    stage.append(
+      node("div", "Telemetry bookmark (no gameplay video on this clip).", "replay-video-empty"),
+      overlay
+    );
+    host.append(stage);
+    fetch(clip.telemetry_url || `/api/replay/${clip.id}/telemetry.json`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then((telemetry) => {
+        const mid = telemetry[Math.floor(telemetry.length / 2)] || telemetry[0] || null;
+        renderOverlayHud(overlay, mid, overlay.dataset.preset);
+      })
+      .catch(() => renderOverlayHud(overlay, null, overlay.dataset.preset));
+  }
 }
 
 function stopReplayOverlay() {
@@ -1031,152 +1150,6 @@ function renderOverlayHud(overlay, sample, preset) {
   }
 }
 
-async function openReplayPlayer(clip, data) {
-  stopReplayOverlay();
-  pageParts.selectedId = clip.id;
-  pageParts.mountedPlayerId = clip.id;
-  const player = pageParts.player;
-  player.replaceChildren(node("h2", "Player"));
-  const stage = node("div", null, "replay-player");
-  const overlay = node("div", null, "replay-overlay");
-  overlay.dataset.preset = clip.overlay_preset || data.overlay_preset || "network";
-
-  if (clip.has_video && clip.video_url) {
-    const video = document.createElement("video");
-    video.className = "replay-video";
-    video.controls = true;
-    video.playsInline = true;
-    video.preload = "metadata";
-    video.src = clip.video_url;
-    stage.append(video, overlay);
-    player.append(stage);
-    player.append(
-      node(
-        "p",
-        `${clip.classification || "clip"} · ${clip.severity || ""} · overlay ${overlay.dataset.preset}`,
-        "muted"
-      )
-    );
-
-    let telemetry = pageParts.telemetry;
-    if (!telemetry || pageParts.telemetryClipId !== clip.id) {
-      try {
-        const res = await fetch(clip.telemetry_url || `/api/replay/${clip.id}/telemetry.json`);
-        telemetry = res.ok ? await res.json() : [];
-      } catch {
-        telemetry = [];
-      }
-      pageParts.telemetry = telemetry;
-      pageParts.telemetryClipId = clip.id;
-    }
-
-    const tick = () => {
-      if (currentPage !== "replays") {
-        stopReplayOverlay();
-        return;
-      }
-      const sample = sampleAtTime(telemetry, video.currentTime || 0);
-      renderOverlayHud(overlay, sample, overlay.dataset.preset);
-    };
-    video.addEventListener("timeupdate", tick);
-    video.addEventListener("play", () => {
-      stopReplayOverlay();
-      pageParts.overlayTimer = setInterval(tick, 200);
-    });
-    video.addEventListener("pause", stopReplayOverlay);
-    video.addEventListener("ended", stopReplayOverlay);
-    tick();
-  } else {
-    stage.append(node("div", "Telemetry-only bookmark (no gameplay video).", "replay-video-empty"), overlay);
-    player.append(stage);
-    try {
-      const res = await fetch(clip.telemetry_url || `/api/replay/${clip.id}/telemetry.json`);
-      const telemetry = res.ok ? await res.json() : [];
-      pageParts.telemetry = telemetry;
-      pageParts.telemetryClipId = clip.id;
-      const mid = telemetry[Math.floor(telemetry.length / 2)] || telemetry[0] || null;
-      renderOverlayHud(overlay, mid, overlay.dataset.preset);
-    } catch {
-      renderOverlayHud(overlay, null, overlay.dataset.preset);
-    }
-  }
-}
-
-function renderReplays(data) {
-  const note = pageParts.note;
-  note.replaceChildren();
-  const statusBits = [];
-  if (data.rolling) statusBits.push("video buffer rolling");
-  else if (data.video_enabled) statusBits.push(data.recording_ready ? "capture ready" : "waiting for encoder/match");
-  if (data.encoder) statusBits.push(data.encoder);
-  note.append(
-    node(
-      "p",
-      data.note ||
-        `Hotkey ${data.hotkey || "F8"} bookmarks the rolling window. Video capture stays opt-in.`
-    )
-  );
-  if (statusBits.length) {
-    note.append(node("p", statusBits.join(" · "), "muted"));
-  }
-
-  const clips = data.clips || [];
-  if (pageParts.selectedId) {
-    const selected = clips.find((c) => c.id === pageParts.selectedId);
-    if (!selected) {
-      stopReplayOverlay();
-      pageParts.player.replaceChildren(node("h2", "Player"), node("p", "Select a clip to review.", "muted"));
-      pageParts.selectedId = null;
-      pageParts.mountedPlayerId = null;
-    } else if (pageParts.mountedPlayerId !== selected.id) {
-      openReplayPlayer(selected, data);
-      pageParts.mountedPlayerId = selected.id;
-    }
-  } else if (!pageParts.player.querySelector(".replay-player")) {
-    pageParts.player.replaceChildren(node("h2", "Player"), node("p", "Select a clip to review.", "muted"));
-  }
-
-  const gallery = pageParts.gallery;
-  gallery.replaceChildren(node("h2", "Clips"));
-  if (!clips.length) {
-    gallery.append(node("p", "No replay bookmarks yet. Use Save Replay or F8 during a match."));
-    return;
-  }
-  const grid = node("div", null, "replay-gallery");
-  for (const clip of clips) {
-    const card = node("article", null, "replay-card");
-    if (clip.id === pageParts.selectedId) card.classList.add("selected");
-    card.tabIndex = 0;
-    card.setAttribute("role", "button");
-    card.append(node("div", clip.game || "Unknown game", "replay-game"));
-    card.append(
-      node(
-        "div",
-        `${clip.classification || "bookmark"} · ${clip.severity || "unknown"}`,
-        "replay-meta"
-      )
-    );
-    const stats = [];
-    if (clip.peak_loss_pct != null) stats.push(`Loss ${Number(clip.peak_loss_pct).toFixed(1)}%`);
-    if (clip.peak_latency_ms != null) stats.push(`Ping ${Math.round(clip.peak_latency_ms)} ms`);
-    if (clip.duration_secs != null) stats.push(`${Math.round(clip.duration_secs)}s`);
-    if (clip.has_video) stats.push("Video");
-    if (clip.protected) stats.push("Protected");
-    card.append(node("div", stats.join(" · ") || "Telemetry only", "replay-stats"));
-    if (clip.created) card.append(node("div", clip.created, "replay-date"));
-    const open = () => openReplayPlayer(clip, data);
-    card.addEventListener("click", open);
-    card.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        open();
-      }
-    });
-    grid.append(card);
-  }
-  gallery.append(grid);
-}
-
 function renderPage(name, data) {
   pageData = data;
   if (currentPage !== name) {
@@ -1188,10 +1161,8 @@ function renderPage(name, data) {
     switch (name) {
       case "sessions":
       case "map":
-        mountSessions(data);
-        break;
       case "replays":
-        mountReplays();
+        mountSessions(data);
         break;
       case "path-health": mountPathHealth(data || {}); break;
       case "settings": mountSettings(data); break;
@@ -1205,10 +1176,8 @@ function renderPage(name, data) {
   switch (name) {
     case "sessions":
     case "map":
-      renderSessions(data);
-      break;
     case "replays":
-      renderReplays(data || {});
+      renderSessions(data);
       break;
     case "path-health": renderPathHealth(data || {}); break;
     case "settings": renderSettings(data); break;

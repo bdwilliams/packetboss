@@ -112,7 +112,10 @@ public static class OverlayWindow {
         $phase = Overlay-Phase $text
         if ($foreground -and $phase -ne '') { [Console]::WriteLine("PHASE|" + $phase) }
         $latency = [regex]::Match($text, '(?i)\b(?:PING|SERVER\s+LATENCY)\s*[:|]?\s*(\d{1,4}(?:[.,]\d+)?)\s*MS\b')
+        # Ping / packet loss drive match detection — keep that path identical to the
+        # pre-FPS worker, then best-effort FPS/VRAM without blocking SAMPLE.
         $loss = Parse-Loss $text
+        $words = $null
         if ($loss -eq '') {
             $words = @($result.Lines | ForEach-Object { $_.Words } | Sort-Object { $_.BoundingRect.X })
             foreach ($packet in $words) {
@@ -143,7 +146,54 @@ public static class OverlayWindow {
         if ($loss -eq '') {
             $loss = Read-LossCrop $image 0 0 ([Math]::Min(640, $image.Width)) ([Math]::Min(26, $image.Height)) 70
         }
-        [Console]::WriteLine("SAMPLE|" + $latency.Groups[1].Value + "|" + $loss)
+        $fpsValue = ''
+        $vramValue = ''
+        try {
+            # Prefer geometry near the FPS label so we don't steal CPU/GPU/ping digits.
+            if ($null -eq $words) {
+                $words = @($result.Lines | ForEach-Object { $_.Words } | Sort-Object { $_.BoundingRect.X })
+            }
+            foreach ($fpsWord in $words) {
+                if ($fpsWord.Text -notmatch '^(?i)FPS[:|]?$') { continue }
+                $box = $fpsWord.BoundingRect
+                $near = $words | Where-Object {
+                    $_.Text -match '^\d{1,4}(?:[.,]\d+)?$' -and
+                    [Math]::Abs(($_.BoundingRect.Y + $_.BoundingRect.Height / 2) - ($box.Y + $box.Height / 2)) -le ($box.Height * 1.6) -and
+                    (
+                        ($_.BoundingRect.X -ge ($box.X + $box.Width - 2) -and $_.BoundingRect.X -le ($box.X + $box.Width + $box.Height * 4)) -or
+                        ($_.BoundingRect.X + $_.BoundingRect.Width -le ($box.X + 2) -and ($box.X - ($_.BoundingRect.X + $_.BoundingRect.Width)) -le ($box.Height * 4))
+                    )
+                } | Sort-Object {
+                    [Math]::Abs(($_.BoundingRect.X + $_.BoundingRect.Width / 2) - ($box.X + $box.Width / 2))
+                } | Select-Object -First 1
+                if ($null -ne $near) {
+                    $candidate = [double]($near.Text -replace ',', '.')
+                    # Instantaneous CoD FPS is usually 20–400; reject tiny HUD noise.
+                    if ($candidate -ge 20 -and $candidate -le 400) {
+                        $fpsValue = $near.Text
+                        break
+                    }
+                }
+            }
+            if ($fpsValue -eq '') {
+                $fps = [regex]::Match($text, '(?i)(?:\bFPS\s*[:|]?\s*(\d{2,3}(?:[.,]\d+)?)|(\d{2,3}(?:[.,]\d+)?)\s*FPS\b)')
+                if ($fps.Success) {
+                    $fpsValue = if ($fps.Groups[1].Success) { $fps.Groups[1].Value } else { $fps.Groups[2].Value }
+                }
+            }
+            $vramPct = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*%')
+            $vramGb = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:GB|G)\b')
+            if ($vramPct.Success) {
+                $vramValue = ($vramPct.Groups[1].Value -replace ',', '.') + '%'
+            } elseif ($vramGb.Success) {
+                $vramValue = ($vramGb.Groups[1].Value -replace ',', '.') + 'GB'
+            }
+        } catch {
+            $fpsValue = ''
+            $vramValue = ''
+        }
+        [Console]::WriteLine("SAMPLE|" + $latency.Groups[1].Value + "|" + $loss + "|" + $fpsValue + "|" + $vramValue)
+        # Match end still keys off ping/loss HUD only — FPS overlays stay on in lobbies.
         if ($foreground -and !$latency.Success -and $loss -eq '') {
             [Console]::WriteLine('HUD_ABSENT')
         }
@@ -163,10 +213,10 @@ public static class OverlayWindow {
         $font = [Drawing.Font]::new('Arial', 32)
         try {
             $graphics.Clear([Drawing.Color]::Black)
-            $graphics.DrawString('SERVER LATENCY: 42 MS    PACKET LOSS: 24 %', $font, [Drawing.Brushes]::White, 5, 5)
+            $graphics.DrawString('SERVER LATENCY: 42 MS    PACKET LOSS: 24 %    FPS 120    VRAM USAGE 48 %', $font, [Drawing.Brushes]::White, 5, 5)
             Read-Overlay $image
             $graphics.Clear([Drawing.Color]::Black)
-            $graphics.DrawString('PING: 57 MS    PACKET LOSS: 24 %', $font, [Drawing.Brushes]::White, 5, 5)
+            $graphics.DrawString('PING: 57 MS    PACKET LOSS: 24 %    FPS: 90    VRAM USAGE: 6.5 GB', $font, [Drawing.Brushes]::White, 5, 5)
             Read-Overlay $image
             $graphics.Clear([Drawing.Color]::Black)
             $graphics.DrawString('INPUT LATENCY: 15 MS    PACKET LOSS: 24 %', $font, [Drawing.Brushes]::White, 5, 5)
@@ -188,6 +238,7 @@ public static class OverlayWindow {
             if ($window -ne [IntPtr]::Zero -and [OverlayWindow]::GetClientRect($window, [ref]$rect) -and
                 [OverlayWindow]::ClientToScreen($window, [ref]$origin) -and $rect.R -gt 0 -and $rect.B -gt 0) {
                 $width = [Math]::Min($rect.R, $engineType::MaxImageDimension)
+                # Keep the original top-row crop — taller strips hurt ping/loss OCR and match detect.
                 $height = [Math]::Min(160, [Math]::Max(48, [int]($rect.B * 0.075)))
                 $image = [Drawing.Bitmap]::new($width, $height)
                 try {
@@ -197,7 +248,7 @@ public static class OverlayWindow {
                     } finally { $graphics.Dispose() }
                     Read-Overlay $image ($window -eq [OverlayWindow]::GetForegroundWindow())
                 } catch {
-                    [Console]::WriteLine('SAMPLE||')
+                    [Console]::WriteLine('SAMPLE||||')
                 } finally { $image.Dispose() }
             }
         }

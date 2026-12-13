@@ -296,11 +296,20 @@ impl SystemSnapshot {
                 "green"
             }
         };
-        let detail = if self.notes.is_empty() {
-            None
-        } else {
-            Some(self.notes.join(" · "))
-        };
+        // Live strip stays glanceable — prefer game-vs-system notes, then thermal/pressure.
+        let detail = self
+            .notes
+            .iter()
+            .find(|note| {
+                let lower = note.to_ascii_lowercase();
+                lower.contains("game gpu")
+                    || lower.contains("system gpu")
+                    || lower.contains("throttl")
+                    || lower.contains("thermal")
+                    || lower.contains("power limit")
+                    || lower.contains("pressure")
+            })
+            .cloned();
         SystemHealthStrip {
             fps: fmt(&self.frames.fps, 0),
             frame_time: fmt(&self.frames.frame_time_ms, 1),
@@ -332,11 +341,33 @@ pub struct SystemPerfMonitor {
     self_prev: Option<(u64, u64, Instant)>,
     overhead_ms: VecDeque<f64>,
     match_active: bool,
+    /// Prefer CoD HUD OCR for FPS / game VRAM when fresh.
+    game_fps: Option<f64>,
+    game_vram_pct: Option<f64>,
+    game_vram_mb: Option<f64>,
+    game_pid: Option<u32>,
+    #[cfg(windows)]
+    pdh: Option<windows_pdh::PdhSamplers>,
 }
 
 impl SystemPerfMonitor {
     pub fn set_match_active(&mut self, active: bool) {
         self.match_active = active;
+    }
+
+    pub fn set_game_pid(&mut self, pid: Option<u32>) {
+        self.game_pid = pid;
+    }
+
+    pub fn set_game_overlay(
+        &mut self,
+        fps: Option<f64>,
+        vram_pct: Option<f64>,
+        vram_mb: Option<f64>,
+    ) {
+        self.game_fps = fps;
+        self.game_vram_pct = vram_pct;
+        self.game_vram_mb = vram_mb;
     }
 
     pub fn snapshot(&self) -> &SystemSnapshot {
@@ -373,10 +404,6 @@ impl SystemPerfMonitor {
 
 fn sample_system(monitor: &mut SystemPerfMonitor) -> SystemSnapshot {
     let mut snap = SystemSnapshot::default();
-    snap.notes.push(
-        "Frame/GPU vendor telemetry requires PresentMon/ADLX/NVML backends when enabled."
-            .into(),
-    );
 
     #[cfg(windows)]
     {
@@ -393,15 +420,14 @@ fn sample_system(monitor: &mut SystemPerfMonitor) -> SystemSnapshot {
             .push("System collectors prioritize Windows first.".into());
     }
 
-    // Frame and GPU backends are optional integrations — stay honest.
     if !snap.frames.fps.available {
         snap.frames.fps = MetricSample::unavailable(
             "fps",
-            "PresentMon / frame presentation telemetry not connected",
+            "Enable CoD HUD FPS (or RTSS) for Live strip FPS",
         );
         snap.frames.frame_time_ms = MetricSample::unavailable(
             "ms",
-            "Per-frame times unavailable without a presentation backend",
+            "Frame time derives from CoD OCR FPS or RTSS",
         );
         snap.frames.avg_fps = snap.frames.fps.clone();
         snap.frames.low_1pct =
@@ -410,21 +436,16 @@ fn sample_system(monitor: &mut SystemPerfMonitor) -> SystemSnapshot {
             MetricSample::unavailable("fps", "0.1% lows require frame-time history");
     }
     if !snap.gpu.engine_pct.available {
-        snap.gpu.engine_pct = MetricSample::unavailable(
-            "%",
-            "GPU engine % needs ADLX / NVML / Intel telemetry",
-        );
+        snap.gpu.engine_pct =
+            MetricSample::unavailable("%", "GPU engine counters unavailable on this system");
+    }
+    if !snap.gpu.vram_pressure_pct.available {
         snap.gpu.vram_pressure_pct =
-            MetricSample::unavailable("%", "VRAM budget needs DXGI / vendor APIs");
-        snap.gpu.temp_c = MetricSample::unavailable("C", "GPU temperature unavailable");
-        snap.gpu.encoder_pct =
-            MetricSample::unavailable("%", "Encoder utilization unavailable");
+            MetricSample::unavailable("%", "VRAM usage counters unavailable on this system");
     }
     if !snap.storage.active_pct.available {
         snap.storage.active_pct =
-            MetricSample::unavailable("%", "Disk active time not sampled yet");
-        snap.storage.latency_ms =
-            MetricSample::unavailable("ms", "Disk latency not sampled yet");
+            MetricSample::unavailable("%", "Disk active-time counter unavailable");
     }
     if monitor
         .last_idle_tick
@@ -453,12 +474,9 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
         "C",
         "CPU temperature needs ADLX / LibreHardwareMonitor / WMI",
     );
-    snap.cpu.power_w =
-        MetricSample::unavailable("W", "CPU power needs vendor telemetry");
-    snap.cpu.throttling =
-        MetricSample::unavailable("", "Throttling indicators not connected");
-    snap.cpu.clock_mhz =
-        MetricSample::unavailable("MHz", "Effective clocks not sampled yet");
+    snap.cpu.power_w = MetricSample::unavailable("W", "CPU power needs vendor telemetry");
+    snap.cpu.throttling = MetricSample::unavailable("", "Throttling indicators not connected");
+    snap.cpu.clock_mhz = MetricSample::unavailable("MHz", "Effective clocks not sampled yet");
 
     if let Some((used_pct, avail_mb, commit_mb, limit_mb, pb_mb)) = sample_memory() {
         snap.memory.used_pct = MetricSample::measured(used_pct, "%", "GlobalMemoryStatusEx");
@@ -474,6 +492,95 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
             MetricSample::unavailable("/s", "Hard page faults not sampled yet");
     }
 
+    if monitor.pdh.is_none() {
+        monitor.pdh = windows_pdh::PdhSamplers::open();
+    }
+    let mut system_gpu = None;
+    let mut game_gpu = None;
+    if let Some(pdh) = monitor.pdh.as_mut() {
+        if let Some(sample) = pdh.sample(monitor.game_pid) {
+            snap.backends.push("windows-pdh".into());
+            system_gpu = sample.system_gpu_pct;
+            game_gpu = sample.game_gpu_pct;
+            // Strip prefers game GPU when CoD is attributed; keep system in notes.
+            if let Some(gpu) = game_gpu.or(system_gpu) {
+                let source = if game_gpu.is_some() {
+                    "PDH GPU Engine (game)"
+                } else {
+                    "PDH GPU Engine (system)"
+                };
+                snap.gpu.engine_pct = MetricSample::measured(gpu, "%", source);
+            }
+            if let Some(used_mb) = sample.vram_used_mb {
+                snap.gpu.vram_used_mb =
+                    MetricSample::measured(used_mb, "MB", "PDH GPU Adapter Memory");
+                let budget = sample
+                    .vram_budget_mb
+                    .or_else(gpu_dedicated_budget_mb)
+                    .filter(|v| *v > 0.0);
+                if let Some(budget) = budget {
+                    snap.gpu.vram_budget_mb =
+                        MetricSample::measured(budget, "MB", "display adapter registry");
+                    let pressure = (used_mb / budget * 100.0).clamp(0.0, 100.0);
+                    snap.gpu.vram_pressure_pct =
+                        MetricSample::measured(pressure, "%", "PDH + adapter budget");
+                }
+            }
+            if let Some(disk) = sample.disk_active_pct {
+                snap.storage.active_pct =
+                    MetricSample::measured(disk, "%", "PDH PhysicalDisk");
+            }
+            if let Some(latency) = sample.disk_latency_ms {
+                snap.storage.latency_ms =
+                    MetricSample::measured(latency, "ms", "PDH PhysicalDisk");
+            }
+        }
+    }
+
+    // CoD top-bar OCR wins for FPS / game VRAM when present.
+    if let Some(fps) = monitor.game_fps.filter(|v| *v >= 1.0) {
+        snap.backends.push("cod-ocr-fps".into());
+        snap.frames.fps = MetricSample::measured(fps, "fps", "CoD OCR");
+        snap.frames.avg_fps = snap.frames.fps.clone();
+        // Derived instantaneous frame time from OCR FPS (milliseconds).
+        snap.frames.frame_time_ms =
+            MetricSample::measured(1000.0 / fps, "ms", "CoD OCR");
+    } else if let Some((fps, frame_ms)) = sample_rtss_fps() {
+        snap.backends.push("rtss-shared-memory".into());
+        snap.frames.fps = MetricSample::measured(fps, "fps", "RTSS");
+        snap.frames.avg_fps = snap.frames.fps.clone();
+        snap.frames.frame_time_ms = MetricSample::measured(frame_ms, "ms", "RTSS");
+    }
+
+    if let Some(pct) = monitor.game_vram_pct {
+        snap.backends.push("cod-ocr-vram".into());
+        snap.gpu.vram_pressure_pct = MetricSample::measured(pct, "%", "CoD OCR VRAM USAGE");
+    } else if let (Some(used_mb), Some(budget)) = (
+        monitor.game_vram_mb,
+        snap.gpu.vram_budget_mb.value.or_else(gpu_dedicated_budget_mb),
+    ) {
+        if budget > 0.0 {
+            let pressure = (used_mb / budget * 100.0).clamp(0.0, 100.0);
+            snap.gpu.vram_used_mb = MetricSample::measured(used_mb, "MB", "CoD OCR VRAM USAGE");
+            snap.gpu.vram_pressure_pct =
+                MetricSample::measured(pressure, "%", "CoD OCR VRAM USAGE");
+        }
+    }
+
+    match (game_gpu, system_gpu) {
+        (Some(game), Some(system)) => {
+            snap.notes.push(format!(
+                "Game GPU {game:.0}% · System GPU {system:.0}%"
+            ));
+        }
+        (Some(game), None) => snap.notes.push(format!("Game GPU {game:.0}%")),
+        (None, Some(system)) => snap.notes.push(format!("System GPU {system:.0}%")),
+        _ => {}
+    }
+
+    snap.gpu.temp_c = MetricSample::unavailable("C", "GPU temperature needs vendor telemetry");
+    snap.gpu.encoder_pct =
+        MetricSample::unavailable("%", "Encoder utilization reported by capture backend");
     snap.adapter.download_mbps =
         MetricSample::unavailable("Mbps", "Adapter throughput shared with bandwidth monitor");
     snap.adapter.upload_mbps =
@@ -484,7 +591,6 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
     snap.adapter.drops = MetricSample::unavailable("", "Dropped packets not sampled yet");
     snap.adapter.wifi_signal_pct =
         MetricSample::unavailable("%", "Wi-Fi signal quality not sampled yet");
-
     snap.self_metrics.encoder_pct =
         MetricSample::unavailable("%", "Encoder utilization reported by capture backend");
     snap.self_metrics.dropped_frames =
@@ -612,6 +718,435 @@ fn working_set_mb() -> Option<f64> {
     // Report availability via GlobalMemoryStatusEx path only.
     let _ = ();
     None
+}
+
+#[cfg(windows)]
+fn gpu_dedicated_budget_mb() -> Option<f64> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+
+    let path: Vec<u16> = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut class_key = std::ptr::null_mut();
+    let open = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
+            0,
+            KEY_READ,
+            &mut class_key,
+        )
+    };
+    if open != 0 {
+        return None;
+    }
+    let mut best = 0u64;
+    for index in 0..32u32 {
+        let mut name = [0u16; 32];
+        let mut name_len = name.len() as u32;
+        let status = unsafe {
+            RegEnumKeyExW(
+                class_key,
+                index,
+                name.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            break;
+        }
+        let mut sub = std::ptr::null_mut();
+        if unsafe { RegOpenKeyExW(class_key, name.as_ptr(), 0, KEY_READ, &mut sub) } != 0 {
+            continue;
+        }
+        let value_name: Vec<u16> = "HardwareInformation.qwMemorySize"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut data = [0u8; 8];
+        let mut data_len = data.len() as u32;
+        let mut kind = 0u32;
+        let query = unsafe {
+            RegQueryValueExW(
+                sub,
+                value_name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                data.as_mut_ptr(),
+                &mut data_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(sub);
+        }
+        if query == 0 && data_len >= 8 {
+            let bytes = u64::from_le_bytes(data);
+            if bytes > best {
+                best = bytes;
+            }
+        }
+    }
+    unsafe {
+        RegCloseKey(class_key);
+    }
+    if best == 0 {
+        None
+    } else {
+        Some(best as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Best-effort game FPS from RivaTuner Statistics Server shared memory (MSI Afterburner).
+#[cfg(windows)]
+fn sample_rtss_fps() -> Option<(f64, f64)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Memory::{
+        MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
+    };
+
+    let name: Vec<u16> = "RTSSSharedMemoryV2".encode_utf16().chain([0]).collect();
+    let mapping: HANDLE = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr()) };
+    if mapping.is_null() {
+        return None;
+    }
+    let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) };
+    if view.Value.is_null() {
+        unsafe {
+            CloseHandle(mapping);
+        }
+        return None;
+    }
+    let result = unsafe { read_rtss_fps(view.Value as *const u8) };
+    unsafe {
+        UnmapViewOfFile(view);
+        CloseHandle(mapping);
+    }
+    result
+}
+
+#[cfg(windows)]
+unsafe fn read_rtss_fps(base: *const u8) -> Option<(f64, f64)> {
+    // RTSSSharedMemory layout (v2.x): signature, version, app entry size/offset/count…
+    if base.is_null() {
+        return None;
+    }
+    let signature = std::ptr::read_unaligned(base as *const u32);
+    // 'RTSS' or 'SDTS' (byte-reversed on some builds)
+    if signature != 0x5254_5353 && signature != 0x5353_5452 {
+        return None;
+    }
+    let version = std::ptr::read_unaligned(base.add(4) as *const u32);
+    if version < 0x0002_0000 {
+        return None;
+    }
+    let entry_size = std::ptr::read_unaligned(base.add(8) as *const u32) as usize;
+    let entry_arr_offset = std::ptr::read_unaligned(base.add(12) as *const u32) as usize;
+    let entry_arr_size = std::ptr::read_unaligned(base.add(16) as *const u32) as usize;
+    if entry_size == 0 || entry_arr_size == 0 || entry_arr_size > 256 {
+        return None;
+    }
+    let mut best_fps = 0.0f64;
+    for i in 0..entry_arr_size {
+        let entry = base.add(entry_arr_offset + i * entry_size);
+        // DWORD dwProcessID at 0
+        let pid = std::ptr::read_unaligned(entry as *const u32);
+        if pid == 0 {
+            continue;
+        }
+        // float flFramerate around offset 326 in classic layouts; also try 320–340 scan.
+        // Prefer documented 2.1+ layout: after 260 wchar name (520 bytes) + padding.
+        // dwProcessID(4) + name[260 WCHAR]=520 → offset 524 has dwFlags; flFramerate at 532.
+        for offset in [532usize, 528, 536, 324, 328, 320] {
+            if offset + 4 > entry_size {
+                continue;
+            }
+            let fps = std::ptr::read_unaligned(entry.add(offset) as *const f32) as f64;
+            if (1.0..1000.0).contains(&fps) && fps > best_fps {
+                best_fps = fps;
+            }
+        }
+    }
+    if best_fps < 1.0 {
+        None
+    } else {
+        Some((best_fps, 1000.0 / best_fps))
+    }
+}
+
+#[cfg(windows)]
+mod windows_pdh {
+    use windows_sys::Win32::System::Performance::{
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+        PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT, PDH_FMT_COUNTERVALUE,
+        PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE,
+    };
+
+    // windows-sys value (0x800007D2) — not the generic Win32 MORE_DATA code.
+    const PDH_MORE_DATA: u32 = windows_sys::Win32::System::Performance::PDH_MORE_DATA;
+    const PDH_CSTATUS_VALID_DATA: u32 = 0;
+    const PDH_CSTATUS_NEW_DATA: u32 = 1;
+
+    pub struct PdhSample {
+        pub system_gpu_pct: Option<f64>,
+        pub game_gpu_pct: Option<f64>,
+        pub vram_used_mb: Option<f64>,
+        pub vram_budget_mb: Option<f64>,
+        pub disk_active_pct: Option<f64>,
+        pub disk_latency_ms: Option<f64>,
+    }
+
+    pub struct PdhSamplers {
+        query: isize,
+        gpu: isize,
+        vram: isize,
+        disk: isize,
+        disk_latency: isize,
+        primed: bool,
+        last_gpu_read: Option<std::time::Instant>,
+        cached_system_gpu: Option<f64>,
+        cached_game_gpu: Option<f64>,
+    }
+
+    impl PdhSamplers {
+        pub fn open() -> Option<Self> {
+            let mut query = 0isize;
+            if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != 0 {
+                return None;
+            }
+            let gpu = add_counter(query, r"\GPU Engine(*)\Utilization Percentage");
+            let vram = add_counter(query, r"\GPU Adapter Memory(*)\Dedicated Usage");
+            let disk = add_counter(query, r"\PhysicalDisk(_Total)\% Disk Time");
+            let disk_latency = add_counter(query, r"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer");
+            if gpu == 0 && vram == 0 && disk == 0 {
+                unsafe {
+                    PdhCloseQuery(query);
+                }
+                return None;
+            }
+            let mut samplers = Self {
+                query,
+                gpu,
+                vram,
+                disk,
+                disk_latency,
+                primed: false,
+                last_gpu_read: None,
+                cached_system_gpu: None,
+                cached_game_gpu: None,
+            };
+            // Rate counters need a priming collect.
+            let _ = unsafe { PdhCollectQueryData(samplers.query) };
+            samplers.primed = true;
+            Some(samplers)
+        }
+
+        pub fn sample(&mut self, game_pid: Option<u32>) -> Option<PdhSample> {
+            if !self.primed {
+                let _ = unsafe { PdhCollectQueryData(self.query) };
+                self.primed = true;
+                return None;
+            }
+            if unsafe { PdhCollectQueryData(self.query) } != 0 {
+                return None;
+            }
+            // GPU Engine(*) arrays are huge — refresh at most every 2s so the UI
+            // thread can still drain OCR / packet-monitor / auto-detect.
+            let refresh_gpu = self
+                .last_gpu_read
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
+            let (system_gpu_pct, game_gpu_pct) = if refresh_gpu {
+                let pair = read_gpu_3d(self.gpu, game_pid);
+                self.cached_system_gpu = pair.0;
+                self.cached_game_gpu = pair.1;
+                self.last_gpu_read = Some(std::time::Instant::now());
+                pair
+            } else {
+                (self.cached_system_gpu, self.cached_game_gpu)
+            };
+            Some(PdhSample {
+                system_gpu_pct,
+                game_gpu_pct,
+                vram_used_mb: read_counter_max_bytes_mb(self.vram),
+                vram_budget_mb: None,
+                disk_active_pct: read_counter_double(self.disk).map(|v| v.clamp(0.0, 100.0)),
+                disk_latency_ms: read_counter_double(self.disk_latency).map(|v| v * 1000.0),
+            })
+        }
+    }
+
+    impl Drop for PdhSamplers {
+        fn drop(&mut self) {
+            unsafe {
+                PdhCloseQuery(self.query);
+            }
+        }
+    }
+
+    fn add_counter(query: isize, path: &str) -> isize {
+        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let mut counter = 0isize;
+        let status = unsafe { PdhAddEnglishCounterW(query, wide.as_ptr(), 0, &mut counter) };
+        if status == 0 {
+            counter
+        } else {
+            0
+        }
+    }
+
+    fn read_counter_double(counter: isize) -> Option<f64> {
+        if counter == 0 {
+            return None;
+        }
+        let mut kind = 0u32;
+        let mut value = PDH_FMT_COUNTERVALUE {
+            CStatus: 0,
+            Anonymous: unsafe { std::mem::zeroed() },
+        };
+        let status = unsafe {
+            PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE as PDH_FMT, &mut kind, &mut value)
+        };
+        if status != 0 {
+            return None;
+        }
+        if value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA {
+            return None;
+        }
+        let v = unsafe { value.Anonymous.doubleValue };
+        if v.is_finite() {
+            Some(v)
+        } else {
+            None
+        }
+    }
+
+    fn read_gpu_3d(counter: isize, game_pid: Option<u32>) -> (Option<f64>, Option<f64>) {
+        let Some(items) = read_counter_array(counter) else {
+            return (None, None);
+        };
+        let mut system_best = 0.0f64;
+        let mut system_any = false;
+        let mut game_best = 0.0f64;
+        let mut game_any = false;
+        let pid_token = game_pid.map(|pid| format!("pid_{pid}_"));
+        for (name, value) in &items {
+            let lower = name.to_ascii_lowercase();
+            if !lower.contains("engtype_3d") && !lower.contains("engtype_graphics") {
+                continue;
+            }
+            if !value.is_finite() {
+                continue;
+            }
+            let clamped = value.clamp(0.0, 100.0);
+            system_best = system_best.max(clamped);
+            system_any = true;
+            if pid_token
+                .as_ref()
+                .is_some_and(|token| lower.contains(token))
+            {
+                game_best = game_best.max(clamped);
+                game_any = true;
+            }
+        }
+        if !system_any {
+            // Fall back to max of all engines if engtype filter matched nothing.
+            for (_, value) in items {
+                if value.is_finite() {
+                    system_best = system_best.max(value.clamp(0.0, 100.0));
+                    system_any = true;
+                }
+            }
+        }
+        (
+            system_any.then_some(system_best),
+            game_any.then_some(game_best),
+        )
+    }
+
+    fn read_counter_max_bytes_mb(counter: isize) -> Option<f64> {
+        let items = read_counter_array(counter)?;
+        items
+            .into_iter()
+            .map(|(_, v)| v)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v / (1024.0 * 1024.0))
+            .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+    }
+
+    fn read_counter_array(counter: isize) -> Option<Vec<(String, f64)>> {
+        if counter == 0 {
+            return None;
+        }
+        let mut buf_size = 0u32;
+        let mut item_count = 0u32;
+        let first = unsafe {
+            PdhGetFormattedCounterArrayW(
+                counter,
+                PDH_FMT_DOUBLE as PDH_FMT,
+                &mut buf_size,
+                &mut item_count,
+                std::ptr::null_mut(),
+            )
+        };
+        if first != PDH_MORE_DATA || buf_size == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; buf_size as usize];
+        let status = unsafe {
+            PdhGetFormattedCounterArrayW(
+                counter,
+                PDH_FMT_DOUBLE as PDH_FMT,
+                &mut buf_size,
+                &mut item_count,
+                buffer.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W,
+            )
+        };
+        if status != 0 || item_count == 0 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(item_count as usize);
+        let item_size = std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+        for i in 0..item_count as usize {
+            let item = unsafe {
+                &*(buffer.as_ptr().add(i * item_size) as *const PDH_FMT_COUNTERVALUE_ITEM_W)
+            };
+            if item.FmtValue.CStatus != PDH_CSTATUS_VALID_DATA
+                && item.FmtValue.CStatus != PDH_CSTATUS_NEW_DATA
+            {
+                continue;
+            }
+            let name = if item.szName.is_null() {
+                String::new()
+            } else {
+                wide_ptr_to_string(item.szName)
+            };
+            let value = unsafe { item.FmtValue.Anonymous.doubleValue };
+            out.push((name, value));
+        }
+        Some(out)
+    }
+
+    fn wide_ptr_to_string(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        unsafe {
+            while *ptr.add(len) != 0 {
+                len += 1;
+                if len > 512 {
+                    break;
+                }
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+        }
+    }
 }
 
 #[cfg(test)]

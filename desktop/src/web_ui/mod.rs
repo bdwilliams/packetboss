@@ -29,6 +29,8 @@ mod commands {
         FilterSessions {
             query: String,
             endpoint: Option<String>,
+            #[serde(default)]
+            with_replays: Option<bool>,
         },
         SelectSession {
             index: usize,
@@ -99,6 +101,11 @@ mod commands {
         ConfirmServer,
         CopyDebugDump,
         SaveReplay,
+        StopCapture,
+        ResumeCapture,
+        TestCapture,
+        DismissMessage,
+        RunSpeedtest,
     }
 
     pub(crate) fn dispatch_web_action(ctx: &Context, app: &mut Dashboard, action: WebAction) {
@@ -134,16 +141,23 @@ mod commands {
                 app.view = match page.as_str() {
                     "live" => View::Live,
                     "sessions" | "map" => View::History,
-                    "replays" => View::Replays,
+                    // Replays live on Sessions now (badge + With replays filter).
+                    "replays" => {
+                        app.history_replays_only = true;
+                        View::History
+                    }
                     "path-health" => View::PathHealth,
                     "settings" => View::Settings,
                     _ => return Err("Unknown PacketBoss page.".into()),
                 };
                 app.selected_server = None;
                 app.live_session_details = false;
-                if page == "sessions" || page == "map" {
+                if page == "sessions" || page == "map" || page == "replays" {
                     app.selected_entry = None;
                     app.selected_capture = None;
+                }
+                if page == "sessions" || page == "map" {
+                    app.history_replays_only = false;
                 }
             }
             WebAction::PathHealthWindow { window } => {
@@ -187,11 +201,18 @@ mod commands {
                     return Err("Workspace is not available for export.".into());
                 }
             }
-            WebAction::FilterSessions { query, endpoint } => {
+            WebAction::FilterSessions {
+                query,
+                endpoint,
+                with_replays,
+            } => {
                 app.view = View::History;
                 app.selected_server = None;
                 app.query = query.chars().take(200).collect();
                 app.history_endpoint = endpoint.filter(|key| known_endpoint(app, key));
+                if let Some(only) = with_replays {
+                    app.history_replays_only = only;
+                }
                 app.selected_entry = None;
                 app.selected_capture = None;
             }
@@ -212,6 +233,7 @@ mod commands {
                     .iter()
                     .filter(|entry| {
                         crate::matches_session(entry, &app.query, app.history_endpoint.as_deref())
+                            && (!app.history_replays_only || crate::session_has_replay(app, entry))
                     })
                     .cloned()
                     .collect();
@@ -421,6 +443,76 @@ mod commands {
                 );
             }
             WebAction::SaveReplay => app.save_replay_bookmark(None),
+            WebAction::StopCapture => {
+                let testing = app.replays.test_capture;
+                app.replays.stop_capture_user();
+                if testing && !app.match_is_active_for_api(crate::monitor::now()) {
+                    app.replays.end_test_capture();
+                    app.message = "Test capture ended".into();
+                } else {
+                    app.message = "FFmpeg capture stopped".into();
+                }
+            }
+            WebAction::ResumeCapture => {
+                if let Some(root) = app.workspace.clone() {
+                    let match_active = app.match_is_active_for_api(crate::monitor::now());
+                    app.replays.resume_capture_user(match_active, &root);
+                    app.message = if app.replays.capture_rolling() {
+                        if app.replays.test_capture && !match_active {
+                            "Test capture running — use Save Replay, then Stop".into()
+                        } else {
+                            "FFmpeg capture resumed".into()
+                        }
+                    } else if !app.replays.config.video_enabled {
+                        "Enable gameplay video capture in Settings first".into()
+                    } else {
+                        app.replays
+                            .capture_health()
+                            .last_error
+                            .unwrap_or_else(|| "Could not start FFmpeg capture".into())
+                    };
+                }
+            }
+            WebAction::TestCapture => {
+                if let Some(root) = app.workspace.clone() {
+                    match app.replays.start_test_capture(&root) {
+                        Ok(()) => {
+                            app.message =
+                                "Test capture running — wait a few seconds, Save Replay, then Stop"
+                                    .into();
+                        }
+                        Err(error) => app.message = error,
+                    }
+                } else {
+                    return Err("Workspace is not available for capture.".into());
+                }
+            }
+            WebAction::DismissMessage => {
+                app.message.clear();
+            }
+            WebAction::RunSpeedtest => {
+                if app.speedtest_request.is_some() {
+                    app.message = "Speedtest already running…".into();
+                    return Ok(());
+                }
+                if app.match_is_active_for_api(crate::monitor::now()) {
+                    return Err(
+                        "Skip the link speedtest during a match — it saturates the WAN briefly."
+                            .into(),
+                    );
+                }
+                if app.workspace.is_none() {
+                    return Err("Workspace is not available to save the capacity baseline.".into());
+                }
+                app.speedtest_status =
+                    "Running one-shot Cloudflare speedtest (≈20 MB down)…".into();
+                app.message = app.speedtest_status.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                app.speedtest_request = Some(rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::intelligence::link_capacity::run_speedtest());
+                });
+            }
             _ => {}
         }
         Ok(())

@@ -31,13 +31,6 @@
           </svg>
           <span class="nav-label">Sessions</span>
         </button>
-        <button type="button" class="nav-item" data-nav="replays" aria-label="Replays" title="Replays">
-          <svg class="nav-icon" viewBox="0 0 18 18" aria-hidden="true">
-            <rect x="2.5" y="4" width="13" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4" />
-            <path d="M7.5 7 L12 9 L7.5 11 Z" fill="currentColor" />
-          </svg>
-          <span class="nav-label">Replays</span>
-        </button>
         <button type="button" class="nav-item" data-nav="path-health" aria-label="Path health" title="Path health">
           <svg class="nav-icon" viewBox="0 0 18 18" aria-hidden="true">
             <path d="M3 12 L6 7 L9 10 L12 5 L15 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -61,7 +54,10 @@
       </button>
     </aside>
     <main class="main">
-      <p class="app-message" id="app-message" role="status" hidden></p>
+      <div class="app-message" id="app-message" role="status" hidden>
+        <p class="app-message-text" id="app-message-text"></p>
+        <button type="button" class="app-message-dismiss" id="btn-dismiss-message" title="Dismiss" aria-label="Dismiss message">×</button>
+      </div>
       <div class="live-content" id="web-live">
       <header class="page-header">
         <div class="header-left">
@@ -76,16 +72,36 @@
               <span id="monitoring-label">NETWORK MONITORING ACTIVE</span>
             </span>
             <span class="recording" id="recording" hidden></span>
+            <span class="capture-pill" id="capture-pill" hidden>
+              <span class="capture-dot" aria-hidden="true"></span>
+              <span id="capture-label">FFMPEG CAPTURE</span>
+              <button type="button" class="capture-stop" id="btn-stop-capture" hidden>Stop</button>
+              <button type="button" class="capture-stop" id="btn-resume-capture" hidden>Resume</button>
+            </span>
           </div>
         </div>
         <div class="header-actions">
           <button type="button" class="btn outline" id="btn-save-replay" title="Save replay bookmark">Save Replay</button>
+          <button type="button" class="btn outline" id="btn-test-capture" hidden title="Start an FFmpeg capture test without a match">Test capture</button>
           <span class="hotkey-hint" id="hotkey-hint" hidden></span>
           <button type="button" class="btn outline" id="btn-details">Full session details</button>
           <button type="button" class="btn primary" id="btn-confirm" hidden>I’m in a match</button>
           <button type="button" class="btn outline" id="btn-finish" hidden>Finish session</button>
         </div>
       </header>
+      <div class="dashboard-alerts" id="dashboard-alerts">
+        <div class="standby-banner" id="standby-banner" hidden>
+          <span class="standby-kicker">STANDBY</span>
+          <span class="standby-copy" id="standby-copy">Waiting for game traffic · network checks are running</span>
+        </div>
+        <button type="button" class="event-banner is-idle" id="event-banner">
+          <span class="event-kicker" id="event-kicker">STATUS</span>
+          <span class="event-sep" aria-hidden="true">|</span>
+          <span class="event-badge" id="event-badge">CLEAR</span>
+          <p class="event-body" id="event-body">No active diagnosis</p>
+        </button>
+        <div class="event-evidence" id="event-evidence" hidden></div>
+      </div>
       <div class="health-row" id="health-row" aria-label="System status"></div>
       <p class="detection-status" id="detection-status" hidden></p>
 
@@ -232,20 +248,6 @@
         </div>
       </div>
 
-      <div class="dashboard-alerts">
-        <div class="standby-banner" id="standby-banner" hidden>
-          <span class="standby-kicker">STANDBY</span>
-          <span class="standby-copy" id="standby-copy">Waiting for game traffic · network checks are running</span>
-        </div>
-        <button type="button" class="event-banner" id="event-banner" hidden>
-          <span class="event-kicker" id="event-kicker">RECENT EVENT</span>
-          <span class="event-sep" aria-hidden="true">|</span>
-          <span class="event-badge" id="event-badge">GAME IMPACT</span>
-          <p class="event-body" id="event-body"></p>
-        </button>
-        <div class="event-evidence" id="event-evidence" hidden></div>
-      </div>
-
       <details class="bandwidth-panel" id="bandwidth-panel" hidden>
         <summary>Bandwidth</summary>
         <p class="bandwidth-reason" id="bandwidth-reason" hidden></p>
@@ -263,7 +265,7 @@
         </div>
       </details>
 
-      <section class="section chart-section" id="chart-section">
+      <section class="section chart-section" id="chart-section" hidden>
         <h2 class="section-title" id="chart-title">NETWORK READINESS · LAST 3 MINUTES</h2>
         <div class="chart-canvas-wrap">
           <canvas id="chart" width="800" height="160" role="img" aria-label="Last three minutes chart"></canvas>

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- Restore CoD match detection reliability: keep OCR ping/loss path first, shrink the HUD crop again, and stop per-tick process/PDH GPU scans from starving auto-detect.
+- Tighten CoD OCR FPS matching to the FPS label (avoid neighboring CPU/GPU/ping digits); frame time stays derived in ms.
+- Read CoD HUD FPS and VRAM USAGE via OCR; fix Windows PDH GPU/VRAM sampling; show game vs system GPU in the health detail; pin the Live alert rail under the header.
+- Restore second-monitor window height (~half screen) instead of filling the display; sample GPU/VRAM/SSD via Windows PDH and FPS via RTSS when Afterburner is running.
+- Add a one-shot Cloudflare link-capacity speedtest (Settings) that stores WAN down/up baselines for congestion context; show Link on the Live health strip and block the test during a match.
+- Fix Test capture falsely saying video was disabled when FFmpeg was missing; require FFmpeg for encoder readiness, show install status on Live/Settings, and let top status messages be dismissed.
+- Add Live “Test capture” to exercise FFmpeg rolling capture and Save Replay without a match; pill shows Stop while running.
+- Show an FFmpeg capture pill on Live with Stop/Resume when gameplay video capture is running.
+- Give Live more breathing room between cards, and keep a permanent alert rail that only changes color/copy when a diagnosis or standby state appears.
+- Hide the Live network-readiness chart, capture-ready card, and bandwidth expander to keep the match view glanceable.
+- Fold Replays into Sessions: badge on sessions with clips, “With replays only” filter, and in-session replay player; fix Save Replay hang and always write telemetry bookmarks first.
 - Auto-save gameplay video clips with synchronized telemetry overlays on impact/warning incidents when opt-in video capture is enabled (FFmpeg + hardware encoder, rolling buffer during matches).
 - Add System Health strip (FPS, frame time, CPU, GPU, VRAM, RAM, SSD) and extend lag diagnosis with hardware bottleneck classifications; unavailable sensors stay labeled without disabling other collectors.
 - Professionalize the public repo face: MIT license, CONTRIBUTING, SECURITY, screenshot-led README, and docs images.
