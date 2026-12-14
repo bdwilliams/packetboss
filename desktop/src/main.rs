@@ -7,6 +7,7 @@ mod updater;
 mod cod_overlay;
 mod debug_log;
 mod glance;
+mod games;
 mod intelligence;
 mod path_health;
 mod path_probes;
@@ -1172,8 +1173,15 @@ impl Dashboard {
                     || self.match_is_active(polled));
             if wants_endpoint {
                 let cod_match = |endpoint: &Endpoint| {
-                    endpoint.game == Some(GameProfile::CallOfDuty)
-                        || self.game_profile == GameProfile::CallOfDuty
+                    endpoint
+                        .game
+                        .and_then(GameProfile::adapter)
+                        .is_some_and(|game| game.uses_packet_monitor())
+                        || self
+                            .game_profile
+                            .adapter()
+                            .is_some_and(|game| game.uses_packet_monitor())
+                        || self.game_profile == GameProfile::Automatic
                 };
                 let confirmed = self
                     .watch
@@ -1225,7 +1233,7 @@ impl Dashboard {
             if self.endpoint_override.is_none() {
                 if let Some(preferred) = self.watch.preferred(&activity).cloned() {
                     if let Some(previous) = self.auto_session.as_mut().and_then(|session| {
-                        session.follow_active_cod_endpoint(polled, &preferred, &activity)
+                        session.follow_active_endpoint(polled, &preferred, &activity)
                     }) {
                         let next = preferred.key();
                         self.add_event(
@@ -1248,7 +1256,7 @@ impl Dashboard {
                     .is_some_and(|session| session.quiet(polled, &activity, &poll_rows))
             {
                 #[cfg(windows)]
-                let keep_for_ocr = self.session_game() == "Call of Duty"
+                let keep_for_ocr = self.session_supports_overlay_ocr()
                     && (self.cod_telemetry_fresh(polled)
                         || (self.cod_hud_session && self.cod_hud.sustained(polled)));
                 #[cfg(not(windows))]
@@ -1267,7 +1275,7 @@ impl Dashboard {
                     };
                     self.add_event("Automatic recording ended".into(), Severity::Info, detail);
                     #[cfg(windows)]
-                    if self.session_game() == "Call of Duty" {
+                    if self.session_uses_packet_monitor() {
                         self.last_idle_packet_check = None;
                     }
                     self.pending_restart = None;
@@ -1667,19 +1675,29 @@ impl Dashboard {
     }
 
     fn auto_capture_allowed(&self, endpoint: &Endpoint) -> bool {
-        let call_of_duty = endpoint.game == Some(GameProfile::CallOfDuty)
-            || self.game_profile == GameProfile::CallOfDuty;
-        if !call_of_duty {
+        let game = endpoint
+            .game
+            .and_then(GameProfile::adapter)
+            .or_else(|| self.game_profile.adapter());
+        let Some(game) = game.filter(|game| game.requires_running_process()) else {
             return true;
-        }
+        };
         #[cfg(windows)]
         {
+            if session::discovery_has_process(&self.local_discovery, game) {
+                return self.cod_pre_match_phase(monitor::now()).is_none();
+            }
             return self.cod_running == Some(true)
-                && self.cod_pre_match_phase(monitor::now()).is_none();
+                && self.cod_pre_match_phase(monitor::now()).is_none()
+                && (self
+                    .game_profile
+                    .adapter()
+                    .is_none_or(|selected| selected.id() == game.id())
+                    || self.game_profile == GameProfile::Automatic);
         }
         #[cfg(not(windows))]
         {
-            let _ = endpoint;
+            let _ = game;
             true
         }
     }
@@ -1771,10 +1789,7 @@ impl Dashboard {
             return;
         }
         #[cfg(windows)]
-        if matches!(
-            self.game_profile,
-            GameProfile::Automatic | GameProfile::CallOfDuty
-        ) {
+        if self.profile_tracks_game_process() {
             self.refresh_cod_process();
         }
         if from_router {
@@ -1815,7 +1830,12 @@ impl Dashboard {
                 return;
             }
             if !self.auto_capture_allowed(&endpoint) {
-                let message = "Waiting for Call of Duty match confirmation".to_string();
+                let name = endpoint
+                    .game
+                    .and_then(GameProfile::adapter)
+                    .map(|game| game.name())
+                    .unwrap_or_else(|| self.tracked_game_label());
+                let message = format!("Waiting for {name} match confirmation");
                 if from_router {
                     self.router_status = message;
                 } else {
@@ -1881,10 +1901,7 @@ impl Dashboard {
             || !self.packet_monitor_elevated
             || self.packet_monitor_request.is_some()
             || self.full_packet_capture.is_some()
-            || !matches!(
-                self.game_profile,
-                GameProfile::Automatic | GameProfile::CallOfDuty
-            )
+            || !self.profile_tracks_game_process()
         {
             return;
         }
@@ -1892,7 +1909,11 @@ impl Dashboard {
             return;
         };
         let stamp = capture.stamp.clone();
-        self.request_packet_confirmation(stamp, "Identifying Call of Duty server from this PC…");
+        let name = self.tracked_game_label();
+        self.request_packet_confirmation(
+            stamp,
+            &format!("Identifying {name} server from this PC…"),
+        );
     }
 
     #[cfg(windows)]
@@ -1900,10 +1921,7 @@ impl Dashboard {
         if self.capture.is_none()
             || self.candidate.is_some()
             || self.packet_monitor_request.is_some()
-            || !matches!(
-                self.game_profile,
-                GameProfile::Automatic | GameProfile::CallOfDuty
-            )
+            || !self.profile_tracks_game_process()
         {
             return;
         }
@@ -1950,7 +1968,7 @@ impl Dashboard {
             );
         }
         if parts.is_empty() {
-            "Watching Call of Duty traffic and telemetry.".into()
+            format!("Watching {} traffic and telemetry.", self.tracked_game_label())
         } else {
             parts.join(" · ")
         }
@@ -1988,10 +2006,7 @@ impl Dashboard {
         }
         #[cfg(windows)]
         if !self.packet_monitor_elevated
-            && matches!(
-                self.game_profile,
-                GameProfile::Automatic | GameProfile::CallOfDuty
-            )
+            && self.profile_tracks_game_process()
         {
             return "Needs admin".into();
         }
@@ -2050,9 +2065,15 @@ impl Dashboard {
     }
 
     fn try_pc_only_auto_start(&mut self, time: Timestamp) {
-        if matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty) {
+        if self.profile_tracks_game_process() {
             self.pc_game_streak = 0;
-            self.pc_detection_status = "Call of Duty is open · no match endpoint confirmed".into();
+            let name = self
+                .game_profile
+                .adapter()
+                .map(|game| game.name())
+                .unwrap_or_else(|| self.tracked_game_label());
+            self.pc_detection_status =
+                format!("{name} is open · no match endpoint confirmed");
             return;
         }
         if self.pc_game_streak < 2
@@ -2066,7 +2087,7 @@ impl Dashboard {
             return;
         }
         self.pc_detection_status =
-            "Call of Duty traffic on this PC · starting capture while identifying server".into();
+            "Game traffic on this PC · starting capture while identifying server".into();
         if !self.router_enrichment {
             self.router_status = self.pc_detection_status.clone();
         }
@@ -2086,10 +2107,7 @@ impl Dashboard {
     fn auto_capture_allowed_by_process(&self) -> bool {
         #[cfg(windows)]
         {
-            if matches!(
-                self.game_profile,
-                GameProfile::Automatic | GameProfile::CallOfDuty
-            ) {
+            if self.profile_tracks_game_process() {
                 return self.cod_running == Some(true);
             }
         }
@@ -2275,7 +2293,7 @@ impl Dashboard {
 
     pub(crate) fn suppress_current_endpoint(&mut self) {
         #[cfg(windows)]
-        if self.session_game() == "Call of Duty" {
+        if self.session_supports_overlay_ocr() {
             self.cod_hud.suppress();
         }
         self.auto_suppressed = self
@@ -2288,7 +2306,7 @@ impl Dashboard {
     #[cfg(windows)]
     fn can_confirm_cod_match(&self) -> bool {
         self.cod_running == Some(true)
-            && matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
+            && self.profile_tracks_game_process()
             && self.capture.is_none()
             && self.external.is_none()
             && self.saving.is_none()
@@ -2300,7 +2318,7 @@ impl Dashboard {
     #[cfg(windows)]
     fn confirm_cod_match(&mut self) -> bool {
         if self.capture.is_some() {
-            if self.session_game() != "Call of Duty" {
+            if !self.session_supports_overlay_ocr() {
                 return false;
             }
             self.manual_cod_match = true;
@@ -2428,17 +2446,89 @@ impl Dashboard {
         });
     }
 
+    pub(crate) fn session_adapter(&self) -> Option<&'static dyn games::GameAdapter> {
+        if self.manual_cod_match || self.cod_hud_session {
+            return games::adapter(games::CALL_OF_DUTY);
+        }
+        self.candidate
+            .as_ref()
+            .and_then(|endpoint| endpoint.game)
+            .and_then(GameProfile::adapter)
+            .or_else(|| {
+                self.auto_session
+                    .as_ref()
+                    .and_then(|session| session.endpoint.game)
+                    .and_then(GameProfile::adapter)
+            })
+            .or_else(|| self.game_profile.adapter())
+    }
+
+    pub(crate) fn session_supports_overlay_ocr(&self) -> bool {
+        self.session_adapter()
+            .is_some_and(|game| game.supports_overlay_ocr())
+    }
+
+    pub(crate) fn session_uses_packet_monitor(&self) -> bool {
+        self.session_adapter()
+            .is_some_and(|game| game.uses_packet_monitor())
+            || (self.game_profile == GameProfile::Automatic
+                && games::ALL.iter().any(|game| game.uses_packet_monitor()))
+            || self
+                .game_profile
+                .adapter()
+                .is_some_and(|game| game.uses_packet_monitor())
+    }
+
+    pub(crate) fn profile_tracks_game_process(&self) -> bool {
+        matches!(self.game_profile, GameProfile::Automatic)
+            || self
+                .game_profile
+                .adapter()
+                .is_some_and(|game| game.requires_running_process())
+    }
+
+    fn tracked_game_label(&self) -> &'static str {
+        session::discovery_process_label(&self.local_discovery, self.game_profile)
+            .or_else(|| {
+                self.game_profile
+                    .adapter()
+                    .filter(|game| game.requires_running_process())
+                    .map(|game| game.name())
+            })
+            .or_else(|| {
+                games::adapters_where(|game| game.requires_running_process())
+                    .first()
+                    .map(|game| game.name())
+            })
+            .unwrap_or("Game")
+    }
+
+    fn overlay_ocr_game_name(&self) -> &'static str {
+        games::adapters_where(|game| game.supports_overlay_ocr())
+            .first()
+            .map(|game| game.name())
+            .unwrap_or("Game")
+    }
+
     fn cod_match_quiet(&self, time: Timestamp) -> bool {
         !self.manual_cod_match
-            && self.session_game() == "Call of Duty"
+            && self.session_supports_overlay_ocr()
             && self.auto_session.as_ref().is_some_and(|session| {
-                (time - session.last_active).num_seconds() >= session::COD_ALERT_QUIET_SECONDS
+                let quiet_for = session
+                    .endpoint
+                    .game
+                    .and_then(GameProfile::adapter)
+                    .map(|game| game.match_quiet_seconds())
+                    .unwrap_or(session::COD_ALERT_QUIET_SECONDS);
+                (time - session.last_active).num_seconds() >= quiet_for
             })
     }
 
-    fn session_game(&self) -> &'static str {
+    pub(crate) fn session_game(&self) -> &'static str {
         if self.manual_cod_match || self.cod_hud_session {
-            return "Call of Duty";
+            return games::adapter(games::CALL_OF_DUTY)
+                .map(|game| game.name())
+                .unwrap_or("Call of Duty");
         }
         match self.game_profile {
             GameProfile::Automatic => self
@@ -2677,10 +2767,7 @@ impl Dashboard {
         #[cfg(windows)]
         {
             if self.cod_running == Some(true)
-                && matches!(
-                    self.game_profile,
-                    monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty
-                )
+                && self.profile_tracks_game_process()
                 && self.cod_telemetry_fresh(now)
             {
                 return true;
@@ -2696,10 +2783,7 @@ impl Dashboard {
     pub(crate) fn can_keep_cod_match(&self, now: Timestamp) -> bool {
         self.capture.is_some()
             && self.cod_running == Some(true)
-            && matches!(
-                self.game_profile,
-                monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty
-            )
+            && self.profile_tracks_game_process()
             && !self.match_is_active_for_api(now)
             && self.cod_match_quiet(now)
     }
@@ -2737,10 +2821,11 @@ impl Dashboard {
             self.cod_ocr_loss = None;
             self.cod_ocr_failed = false;
             self.last_idle_packet_check = None;
-            if self.capture.is_some() && self.session_game() == "Call of Duty" {
+            if self.capture.is_some() && self.session_supports_overlay_ocr() {
                 self.pending_restart = None;
+                let name = self.overlay_ocr_game_name();
                 self.add_event(
-                    "Call of Duty closed".into(),
+                    format!("{name} closed"),
                     Severity::Info,
                     "Windows confirmed the game process exited. PacketBoss ended the recording.".into(),
                 );
@@ -2757,9 +2842,10 @@ impl Dashboard {
         }
         if self.cod_running != Some(true) {
             self.cod_ocr_worker = None;
+            let name = self.overlay_ocr_game_name();
             self.cod_ocr_status = match self.cod_running {
-                Some(false) => "Waiting for Call of Duty process.".into(),
-                None => "Call of Duty process discovery unavailable.".into(),
+                Some(false) => format!("Waiting for {name} process."),
+                None => format!("{name} process discovery unavailable."),
                 Some(true) => unreachable!(),
             };
             return;
@@ -2797,8 +2883,9 @@ impl Dashboard {
         for reading in readings {
             match reading {
                 cod_overlay::Reading::Ready if !self.cod_ocr_failed => {
+                    let name = self.overlay_ocr_game_name();
                     self.cod_ocr_status =
-                        "Collector running · waiting for readable Call of Duty telemetry.".into();
+                        format!("Collector running · waiting for readable {name} telemetry.");
                 }
                 cod_overlay::Reading::Ready => {}
                 cod_overlay::Reading::Phase(time, label) => {
@@ -2806,7 +2893,7 @@ impl Dashboard {
                 }
                 cod_overlay::Reading::HudAbsent(time) => {
                     if self.capture.is_some()
-                        && self.session_game() == "Call of Duty"
+                        && self.session_supports_overlay_ocr()
                         && (0..=4).contains(&(now - time).num_seconds())
                     {
                         self.cod_match_end.observe_absence(time);
@@ -2849,7 +2936,7 @@ impl Dashboard {
             self.cod_hud.observe(sample.time);
         }
         if self.capture.is_some()
-            && self.session_game() == "Call of Duty"
+            && self.session_supports_overlay_ocr()
             && (sample.latency.is_some() || sample.loss.is_some())
         {
             self.cod_match_end.observe_hud(self.cod_hud.sustained(sample.time));
@@ -2864,7 +2951,7 @@ impl Dashboard {
                 .map(Endpoint::key)
                 .unwrap_or_default();
             if let Err(error) = cod_overlay::record(capture, &endpoint, sample) {
-                self.message = format!("Call of Duty telemetry log: {error}");
+                self.message = format!("Game overlay telemetry log: {error}");
             }
         }
         let Some(loss) = sample.loss else { return };
@@ -2886,8 +2973,9 @@ impl Dashboard {
             .map(|(name, value)| format!("{name} {value}"))
             .join(", ");
         let traffic = passive_traffic(&self.endpoints, self.candidate.as_ref(), sample.time);
+        let game = self.overlay_ocr_game_name();
         let detail = format!(
-            "Call of Duty reported {loss:.1}% loss and {latency} latency at {}. Independent checks in the preceding 15 seconds: {evidence}. Passive router counters: {traffic}.",
+            "{game} reported {loss:.1}% loss and {latency} latency at {}. Independent checks in the preceding 15 seconds: {evidence}. Passive router counters: {traffic}.",
             sample.time.format("%H:%M:%S"),
         );
         self.add_event(
@@ -2914,7 +3002,7 @@ impl Dashboard {
 
     fn overlay_latency(&self) -> Option<f64> {
         #[cfg(windows)]
-        return (self.cod_ocr_enabled && self.session_game() == "Call of Duty")
+        return (self.cod_ocr_enabled && self.session_supports_overlay_ocr())
             .then(|| self.cod_ocr_latest.latency(monitor::now()))
             .flatten();
         #[cfg(not(windows))]
@@ -3008,7 +3096,7 @@ impl Dashboard {
     #[cfg(windows)]
     fn refresh_cod_match_end(&mut self, now: Timestamp) {
         let Some(capture) = self.capture.as_ref() else { return };
-        if self.session_game() != "Call of Duty" || !self.cod_ocr_enabled {
+        if !self.session_supports_overlay_ocr() || !self.cod_ocr_enabled {
             return;
         }
         let phase = self.cod_pre_match_phase(now).filter(|_| {
@@ -3042,7 +3130,7 @@ impl Dashboard {
         if !self.auto_detect
             || !self.cod_ocr_enabled
             || self.cod_running != Some(true)
-            || !matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
+            || !self.profile_tracks_game_process()
             || self.capture.is_some()
             || self.external.is_some()
             || self.saving.is_some()
@@ -3087,7 +3175,7 @@ impl Dashboard {
             || self.saving.is_some()
             || self.packet_monitor_request.is_some()
             || self.cod_pre_match_phase(now).is_some()
-            || !matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
+            || !self.profile_tracks_game_process()
         {
             return;
         }
@@ -3117,7 +3205,7 @@ impl Dashboard {
                     if !self.auto_detect || self.capture.is_some() || self.external.is_some()
                         || self.saving.is_some() || self.cod_running != Some(true)
                         || self.cod_pre_match_phase(monitor::now()).is_some()
-                        || !matches!(self.game_profile, GameProfile::Automatic | GameProfile::CallOfDuty)
+                        || !self.profile_tracks_game_process()
                     {
                         self.packet_monitor_status.clear();
                         return;
@@ -3162,7 +3250,7 @@ impl Dashboard {
                             })
                             .cloned()
                             .unwrap_or(Endpoint {
-                                game: Some(GameProfile::CallOfDuty),
+                                game: Some(GameProfile::Game(crate::games::CALL_OF_DUTY)),
                                 time,
                                 address: flow.address,
                                 port: flow.port,
@@ -3254,7 +3342,7 @@ impl Dashboard {
         if self.full_packet_capture_enabled
             && self.packet_monitor_elevated
             && self.packet_monitor_request.is_none()
-            && self.session_game() == "Call of Duty"
+            && self.session_uses_packet_monitor()
         {
             if let Some(capture) = &self.capture {
                 let folder = capture
@@ -3268,7 +3356,7 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn can_check_match_server(&self) -> bool {
-        self.session_game() == "Call of Duty" && self.capture.is_some()
+        self.session_uses_packet_monitor() && self.capture.is_some()
             && self.packet_monitor_request.is_none() && self.full_packet_capture.is_none()
     }
 
@@ -3277,7 +3365,7 @@ impl Dashboard {
         if self.can_check_match_server() {
             if let Some(capture) = &self.capture {
                 self.request_packet_confirmation(
-                    capture.stamp.clone(), "Waiting for a Call of Duty traffic sample…",
+                    capture.stamp.clone(), "Waiting for a match traffic sample…",
                 );
             }
         }

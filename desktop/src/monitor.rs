@@ -32,36 +32,29 @@ pub fn parse_time(value: &str) -> Option<Timestamp> {
         .ok()
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GameProfile {
     #[default]
     Automatic,
     Workspace,
-    CallOfDuty,
-    MinecraftJava,
-    MinecraftBedrock,
+    /// Registered adapter id from [`crate::games::ALL`].
+    Game(&'static str),
     CustomTcp,
     CustomUdp,
 }
 
 impl GameProfile {
-    pub const OPTIONS: [Self; 7] = [
-        Self::Automatic,
-        Self::Workspace,
-        Self::CallOfDuty,
-        Self::MinecraftJava,
-        Self::MinecraftBedrock,
-        Self::CustomTcp,
-        Self::CustomUdp,
-    ];
+    pub fn options() -> Vec<Self> {
+        crate::games::profile_options()
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Automatic => "Automatic",
             Self::Workspace => "Workspace default",
-            Self::CallOfDuty => "Call of Duty",
-            Self::MinecraftJava => "Minecraft Java",
-            Self::MinecraftBedrock => "Minecraft Bedrock",
+            Self::Game(id) => crate::games::adapter(id)
+                .map(|game| game.name())
+                .unwrap_or(id),
             Self::CustomTcp => "Custom TCP",
             Self::CustomUdp => "Custom UDP",
         }
@@ -69,17 +62,22 @@ impl GameProfile {
 
     pub fn remote_port(self) -> Option<u16> {
         match self {
-            Self::MinecraftJava => Some(25565),
-            Self::MinecraftBedrock => Some(19132),
+            Self::Game(id) => crate::games::adapter(id).and_then(|game| game.remote_port()),
             _ => None,
         }
     }
 
     pub fn accepts_custom_port(self) -> bool {
-        matches!(
-            self,
-            Self::MinecraftJava | Self::MinecraftBedrock | Self::CustomTcp | Self::CustomUdp
-        )
+        match self {
+            Self::Game(id) => crate::games::adapter(id)
+                .is_some_and(|game| game.accepts_custom_port()),
+            Self::CustomTcp | Self::CustomUdp => true,
+            _ => false,
+        }
+    }
+
+    pub fn adapter(self) -> Option<&'static dyn crate::games::GameAdapter> {
+        crate::games::adapter_for(self)
     }
 }
 
@@ -89,7 +87,7 @@ pub struct Settings {
     #[serde(skip)]
     automatic: bool,
     #[serde(skip)]
-    call_of_duty: bool,
+    selected_game: Option<&'static str>,
     pub router: Ipv4Addr,
     pub isp_first_hop: Option<Ipv4Addr>,
     pub isp_upstream: Option<Ipv4Addr>,
@@ -107,7 +105,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             automatic: false,
-            call_of_duty: false,
+            selected_game: None,
             router: Ipv4Addr::new(192, 168, 50, 1),
             isp_first_hop: None,
             isp_upstream: None,
@@ -126,23 +124,31 @@ impl Default for Settings {
 impl Settings {
     pub fn for_game(mut self, profile: GameProfile, port: u16) -> Self {
         self.automatic = profile == GameProfile::Automatic;
-        self.call_of_duty = profile == GameProfile::CallOfDuty;
+        self.selected_game = match profile {
+            GameProfile::Game(id) => Some(id),
+            _ => None,
+        };
         match profile {
             GameProfile::Automatic => {}
             GameProfile::Workspace => self.automatic = false,
-            GameProfile::CallOfDuty => {
-                self.transport = "udp".into();
-                self.local_port = Some(3074);
-                self.remote_port = None;
-            }
-            _ => {
-                self.transport =
-                    if matches!(profile, GameProfile::MinecraftJava | GameProfile::CustomTcp) {
-                        "tcp"
+            GameProfile::Game(id) => {
+                if let Some(game) = crate::games::adapter(id) {
+                    self.transport = game.transport().into();
+                    self.local_port = game.local_port();
+                    self.remote_port = if game.accepts_custom_port() {
+                        Some(port)
                     } else {
-                        "udp"
-                    }
-                    .into();
+                        game.remote_port()
+                    };
+                }
+            }
+            GameProfile::CustomTcp => {
+                self.transport = "tcp".into();
+                self.local_port = None;
+                self.remote_port = Some(port);
+            }
+            GameProfile::CustomUdp => {
+                self.transport = "udp".into();
                 self.local_port = None;
                 self.remote_port = Some(port);
             }
@@ -983,14 +989,14 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
                 && settings.local_port.is_none_or(|value| value == local)
                 && settings.remote_port.is_none_or(|value| value == port);
             let game = if settings.automatic {
-                match (transport, local, port) {
-                    ("tcp", _, 25565) => Some(GameProfile::MinecraftJava),
-                    ("udp", _, 19132) => Some(GameProfile::MinecraftBedrock),
-                    ("udp", 3074, _) => Some(GameProfile::CallOfDuty),
-                    _ => None,
-                }
+                crate::games::identify_socket(transport, local, port, 0)
+                    .map(|game| game.profile())
+            } else if let Some(id) = settings.selected_game {
+                workspace_match
+                    .then(|| crate::games::adapter(id).map(|game| game.profile()))
+                    .flatten()
             } else {
-                (settings.call_of_duty && workspace_match).then_some(GameProfile::CallOfDuty)
+                None
             };
             if client != settings.client || !(workspace_match || game.is_some()) {
                 return None;
@@ -1027,7 +1033,7 @@ pub fn candidate(endpoints: &[Endpoint], time: Timestamp) -> Option<&Endpoint> {
     let mut grouped: BTreeMap<String, Vec<&Endpoint>> = BTreeMap::new();
     for endpoint in endpoints.iter().filter(|entry| {
         (time - entry.time).num_seconds() <= 25
-            && !(entry.address == Ipv4Addr::new(185, 34, 107, 128) && entry.port == 3074)
+            && !crate::games::ignore_endpoint(entry.address, entry.port)
     }) {
         grouped.entry(endpoint.key()).or_default().push(endpoint);
     }
@@ -1223,7 +1229,7 @@ mod tests {
     }
     #[test]
     fn java_filters_remote_tcp_port_and_measures_it() {
-        let settings = Settings::default().for_game(GameProfile::MinecraftJava, 25565);
+        let settings = Settings::default().for_game(GameProfile::Game(crate::games::MINECRAFT_JAVA), 25565);
         let rows = "tcp 6 120 ESTABLISHED src=192.168.50.23 dst=203.0.113.42 sport=49200 dport=25565 [ASSURED]\n\
                     tcp 6 120 TIME_WAIT src=192.168.50.23 dst=203.0.113.45 sport=49201 dport=25565 [ASSURED]\n\
                     udp 17 80 src=192.168.50.23 dst=203.0.113.43 sport=3074 dport=25565 [ASSURED]\n\
@@ -1233,7 +1239,7 @@ mod tests {
         assert_eq!(observations[0].key(), "203.0.113.42:25565");
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         assert!(tcp_time(Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port()).is_some());
-        let bedrock = Settings::default().for_game(GameProfile::MinecraftBedrock, 19132);
+        let bedrock = Settings::default().for_game(GameProfile::Game(crate::games::MINECRAFT_BEDROCK), 19132);
         assert_eq!(bedrock.transport, "udp");
         assert_eq!(bedrock.remote_port, Some(19132));
         assert_eq!(bedrock.local_port, None);
@@ -1257,9 +1263,9 @@ mod tests {
         assert_eq!(
             matches,
             [
-                Some(GameProfile::MinecraftJava),
-                Some(GameProfile::MinecraftBedrock),
-                Some(GameProfile::CallOfDuty),
+                Some(GameProfile::Game(crate::games::MINECRAFT_JAVA)),
+                Some(GameProfile::Game(crate::games::MINECRAFT_BEDROCK)),
+                Some(GameProfile::Game(crate::games::CALL_OF_DUTY)),
                 None
             ]
         );

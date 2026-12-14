@@ -43,6 +43,8 @@ The project started with intermittent Warzone packet-loss spikes above 20% on a 
 1. Finish first-run setup (or open **Settings**) so path probes have a router LAN IP. **Glance layout**, **Always on top**, **Auto-detect games**, and (on Windows) **Call of Duty telemetry OCR**, alerts, and **full-match Packet Monitor capture** default on; turn them off in Settings if you prefer.
 2. Choose the game profile in **Settings**. PacketBoss includes Call of Duty (Multiplayer, DMZ, Warzone), Minecraft Java/Bedrock, and custom TCP or UDP profiles.
 3. With auto-detect enabled, PacketBoss watches game sockets on this PC and can start a capture when it sees repeated activity. Captures archive after idle; you can finish early. Use **Path health** for idle incident history and ISP-ready export.
+
+Supported titles are registered as game adapters under `desktop/src/games/`. Call of Duty and Minecraft ship today; adding another game means implementing `GameAdapter` and appending it to `games::ALL` (process names, ports, OCR/Packet Monitor flags, and quiet timing).
 4. Record the percentage shown in your game with **Mark in-game loss**. Expand a session event for severity, time, and measurement details.
 5. Use **Sessions** to browse the server map, search reviewed captures, and export Markdown reports.
 

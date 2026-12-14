@@ -371,26 +371,27 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
             ));
         }
 
-        let cod_profile = matches!(
-            app.game_profile,
-            GameProfile::Automatic | GameProfile::CallOfDuty
-        );
-        if !app.cod_ocr_enabled && cod_profile {
+        let ocr_profile = app.profile_tracks_game_process()
+            || app
+                .game_profile
+                .adapter()
+                .is_some_and(|game| game.supports_overlay_ocr());
+        if !app.cod_ocr_enabled && ocr_profile {
             rows.push(requirement(
                 false,
                 "warn",
-                "Call of Duty telemetry (OCR)",
+                "In-game overlay telemetry (OCR)",
                 "Disabled",
-                "Enable “Read Call of Duty telemetry (OCR)” below and show Ping and Packet Loss on the in-game HUD (borderless fullscreen helps).",
+                "Enable “Read in-game overlay telemetry (OCR)” below and show Ping and Packet Loss on the in-game HUD (borderless fullscreen helps).",
             ));
-        } else if app.cod_ocr_enabled && cod_profile && app.cod_running == Some(true) {
+        } else if app.cod_ocr_enabled && ocr_profile && app.cod_running == Some(true) {
             let fresh = app.cod_ocr_latest.latency(now).is_some()
                 || app.cod_ocr_latest.loss(now).is_some();
             rows.push(if fresh {
                 requirement(
                     true,
                     "ok",
-                    "Call of Duty telemetry (OCR)",
+                    "In-game overlay telemetry (OCR)",
                     "Reading HUD",
                     &app.cod_ocr_status,
                 )
@@ -398,9 +399,9 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
                 requirement(
                     false,
                     "warn",
-                    "Call of Duty telemetry (OCR)",
+                    "In-game overlay telemetry (OCR)",
                     "No fresh readings",
-                    "Call of Duty is open but PacketBoss is not reading ping/loss. Show both HUD widgets, use borderless windowed mode if needed, or use Retry OCR on session details.",
+                    "The game is open but PacketBoss is not reading ping/loss. Show both HUD widgets, use borderless windowed mode if needed, or use Retry OCR on session details.",
                 )
             });
         }
@@ -543,12 +544,12 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
             ),
             (
                 "cod-ocr",
-                "Read Call of Duty telemetry (OCR)",
+                "Read in-game overlay telemetry (OCR)",
                 app.cod_ocr_enabled,
             ),
             (
                 "full-packet-capture",
-                "Capture Call of Duty matches with Packet Monitor",
+                "Capture matches with Packet Monitor",
                 app.full_packet_capture_enabled,
             ),
         ]);
@@ -559,7 +560,7 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
     let wizard = &app.router_wizard;
     json!({
         "toggles": toggles, "profile": app.game_profile.name(), "game_port": app.game_port,
-        "profiles": GameProfile::OPTIONS.map(|profile| (profile.name(), profile.accepts_custom_port(), profile.remote_port())),
+        "profiles": GameProfile::options().into_iter().map(|profile| (profile.name(), profile.accepts_custom_port(), profile.remote_port())).collect::<Vec<_>>(),
         "editable_detection": app.capture.is_none() && app.saving.is_none() && app.external.is_none(),
         "router": app.path_router, "isp_first": app.path_isp_first, "isp_upstream": app.path_isp_upstream,
         "path_status": app.path_test_status, "path_busy": app.path_test_request.is_some(),
