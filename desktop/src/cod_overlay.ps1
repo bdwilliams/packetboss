@@ -148,52 +148,57 @@ public static class OverlayWindow {
         }
         $fpsValue = ''
         $vramValue = ''
-        try {
-            # Prefer geometry near the FPS label so we don't steal CPU/GPU/ping digits.
-            if ($null -eq $words) {
-                $words = @($result.Lines | ForEach-Object { $_.Words } | Sort-Object { $_.BoundingRect.X })
-            }
-            foreach ($fpsWord in $words) {
-                if ($fpsWord.Text -notmatch '^(?i)FPS[:|]?$') { continue }
-                $box = $fpsWord.BoundingRect
-                $near = $words | Where-Object {
-                    $_.Text -match '^\d{1,4}(?:[.,]\d+)?$' -and
-                    [Math]::Abs(($_.BoundingRect.Y + $_.BoundingRect.Height / 2) - ($box.Y + $box.Height / 2)) -le ($box.Height * 1.6) -and
-                    (
-                        ($_.BoundingRect.X -ge ($box.X + $box.Width - 2) -and $_.BoundingRect.X -le ($box.X + $box.Width + $box.Height * 4)) -or
-                        ($_.BoundingRect.X + $_.BoundingRect.Width -le ($box.X + 2) -and ($box.X - ($_.BoundingRect.X + $_.BoundingRect.Width)) -le ($box.Height * 4))
-                    )
-                } | Sort-Object {
-                    [Math]::Abs(($_.BoundingRect.X + $_.BoundingRect.Width / 2) - ($box.X + $box.Width / 2))
-                } | Select-Object -First 1
-                if ($null -ne $near) {
-                    $candidate = [double]($near.Text -replace ',', '.')
-                    # Instantaneous CoD FPS is usually 20–400; reject tiny HUD noise.
-                    if ($candidate -ge 20 -and $candidate -le 400) {
-                        $fpsValue = $near.Text
-                        break
+        # Budget FPS/VRAM OCR to match-looking frames so lobby phase work does not starve
+        # ping/loss detection and auto-detect on the UI thread.
+        $budgetFps = ($phase -eq '') -and ($latency.Success -or $loss -ne '')
+        if ($budgetFps) {
+            try {
+                # Prefer geometry near the FPS label so we don't steal CPU/GPU/ping digits.
+                if ($null -eq $words) {
+                    $words = @($result.Lines | ForEach-Object { $_.Words } | Sort-Object { $_.BoundingRect.X })
+                }
+                foreach ($fpsWord in $words) {
+                    if ($fpsWord.Text -notmatch '^(?i)FPS[:|]?$') { continue }
+                    $box = $fpsWord.BoundingRect
+                    $near = $words | Where-Object {
+                        $_.Text -match '^\d{1,4}(?:[.,]\d+)?$' -and
+                        [Math]::Abs(($_.BoundingRect.Y + $_.BoundingRect.Height / 2) - ($box.Y + $box.Height / 2)) -le ($box.Height * 1.6) -and
+                        (
+                            ($_.BoundingRect.X -ge ($box.X + $box.Width - 2) -and $_.BoundingRect.X -le ($box.X + $box.Width + $box.Height * 4)) -or
+                            ($_.BoundingRect.X + $_.BoundingRect.Width -le ($box.X + 2) -and ($box.X - ($_.BoundingRect.X + $_.BoundingRect.Width)) -le ($box.Height * 4))
+                        )
+                    } | Sort-Object {
+                        [Math]::Abs(($_.BoundingRect.X + $_.BoundingRect.Width / 2) - ($box.X + $box.Width / 2))
+                    } | Select-Object -First 1
+                    if ($null -ne $near) {
+                        $candidate = [double]($near.Text -replace ',', '.')
+                        # Instantaneous CoD FPS is usually 20–400; reject tiny HUD noise.
+                        if ($candidate -ge 20 -and $candidate -le 400) {
+                            $fpsValue = $near.Text
+                            break
+                        }
                     }
                 }
-            }
-            if ($fpsValue -eq '') {
-                $fps = [regex]::Match($text, '(?i)(?:\bFPS\s*[:|]?\s*(\d{2,3}(?:[.,]\d+)?)|(\d{2,3}(?:[.,]\d+)?)\s*FPS\b)')
-                if ($fps.Success) {
-                    $fpsValue = if ($fps.Groups[1].Success) { $fps.Groups[1].Value } else { $fps.Groups[2].Value }
+                if ($fpsValue -eq '') {
+                    $fps = [regex]::Match($text, '(?i)(?:\bFPS\s*[:|]?\s*(\d{2,3}(?:[.,]\d+)?)|(\d{2,3}(?:[.,]\d+)?)\s*FPS\b)')
+                    if ($fps.Success) {
+                        $fpsValue = if ($fps.Groups[1].Success) { $fps.Groups[1].Value } else { $fps.Groups[2].Value }
+                    }
                 }
+                $vramPct = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*%')
+                $vramGb = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:GB|G)\b')
+                if ($vramPct.Success) {
+                    $vramValue = ($vramPct.Groups[1].Value -replace ',', '.') + '%'
+                } elseif ($vramGb.Success) {
+                    $vramValue = ($vramGb.Groups[1].Value -replace ',', '.') + 'GB'
+                }
+            } catch {
+                $fpsValue = ''
+                $vramValue = ''
             }
-            $vramPct = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*%')
-            $vramGb = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:GB|G)\b')
-            if ($vramPct.Success) {
-                $vramValue = ($vramPct.Groups[1].Value -replace ',', '.') + '%'
-            } elseif ($vramGb.Success) {
-                $vramValue = ($vramGb.Groups[1].Value -replace ',', '.') + 'GB'
-            }
-        } catch {
-            $fpsValue = ''
-            $vramValue = ''
         }
         [Console]::WriteLine("SAMPLE|" + $latency.Groups[1].Value + "|" + $loss + "|" + $fpsValue + "|" + $vramValue)
-        # Match end still keys off ping/loss HUD only — FPS overlays stay on in lobbies.
+        # Match end still keys off ping/loss HUD only — FPS is budgeted away in lobby/phase frames.
         if ($foreground -and !$latency.Success -and $loss -eq '') {
             [Console]::WriteLine('HUD_ABSENT')
         }

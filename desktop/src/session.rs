@@ -414,6 +414,218 @@ pub fn discovery_process_label(
 pub const QUIET_SECONDS: i64 = 60;
 pub const COD_ALERT_QUIET_SECONDS: i64 = 40;
 
+/// Coarse Call of Duty session phase for Live gating (lobby vs match vs post-match).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodSessionPhase {
+    Unknown,
+    Lobby,
+    MatchActive,
+    PostMatch,
+}
+
+impl CodSessionPhase {
+    pub fn api_label(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Lobby => "lobby",
+            Self::MatchActive => "match_active",
+            Self::PostMatch => "post_match",
+        }
+    }
+
+    /// Lobby / post-match UI — not an active match for auto-start or MATCH ACTIVE badge.
+    pub fn blocks_match_start(self) -> bool {
+        matches!(self, Self::Lobby | Self::PostMatch)
+    }
+
+    /// Run OCR FPS / heavier PDH work only while we believe a match is up.
+    pub fn budgets_match_collectors(self) -> bool {
+        matches!(self, Self::MatchActive)
+    }
+}
+
+/// How long a lobby OCR label must stick before ending a recording (brief flicker ignored).
+pub const COD_LOBBY_END_HOLD_SECONDS: i64 = 6;
+pub const COD_POSTMATCH_END_HOLD_SECONDS: i64 = 2;
+pub const COD_OCR_PHASE_FRESH_SECONDS: i64 = 4;
+
+pub fn classify_ocr_phase_label(label: &str) -> Option<CodSessionPhase> {
+    match label {
+        "Signing in" | "Searching for a match" | "Waiting for players" => {
+            Some(CodSessionPhase::Lobby)
+        }
+        "Post-match screen" => Some(CodSessionPhase::PostMatch),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CodPhaseEvidence {
+    /// Socket / Packet Monitor / confirmed auto-session / player confirm / sustained HUD session.
+    pub strong_match: bool,
+    /// Fresh in-match HUD telemetry without a lobby OCR label.
+    pub soft_match: bool,
+    /// Recent two-way match traffic (keeps MatchActive through brief lobby OCR).
+    pub recent_traffic: bool,
+}
+
+/// Tracks OCR lobby/post-match labels with hold times so brief flicker does not flip phase.
+#[derive(Default)]
+pub struct CodPhaseTracker {
+    /// (kind, first continuous sighting, last sighting)
+    ocr: Option<(CodSessionPhase, Timestamp, Timestamp)>,
+    label: Option<&'static str>,
+}
+
+impl CodPhaseTracker {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn observe_ocr_label(&mut self, time: Timestamp, label: &'static str) {
+        let Some(kind) = classify_ocr_phase_label(label) else {
+            return;
+        };
+        self.label = Some(label);
+        self.ocr = match self.ocr {
+            Some((prev, first, last))
+                if prev == kind && (time - last).num_milliseconds() <= 5_000 =>
+            {
+                Some((kind, first, time))
+            }
+            _ => Some((kind, time, time)),
+        };
+    }
+
+    pub fn ocr_label(&self, now: Timestamp) -> Option<&'static str> {
+        self.fresh_ocr(now).and(self.label)
+    }
+
+    fn fresh_ocr(&self, now: Timestamp) -> Option<(CodSessionPhase, Timestamp, Timestamp)> {
+        self.ocr.filter(|(_, _, last)| {
+            (0..=COD_OCR_PHASE_FRESH_SECONDS).contains(&(now - *last).num_seconds())
+        })
+    }
+
+    /// Lobby/post-match OCR held long enough to end a recording.
+    pub fn held_exit_phase(&self, now: Timestamp) -> Option<(CodSessionPhase, &'static str)> {
+        let (kind, first, _) = self.fresh_ocr(now)?;
+        let hold = match kind {
+            CodSessionPhase::PostMatch => COD_POSTMATCH_END_HOLD_SECONDS,
+            CodSessionPhase::Lobby => COD_LOBBY_END_HOLD_SECONDS,
+            _ => return None,
+        };
+        if (now - first).num_seconds() < hold {
+            return None;
+        }
+        Some((kind, self.label?))
+    }
+
+    /// Resolve Live / collector phase from OCR + process/endpoint evidence.
+    pub fn resolve(&self, now: Timestamp, evidence: CodPhaseEvidence) -> CodSessionPhase {
+        if let Some((CodSessionPhase::PostMatch, first, _)) = self.fresh_ocr(now) {
+            if (now - first).num_seconds() >= COD_POSTMATCH_END_HOLD_SECONDS
+                || !evidence.strong_match
+            {
+                return CodSessionPhase::PostMatch;
+            }
+        }
+        if evidence.strong_match {
+            // Brief lobby OCR must not drop MatchActive while traffic/HUD still say match.
+            if let Some((CodSessionPhase::Lobby, first, _)) = self.fresh_ocr(now) {
+                if (now - first).num_seconds() >= COD_LOBBY_END_HOLD_SECONDS
+                    && !evidence.recent_traffic
+                {
+                    return CodSessionPhase::Lobby;
+                }
+            }
+            return CodSessionPhase::MatchActive;
+        }
+        if let Some((kind, _, _)) = self.fresh_ocr(now) {
+            return kind;
+        }
+        if evidence.soft_match {
+            return CodSessionPhase::MatchActive;
+        }
+        CodSessionPhase::Unknown
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cod_phase_tracker_ignores_brief_lobby_flicker_while_match_evidence_holds() {
+    let start = crate::monitor::now();
+    let time = |seconds| start + chrono::Duration::seconds(seconds);
+    let mut tracker = CodPhaseTracker::default();
+    let strong = CodPhaseEvidence {
+        strong_match: true,
+        soft_match: false,
+        recent_traffic: true,
+    };
+    assert_eq!(
+        tracker.resolve(time(0), strong),
+        CodSessionPhase::MatchActive
+    );
+    tracker.observe_ocr_label(time(1), "Searching for a match");
+    // One lobby frame must not flip phase while traffic is still fresh.
+    assert_eq!(
+        tracker.resolve(time(2), strong),
+        CodSessionPhase::MatchActive
+    );
+    assert!(tracker.held_exit_phase(time(2)).is_none());
+    for second in 3..=8 {
+        tracker.observe_ocr_label(time(second), "Searching for a match");
+    }
+    // Held long enough, but recent traffic still keeps MatchActive.
+    assert_eq!(
+        tracker.resolve(time(8), strong),
+        CodSessionPhase::MatchActive
+    );
+    let quiet = CodPhaseEvidence {
+        strong_match: true,
+        soft_match: false,
+        recent_traffic: false,
+    };
+    assert_eq!(tracker.resolve(time(8), quiet), CodSessionPhase::Lobby);
+    assert_eq!(
+        tracker.held_exit_phase(time(8)).map(|(phase, _)| phase),
+        Some(CodSessionPhase::Lobby)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn cod_phase_tracker_lobby_blocks_start_and_postmatch_exits_sooner() {
+    let start = crate::monitor::now();
+    let time = |seconds| start + chrono::Duration::seconds(seconds);
+    let mut tracker = CodPhaseTracker::default();
+    tracker.observe_ocr_label(time(0), "Waiting for players");
+    assert!(CodSessionPhase::Lobby.blocks_match_start());
+    assert!(!CodSessionPhase::Lobby.budgets_match_collectors());
+    assert_eq!(
+        tracker.resolve(
+            time(1),
+            CodPhaseEvidence {
+                strong_match: false,
+                soft_match: true,
+                recent_traffic: false,
+            }
+        ),
+        CodSessionPhase::Lobby
+    );
+    tracker.observe_ocr_label(time(2), "Post-match screen");
+    tracker.observe_ocr_label(time(4), "Post-match screen");
+    assert_eq!(
+        tracker.held_exit_phase(time(4)).map(|(phase, label)| (phase, label)),
+        Some((CodSessionPhase::PostMatch, "Post-match screen"))
+    );
+    assert_eq!(
+        classify_ocr_phase_label("Signing in"),
+        Some(CodSessionPhase::Lobby)
+    );
+    assert_eq!(classify_ocr_phase_label("PING HUD"), None);
+}
+
 #[cfg(windows)]
 #[derive(Default)]
 pub struct CodHud {

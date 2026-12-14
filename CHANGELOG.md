@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Tighten CoD lobby vs MATCH ACTIVE phase gating: debounce lobby OCR so recordings do not end on flicker, budget OCR FPS/PDH off lobby frames, and expose `cod_session_phase` on the Live API.
 - Introduce a game-adapter registry so Call of Duty and Minecraft are plugged in the same way; adding another supported game only requires a new adapter entry.
 - Drive process gating, detection labels, and capability checks from adapters so Live/Settings no longer hard-code Call of Duty.
 - Restore CoD match detection reliability: keep OCR ping/loss path first, shrink the HUD crop again, and stop per-tick process/PDH GPU scans from starving auto-detect.

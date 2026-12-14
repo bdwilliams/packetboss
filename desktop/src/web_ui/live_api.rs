@@ -15,6 +15,9 @@ pub struct LivePayload {
     pub can_confirm: bool,
     pub correcting_cod: bool,
     pub phase: &'static str,
+    /// CoD session phase for Live badge: unknown | lobby | match_active | post_match.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cod_session_phase: Option<&'static str>,
     pub recording: Option<String>,
     pub recording_secs: Option<i64>,
     pub details_open: bool,
@@ -207,6 +210,14 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
     } else {
         "waiting"
     };
+    #[cfg(windows)]
+    let cod_session_phase = matches!(
+        app.game_profile,
+        monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty
+    )
+    .then(|| app.cod_session_phase(now).api_label());
+    #[cfg(not(windows))]
+    let cod_session_phase = None;
     let recording_active = app.capture.is_some() || app.external.is_some();
     let recording_secs = app.capture.as_ref().map(|c| (now - c.started).num_seconds());
     let recording = recording_secs.map(|secs| format!("RECORDING {}", format_duration(secs)));
@@ -256,6 +267,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         },
         correcting_cod: app.capture.is_some() && app.session_supports_overlay_ocr(),
         phase,
+        cod_session_phase,
         recording,
         recording_secs,
         details_open: app.live_session_details,
