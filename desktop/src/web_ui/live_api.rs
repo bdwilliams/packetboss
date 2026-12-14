@@ -226,10 +226,11 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         "waiting"
     };
     #[cfg(windows)]
-    let cod_session_phase = matches!(
-        app.game_profile,
-        monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty
-    )
+    let cod_session_phase = (matches!(app.game_profile, monitor::GameProfile::Automatic)
+        || app
+            .game_profile
+            .adapter()
+            .is_some_and(|game| game.id() == crate::games::CALL_OF_DUTY))
     .then(|| app.cod_session_phase(now).api_label());
     #[cfg(not(windows))]
     let cod_session_phase = None;
