@@ -295,6 +295,8 @@ struct Dashboard {
     cod_ocr_failed: bool,
     #[cfg(windows)]
     cod_ocr_phase: Option<(Timestamp, &'static str)>,
+    #[cfg(windows)]
+    cod_phase: session::CodPhaseTracker,
     auto_suppressed: Option<String>,
     manual_cod_match: bool,
     cod_hud_session: bool,
@@ -579,6 +581,8 @@ impl Dashboard {
             cod_ocr_failed: false,
             #[cfg(windows)]
             cod_ocr_phase: None,
+            #[cfg(windows)]
+            cod_phase: session::CodPhaseTracker::default(),
             auto_suppressed: None,
             manual_cod_match: false,
             cod_hud_session: false,
@@ -1477,17 +1481,27 @@ impl Dashboard {
         self.poll_replay_hotkey();
         self.bandwidth.tick();
         let match_active = self.match_is_active_for_api(time);
-        self.system_perf.set_match_active(match_active);
+        #[cfg(windows)]
+        let collectors_match = self.cod_session_phase(time).budgets_match_collectors();
+        #[cfg(not(windows))]
+        let collectors_match = match_active;
+        // Prefer explicit CoD phase so lobby OCR does not keep PDH/GPU on a match cadence.
+        self.system_perf.set_match_active(collectors_match);
         #[cfg(windows)]
         {
             // Reuse the cached CoD PID — a full process snapshot every tick
             // starved auto-detect / OCR drain on the UI thread.
             self.system_perf.set_game_pid(self.cod_pid);
-            self.system_perf.set_game_overlay(
-                self.cod_ocr_latest.fps(time),
-                self.cod_ocr_latest.vram_pct(time),
-                self.cod_ocr_latest.vram_used_mb(time),
-            );
+            // Budget OCR FPS/VRAM into the strip only while MatchActive.
+            if collectors_match {
+                self.system_perf.set_game_overlay(
+                    self.cod_ocr_latest.fps(time),
+                    self.cod_ocr_latest.vram_pct(time),
+                    self.cod_ocr_latest.vram_used_mb(time),
+                );
+            } else {
+                self.system_perf.set_game_overlay(None, None, None);
+            }
         }
         self.system_perf.tick();
         if let Some(root) = self.workspace.clone() {
@@ -1684,11 +1698,14 @@ impl Dashboard {
         };
         #[cfg(windows)]
         {
+            let now = monitor::now();
             if session::discovery_has_process(&self.local_discovery, game) {
-                return self.cod_pre_match_phase(monitor::now()).is_none();
+                return !self.cod_session_phase(now).blocks_match_start()
+                    && self.cod_pre_match_phase(now).is_none();
             }
             return self.cod_running == Some(true)
-                && self.cod_pre_match_phase(monitor::now()).is_none()
+                && !self.cod_session_phase(now).blocks_match_start()
+                && self.cod_pre_match_phase(now).is_none()
                 && (self
                     .game_profile
                     .adapter()
@@ -1945,8 +1962,20 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
-    pub(crate) fn cod_detection_text(&self, _now: Timestamp) -> String {
+    pub(crate) fn cod_detection_text(&self, now: Timestamp) -> String {
         let mut parts = Vec::new();
+        match self.cod_session_phase(now) {
+            session::CodSessionPhase::Lobby => {
+                if let Some(label) = self.cod_phase.ocr_label(now) {
+                    parts.push(label.into());
+                } else {
+                    parts.push("Lobby".into());
+                }
+            }
+            session::CodSessionPhase::PostMatch => parts.push("Post-match".into()),
+            session::CodSessionPhase::MatchActive => {}
+            session::CodSessionPhase::Unknown => {}
+        }
         if !self.packet_monitor_status.is_empty() {
             parts.push(self.packet_monitor_status.clone());
         }
@@ -2373,6 +2402,8 @@ impl Dashboard {
         };
         self.manual_cod_match = false;
         self.cod_hud_session = false;
+        #[cfg(windows)]
+        self.cod_phase.clear();
         self.candidate = None;
         self.endpoint_source.clear();
         self.endpoint_override = None;
@@ -2735,7 +2766,7 @@ impl Dashboard {
 
 
 
-    fn match_is_active(&self, _now: Timestamp) -> bool {
+    fn match_is_active(&self, now: Timestamp) -> bool {
         if self.manual_cod_match {
             return true;
         }
@@ -2743,8 +2774,14 @@ impl Dashboard {
             return true;
         }
         #[cfg(windows)]
-        if self.cod_hud_session && !self.cod_match_quiet(_now) {
-            return true;
+        {
+            if self.cod_hud_session && !self.cod_match_quiet(now) {
+                return true;
+            }
+            // Lobby / post-match OCR must not keep "match active" from telemetry alone.
+            if self.cod_session_phase(now).blocks_match_start() {
+                return false;
+            }
         }
         self.overlay_latency().is_some()
     }
@@ -2756,10 +2793,46 @@ impl Dashboard {
                 || self.cod_ocr_latest.loss(now).is_some())
     }
 
+    #[cfg(windows)]
+    pub(crate) fn cod_session_phase(&self, now: Timestamp) -> session::CodSessionPhase {
+        if self.cod_running == Some(false) {
+            return session::CodSessionPhase::Unknown;
+        }
+        let recent_traffic = self.auto_session.as_ref().is_some_and(|session| {
+            (0..8).contains(&(now - session.last_active).num_seconds())
+        });
+        let strong_match = self.manual_cod_match
+            || self.auto_session.is_some()
+            || (self.cod_hud_session && !self.cod_match_quiet(now))
+            || (self.candidate.is_some() && recent_traffic);
+        let soft_match = self.cod_telemetry_fresh(now)
+            && self.cod_hud.sustained(now)
+            && self.cod_phase.ocr_label(now).is_none();
+        self.cod_phase.resolve(
+            now,
+            session::CodPhaseEvidence {
+                strong_match,
+                soft_match,
+                recent_traffic,
+            },
+        )
+    }
+
     pub(crate) fn match_is_active_for_api(&self, now: Timestamp) -> bool {
         let recording = self.capture.is_some() || self.external.is_some();
         if !recording {
             return false;
+        }
+        #[cfg(windows)]
+        {
+            // Prefer explicit phase so standby ↔ MATCH ACTIVE does not flicker on lobby OCR.
+            match self.cod_session_phase(now) {
+                session::CodSessionPhase::MatchActive => return true,
+                session::CodSessionPhase::Lobby | session::CodSessionPhase::PostMatch => {
+                    return false;
+                }
+                session::CodSessionPhase::Unknown => {}
+            }
         }
         if self.match_is_active(now) {
             return true;
@@ -2769,6 +2842,7 @@ impl Dashboard {
             if self.cod_running == Some(true)
                 && self.profile_tracks_game_process()
                 && self.cod_telemetry_fresh(now)
+                && !self.cod_session_phase(now).blocks_match_start()
             {
                 return true;
             }
@@ -2818,6 +2892,7 @@ impl Dashboard {
             self.cod_hud = session::CodHud::default();
             self.cod_ocr_latest = cod_overlay::Latest::default();
             self.cod_ocr_phase = None;
+            self.cod_phase.clear();
             self.cod_ocr_loss = None;
             self.cod_ocr_failed = false;
             self.last_idle_packet_check = None;
@@ -2890,6 +2965,7 @@ impl Dashboard {
                 cod_overlay::Reading::Ready => {}
                 cod_overlay::Reading::Phase(time, label) => {
                     self.cod_ocr_phase = Some((time, label));
+                    self.cod_phase.observe_ocr_label(time, label);
                 }
                 cod_overlay::Reading::HudAbsent(time) => {
                     if self.capture.is_some()
@@ -3088,9 +3164,15 @@ impl Dashboard {
         if !self.cod_ocr_enabled || self.cod_running != Some(true) {
             return None;
         }
-        self.cod_ocr_phase
-            .filter(|(time, _)| (0..=4).contains(&(now - *time).num_seconds()))
-            .map(|(_, label)| label)
+        // Fresh lobby/post-match OCR blocks auto-start even before the end-hold elapses.
+        self.cod_phase.ocr_label(now).or_else(|| {
+            self.cod_ocr_phase
+                .filter(|(time, _)| {
+                    (0..=session::COD_OCR_PHASE_FRESH_SECONDS)
+                        .contains(&(now - *time).num_seconds())
+                })
+                .map(|(_, label)| label)
+        })
     }
 
     #[cfg(windows)]
@@ -3099,16 +3181,27 @@ impl Dashboard {
         if !self.session_supports_overlay_ocr() || !self.cod_ocr_enabled {
             return;
         }
-        let phase = self.cod_pre_match_phase(now).filter(|_| {
-            self.cod_ocr_phase.is_some_and(|(time, _)| time > capture.started)
-        });
+        let ocr_after_start = self
+            .cod_ocr_phase
+            .is_some_and(|(time, _)| time > capture.started);
         let recent_traffic = self.auto_session.as_ref().is_some_and(|session| {
             (0..8).contains(&(now - session.last_active).num_seconds())
         });
-        let (label, reason) = if phase == Some("Post-match screen") {
-            ("Post-match screen", "OCR recognized the post-match screen.")
-        } else if self.cod_match_end.saw_hud && phase.is_some() && !recent_traffic {
-            ("Back in lobby", "OCR recognized a pre-match screen after the game HUD was visible.")
+        // Require sustained lobby/post-match OCR so a one-frame lobby flicker cannot end the match.
+        let held = ocr_after_start
+            .then(|| self.cod_phase.held_exit_phase(now))
+            .flatten();
+        let (label, reason) = if let Some((session::CodSessionPhase::PostMatch, label)) = held {
+            (label, "OCR recognized the post-match screen.")
+        } else if let Some((session::CodSessionPhase::Lobby, _)) = held {
+            if self.cod_match_end.saw_hud && !recent_traffic {
+                (
+                    "Back in lobby",
+                    "OCR recognized a pre-match screen after the game HUD was visible.",
+                )
+            } else {
+                return;
+            }
         } else if !recent_traffic && self.cod_match_end.absence_seconds(now)
             .is_some_and(|seconds| seconds >= session::COD_HUD_END_SECONDS)
         {
@@ -3126,7 +3219,8 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn refresh_cod_hud_session(&mut self, now: Timestamp) {
-        let pre_match = self.cod_pre_match_phase(now).is_some();
+        let phase = self.cod_session_phase(now);
+        // Lobby / post-match OCR alone must never start a recording.
         if !self.auto_detect
             || !self.cod_ocr_enabled
             || self.cod_running != Some(true)
@@ -3135,7 +3229,8 @@ impl Dashboard {
             || self.external.is_some()
             || self.saving.is_some()
             || self.close_after_save
-            || pre_match
+            || phase.blocks_match_start()
+            || self.cod_pre_match_phase(now).is_some()
             || !self.cod_hud.sustained(now)
         {
             return;
