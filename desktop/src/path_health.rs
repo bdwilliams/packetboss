@@ -247,16 +247,11 @@ pub fn isp_report_markdown(
     let snap = snapshot(workspace, window, retention_days, now);
     let cadence = snap.get("cadence").cloned().unwrap_or(json!({}));
     let hops = snap.get("hops").cloned().unwrap_or(json!({}));
-
-    let mut text = String::from("# PacketBoss path health report\n\n");
-    text.push_str(
-        "PacketBoss records independent PC path probes (router LAN, configured ISP hops, and public internet targets). These are not game OCR readings and are not proof of a single root cause—ICMP/TCP targets can rate-limit or drop replies while forwarding traffic.\n\n",
-    );
-    text.push_str(&format!(
-        "- **Window:** {}\n- **Retention setting:** {retention_days} days\n- **Cadence:** {}\n- **Incidents:** {}\n- **Median gap:** {}\n- **Longest quiet:** {}\n- **Hop counts:** router {}, ISP {}, public {}\n\n",
+    format_isp_report(
+        &incidents,
+        retention_days,
         window_label(window, retention_days),
         cadence.get("headline").and_then(Value::as_str).unwrap_or("—"),
-        cadence.get("count").and_then(Value::as_u64).unwrap_or(0),
         cadence
             .get("median_gap_label")
             .and_then(Value::as_str)
@@ -268,6 +263,83 @@ pub fn isp_report_markdown(
         hops.get("router").and_then(Value::as_u64).unwrap_or(0),
         hops.get("isp").and_then(Value::as_u64).unwrap_or(0),
         hops.get("public").and_then(Value::as_u64).unwrap_or(0),
+    )
+}
+
+/// Path health Markdown for incidents that fall inside `[start, end]` (inclusive).
+pub fn isp_report_markdown_between(
+    workspace: Option<&Path>,
+    start: Timestamp,
+    end: Timestamp,
+    retention_days: i64,
+) -> String {
+    let retention_days = clamp_retention_days(retention_days);
+    let mut incidents: Vec<_> = workspace
+        .map(load)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|incident| incident.time >= start && incident.time <= end)
+        .collect();
+    incidents.sort_by_key(|incident| incident.time);
+    let gaps: Vec<i64> = incidents
+        .windows(2)
+        .map(|pair| (pair[1].time - pair[0].time).num_seconds().max(0))
+        .collect();
+    let median_gap = median_i64(&gaps);
+    let mut router = 0usize;
+    let mut isp = 0usize;
+    let mut public = 0usize;
+    for incident in &incidents {
+        if incident.hops.iter().any(|hop| hop == "router") {
+            router += 1;
+        }
+        if incident.hops.iter().any(|hop| hop == "isp") {
+            isp += 1;
+        }
+        if incident.hops.iter().any(|hop| hop == "public") {
+            public += 1;
+        }
+    }
+    let window = format!(
+        "{} through {}",
+        start.format("%Y-%m-%d %H:%M:%S %:z"),
+        end.format("%Y-%m-%d %H:%M:%S %:z")
+    );
+    format_isp_report(
+        &incidents,
+        retention_days,
+        window,
+        cadence_label(median_gap, incidents.len()),
+        duration_label(median_gap).as_deref().unwrap_or("—"),
+        "—",
+        router as u64,
+        isp as u64,
+        public as u64,
+    )
+}
+
+fn format_isp_report(
+    incidents: &[Incident],
+    retention_days: i64,
+    window: impl AsRef<str>,
+    cadence: impl AsRef<str>,
+    median_gap: impl AsRef<str>,
+    longest_quiet: impl AsRef<str>,
+    router: u64,
+    isp: u64,
+    public: u64,
+) -> String {
+    let mut text = String::from("# PacketBoss path health report\n\n");
+    text.push_str(
+        "PacketBoss records independent PC path probes (router LAN, configured ISP hops, and public internet targets). These are not game OCR readings and are not proof of a single root cause—ICMP/TCP targets can rate-limit or drop replies while forwarding traffic.\n\n",
+    );
+    text.push_str(&format!(
+        "- **Window:** {}\n- **Retention setting:** {retention_days} days\n- **Cadence:** {}\n- **Incidents:** {}\n- **Median gap:** {}\n- **Longest quiet:** {}\n- **Hop counts:** router {router}, ISP {isp}, public {public}\n\n",
+        window.as_ref(),
+        cadence.as_ref(),
+        incidents.len(),
+        median_gap.as_ref(),
+        longest_quiet.as_ref(),
     ));
 
     if incidents.is_empty() {

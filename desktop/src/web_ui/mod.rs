@@ -41,6 +41,10 @@ mod commands {
         ExportReport {
             copy: bool,
         },
+        ExportCasePackage {
+            #[serde(default)]
+            copy: bool,
+        },
         OpenServer {
             endpoint: String,
         },
@@ -246,6 +250,35 @@ mod commands {
                 } else if let Some(root) = &app.workspace {
                     let report = archive::report(root, &selected).map_err(|e| e.to_string())?;
                     app.message = format!("Saved {}", report.display());
+                }
+            }
+            WebAction::ExportCasePackage { copy } => {
+                let Some(index) = app.selected_entry else {
+                    return Err("Open a session first to export a case package.".into());
+                };
+                let Some(entry) = app.entries.get(index).cloned() else {
+                    return Err("Selected session is no longer available.".into());
+                };
+                let Some(root) = app.workspace.clone() else {
+                    return Err("Workspace is not available for export.".into());
+                };
+                let clips = entry
+                    .stamp
+                    .as_deref()
+                    .map(|stamp| app.replays.clips_for_session(stamp))
+                    .unwrap_or_default();
+                let package = crate::case_package::export(
+                    &root,
+                    &entry,
+                    &clips,
+                    app.path_health_days,
+                    monitor::now(),
+                )?;
+                if copy {
+                    ctx.copy_text(package.path.display().to_string());
+                    app.message = format!("Case package ready (path copied): {}", package.path.display());
+                } else {
+                    app.message = format!("Case package saved to {}", package.path.display());
                 }
             }
             WebAction::OpenServer { endpoint } if known_endpoint(app, &endpoint) => {
