@@ -70,13 +70,18 @@ fn history(app: &Dashboard) -> Value {
             })
             .collect();
         json!({ "title": stamp, "details": archive::summarize(probes), "points": points })
-    } else if let Some((index, entry)) = selected {
+        } else if let Some((index, entry)) = selected {
         let endpoint = entry.endpoint.as_deref();
         let replays = entry
             .stamp
             .as_deref()
             .map(|stamp| replay_clips_json(app, stamp))
             .unwrap_or_default();
+        let scrub = app
+            .workspace
+            .as_deref()
+            .map(|root| archive::session_scrub_series(root, entry))
+            .unwrap_or_else(|| json!({ "game_samples": [], "path_samples": [] }));
         json!({
             "id": index,
             "title": entry.title,
@@ -84,6 +89,7 @@ fn history(app: &Dashboard) -> Value {
             "details": entry.details,
             "events": entry.events.iter().map(event).collect::<Vec<_>>(),
             "review": archive::session_review(entry),
+            "scrub": scrub,
             "outcome": crate::session_outcome(entry).0,
             "location": endpoint
                 .and_then(server::endpoint_address)

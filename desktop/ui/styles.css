@@ -1820,6 +1820,156 @@ body.phase-match .waiting-only {
   color: var(--muted);
 }
 
+.session-scrubber {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--card-border);
+}
+
+.session-scrubber h3 {
+  margin: 0;
+}
+
+.session-scrubber h4 {
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.session-scrubber-track {
+  position: relative;
+  height: 28px;
+  display: grid;
+  align-items: center;
+}
+
+.session-scrubber-markers {
+  position: absolute;
+  inset: 0 2px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.session-scrubber-mark {
+  position: absolute;
+  top: 3px;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: 2px;
+  padding: 0;
+  cursor: pointer;
+  pointer-events: auto;
+  background: var(--muted);
+}
+
+.session-scrubber-mark.kind-game_loss {
+  background: #f0c45a;
+  box-shadow: 0 0 0 2px rgba(240, 196, 90, 0.25);
+}
+
+.session-scrubber-mark.kind-probe_loss {
+  background: #ff7c82;
+  box-shadow: 0 0 0 2px rgba(255, 124, 130, 0.22);
+}
+
+.session-scrubber-mark.kind-diagnosis {
+  background: #c43d52;
+}
+
+.session-scrubber-mark.kind-info {
+  background: #3a4850;
+  width: 6px;
+  height: 6px;
+  top: 4px;
+}
+
+.session-scrubber-range {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+  position: relative;
+  z-index: 2;
+  background: transparent;
+}
+
+.session-scrubber-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--text-sm);
+  color: var(--nav-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-scrubber-clock {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.session-scrubber-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  font-size: 12px;
+  color: var(--card-sub);
+}
+
+.session-scrubber-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-scrubber-legend-item::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--muted);
+}
+
+.session-scrubber-legend-item.kind-game_loss::before { background: #f0c45a; }
+.session-scrubber-legend-item.kind-probe_loss::before { background: #ff7c82; }
+.session-scrubber-legend-item.kind-diagnosis::before { background: #c43d52; }
+
+.session-scrubber-moment {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  background: #10171c;
+}
+
+.session-scrubber-moment-time {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--body);
+}
+
+.session-scrubber-moment-event {
+  margin: 0;
+  line-height: 1.35;
+}
+
+.session-scrubber-metrics {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.session-scrubber-metric {
+  font-size: var(--text-sm);
+  color: var(--card-sub);
+  font-variant-numeric: tabular-nums;
+}
+
 .session-timeline {
   list-style: none;
   margin: 0;

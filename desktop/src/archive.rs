@@ -615,9 +615,8 @@ pub fn capture_window_bounds(entry: &Entry) -> Option<(Timestamp, Timestamp)> {
     let (start, end) = rest.split_once(" through ")?;
     let parse = |value: &str| {
         let value = value.trim().trim_end_matches('.');
-        Timestamp::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f %:z")
-            .or_else(|_| Timestamp::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.3f %:z"))
-            .ok()
+        monitor::parse_time(value)
+            .or_else(|| Timestamp::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.3f %:z").ok())
     };
     Some((parse(start)?, parse(end)?))
 }
@@ -625,6 +624,116 @@ pub fn capture_window_bounds(entry: &Entry) -> Option<(Timestamp, Timestamp)> {
 fn capture_window_seconds(entry: &Entry) -> Option<i64> {
     let (start, end) = capture_window_bounds(entry)?;
     Some((end - start).num_seconds().max(0))
+}
+
+fn timeline_event_kind(event: &Event) -> &'static str {
+    let summary = event.summary.as_str();
+    if summary.contains("Game-reported")
+        || summary.contains("packet loss")
+        || summary.starts_with("Reported in-game loss")
+    {
+        "game_loss"
+    } else if summary.contains("Probe-loss") || summary.contains("missed probes") {
+        "probe_loss"
+    } else if event.severity != Severity::Info {
+        "diagnosis"
+    } else {
+        "info"
+    }
+}
+
+/// Downsampled in-game OCR samples for the session scrubber (loss spikes preferred).
+pub fn capture_game_telemetry(root: &Path, stamp: &str) -> Vec<(Timestamp, Option<f64>, Option<f64>)> {
+    let path = root
+        .join("outputs")
+        .join(format!("PacketBoss Call of Duty Telemetry - {stamp}.csv"));
+    let Ok(mut reader) = reader(path, false) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for row in reader.records().flatten() {
+        let Some(time) = row.get(0).and_then(monitor::parse_time) else {
+            continue;
+        };
+        let latency = row.get(2).and_then(|value| value.parse().ok());
+        let loss = row.get(3).and_then(|value| value.parse().ok());
+        if latency.is_none() && loss.is_none() {
+            continue;
+        }
+        rows.push((time, latency, loss));
+    }
+    rows
+}
+
+/// Compact scrub series for Sessions detail (offsets relative to capture start).
+pub fn session_scrub_series(root: &Path, entry: &Entry) -> serde_json::Value {
+    use serde_json::json;
+
+    let Some(stamp) = entry.stamp.as_deref() else {
+        return json!({ "game_samples": [], "path_samples": [] });
+    };
+    let bounds = capture_window_bounds(entry).or_else(|| {
+        let first = entry.events.first()?.time;
+        let last = entry.events.last()?.time;
+        Some((first, last))
+    });
+    let Some((start, end)) = bounds else {
+        return json!({ "game_samples": [], "path_samples": [] });
+    };
+    let duration = (end - start).num_seconds().max(1);
+
+    let mut game_samples = Vec::new();
+    let game_rows = capture_game_telemetry(root, stamp);
+    let step = (game_rows.len() / 48).max(1);
+    for (index, (time, latency, loss)) in game_rows.iter().enumerate() {
+        if *time < start || *time > end {
+            continue;
+        }
+        let loss_spike = loss.is_some_and(|pct| pct > 0.0);
+        if !loss_spike && index % step != 0 {
+            continue;
+        }
+        let offset = (*time - start).num_seconds().clamp(0, duration);
+        game_samples.push(json!({
+            "offset_secs": offset,
+            "game_latency_ms": latency,
+            "game_loss_pct": loss,
+            "key": loss_spike,
+        }));
+        if game_samples.len() >= 80 {
+            break;
+        }
+    }
+
+    let probes = capture_probes(root, stamp, false);
+    let step = (probes.len() / 48).max(1);
+    let mut path_samples = Vec::new();
+    for (index, probe) in probes.iter().enumerate() {
+        if probe.time < start || probe.time > end {
+            continue;
+        }
+        let miss = probe.ms.is_none();
+        if !miss && index % step != 0 {
+            continue;
+        }
+        let offset = (probe.time - start).num_seconds().clamp(0, duration);
+        path_samples.push(json!({
+            "offset_secs": offset,
+            "path_ms": probe.ms,
+            "path_miss": miss,
+            "target": probe.target,
+            "method": probe.method.label(),
+            "key": miss,
+        }));
+        if path_samples.len() >= 80 {
+            break;
+        }
+    }
+
+    json!({
+        "game_samples": game_samples,
+        "path_samples": path_samples,
+    })
 }
 
 fn format_duration_seconds(seconds: i64) -> String {
@@ -639,8 +748,16 @@ fn format_duration_seconds(seconds: i64) -> String {
 pub fn session_review(entry: &Entry) -> serde_json::Value {
     use serde_json::json;
 
-    let duration_secs = capture_window_seconds(entry);
+    let bounds = capture_window_bounds(entry).or_else(|| {
+        let first = entry.events.first()?.time;
+        let last = entry.events.last()?.time;
+        Some((first, last))
+    });
+    let duration_secs = bounds
+        .map(|(start, end)| (end - start).num_seconds().max(0))
+        .or_else(|| capture_window_seconds(entry));
     let duration = duration_secs.map(format_duration_seconds);
+    let origin = bounds.map(|(start, _)| start);
     let end = entry.events.iter().rev().find(|event| {
         event.summary.contains("Match ended")
             || event.summary.contains("Automatic recording ended")
@@ -699,12 +816,18 @@ pub fn session_review(entry: &Entry) -> serde_json::Value {
         .iter()
         .filter(|event| event_belongs_in_review_timeline(event))
         .map(|event| {
+            let offset_secs = origin
+                .map(|start| (event.time - start).num_seconds().max(0))
+                .unwrap_or(0);
             json!({
                 "time": event.time.format("%I:%M:%S %p").to_string().trim_start_matches('0').to_string(),
+                "offset_secs": offset_secs,
+                "epoch_ms": event.time.timestamp_millis(),
                 "severity": event.severity.label(),
                 "summary": event.summary,
                 "detail": event.detail,
                 "endpoint": event.endpoint,
+                "kind": timeline_event_kind(event),
                 "notable": event_belongs_in_isp_timeline(event),
             })
         })
@@ -714,6 +837,8 @@ pub fn session_review(entry: &Entry) -> serde_json::Value {
         "headline": headline,
         "duration": duration,
         "duration_secs": duration_secs,
+        "start_ms": bounds.map(|(start, _)| start.timestamp_millis()),
+        "end_ms": bounds.map(|(_, end)| end.timestamp_millis()),
         "window": window,
         "hostname": hostname,
         "ended": end.map(|event| event.summary.clone()),
@@ -820,6 +945,8 @@ mod tests {
         assert_eq!(review["headline"], "Path probe bursts; game HUD stayed clean");
         assert_eq!(review["probe_loss_events"], 1);
         assert_eq!(review["ended"], "Match ended");
+        assert_eq!(review["timeline"][1]["offset_secs"], 300);
+        assert_eq!(review["timeline"][1]["kind"], "probe_loss");
     }
 
     #[test]
