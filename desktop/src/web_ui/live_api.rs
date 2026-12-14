@@ -39,6 +39,7 @@ pub struct LivePayload {
     pub baselines: Vec<BaselineCompare>,
     pub baseline_summary: Option<String>,
     pub reputation: Option<ReputationPayload>,
+    pub bad_server_alert: Option<BadServerAlert>,
     pub bandwidth: Option<BandwidthPayload>,
     pub recording_intel: RecordingPayload,
     pub system_health: Option<crate::intelligence::system_perf::SystemHealthStrip>,
@@ -156,6 +157,20 @@ pub struct ReputationPayload {
     pub matches: u32,
     pub typical_ping: Option<String>,
     pub exact: bool,
+    pub flagged: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BadServerAlert {
+    pub endpoint: String,
+    pub severity: &'static str,
+    pub headline: String,
+    pub summary: String,
+    pub spikes: u32,
+    pub note: String,
+    pub blocked: bool,
+    pub reason: &'static str,
+    pub can_firewall: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -288,6 +303,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         baselines: baseline_compares(app, now, match_active),
         baseline_summary: baseline_summary(app, now, match_active),
         reputation: reputation_payload(app, match_active),
+        bad_server_alert: bad_server_alert(app, match_active),
         bandwidth: bandwidth_payload(app),
         recording_intel: {
             let health = app.replays.capture_health();
@@ -916,13 +932,98 @@ fn reputation_payload(app: &Dashboard, match_active: bool) -> Option<ReputationP
     let card = app
         .reputation
         .card_for(&endpoint, region.as_deref(), hostname.as_deref());
+    let memory = app.server_memory.get(&endpoint);
+    let flagged = memory.is_some_and(|entry| entry.blocked || entry.suppress_auto);
+    let mut summary = card.summary;
+    if flagged {
+        let flag = if memory.is_some_and(|entry| entry.blocked) {
+            "Marked bad/blocked"
+        } else {
+            "Auto-record suppressed"
+        };
+        summary = format!("{flag}. {summary}");
+    }
     Some(ReputationPayload {
         label: card.label,
         grade: card.grade.label().into(),
-        summary: card.summary,
+        summary,
         matches: card.matches,
         typical_ping: card.typical_ping_ms.map(|ms| format!("{ms:.0} ms")),
         exact: card.exact_endpoint,
+        flagged,
+    })
+}
+
+fn bad_server_alert(app: &Dashboard, match_active: bool) -> Option<BadServerAlert> {
+    if !match_active {
+        return None;
+    }
+    let endpoint = app.candidate.as_ref()?.key();
+    if app.bad_server_alert_dismissed.contains(&endpoint) {
+        return None;
+    }
+    let memory = app.server_memory.get(&endpoint);
+    let blocked = memory.is_some_and(|entry| entry.blocked);
+    let spikes = memory.map(|entry| entry.spikes).unwrap_or(0);
+    let note = memory
+        .map(|entry| entry.note.clone())
+        .filter(|note| !note.is_empty())
+        .unwrap_or_default();
+    let region = app
+        .candidate
+        .as_ref()
+        .and_then(|e| app.locations.get(&e.address))
+        .map(|loc| {
+            [loc.city.as_str(), loc.region.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .filter(|s| !s.is_empty());
+    let hostname = app
+        .candidate
+        .as_ref()
+        .and_then(|e| app.hostnames.get(&e.address))
+        .cloned();
+    let card = app
+        .reputation
+        .card_for(&endpoint, region.as_deref(), hostname.as_deref());
+    let poor = matches!(
+        card.grade,
+        crate::intelligence::reputation::ReputationGrade::Poor
+    );
+    if !blocked && spikes == 0 && !poor {
+        return None;
+    }
+    let (headline, reason) = if blocked {
+        ("BAD SERVER", "blocked")
+    } else if poor {
+        ("POOR REPUTATION", "poor_reputation")
+    } else {
+        ("LOSSY SERVER", "lossy")
+    };
+    let mut summary = app
+        .server_memory
+        .warning(&endpoint)
+        .unwrap_or_else(|| card.summary.clone());
+    if poor && !summary.to_ascii_lowercase().contains("reputation") {
+        summary = format!("{summary} · Reputation: {}", card.summary);
+    }
+    if !note.is_empty() && !summary.contains(&note) {
+        summary = format!("{summary} · {note}");
+    }
+    summary = format!("{summary} · {endpoint}");
+    Some(BadServerAlert {
+        endpoint,
+        severity: "high",
+        headline: headline.into(),
+        summary,
+        spikes,
+        note,
+        blocked,
+        reason,
+        can_firewall: cfg!(windows),
     })
 }
 

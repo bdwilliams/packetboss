@@ -374,6 +374,8 @@ struct Dashboard {
     map_message: String,
     server_memory: memory::ServerMemory,
     memory_warned: BTreeSet<String>,
+    /// Endpoints whose Live bad-server alert was dismissed this run.
+    bad_server_alert_dismissed: BTreeSet<String>,
     #[cfg(windows)]
     firewall_pending: Option<(firewall::Action, String)>,
     started_at: Instant,
@@ -659,6 +661,7 @@ impl Dashboard {
             map_message: String::new(),
             server_memory,
             memory_warned: BTreeSet::new(),
+            bad_server_alert_dismissed: BTreeSet::new(),
             #[cfg(windows)]
             firewall_pending: None,
             started_at: Instant::now(),
@@ -1690,6 +1693,13 @@ impl Dashboard {
     }
 
     fn auto_capture_allowed(&self, endpoint: &Endpoint) -> bool {
+        if self
+            .server_memory
+            .get(&endpoint.key())
+            .is_some_and(|entry| entry.suppress_auto)
+        {
+            return false;
+        }
         let game = endpoint
             .game
             .and_then(GameProfile::adapter)
@@ -2413,6 +2423,7 @@ impl Dashboard {
         self.pc_game_streak = 0;
         self.session_candidates.clear();
         self.memory_warned.clear();
+        self.bad_server_alert_dismissed.clear();
         let events = std::mem::take(&mut self.events);
         #[cfg(windows)]
         let full_packet_capture = self.full_packet_capture.take();
@@ -2589,6 +2600,58 @@ impl Dashboard {
         std::thread::spawn(move || {
             let _ = tx.send(firewall::change(action, target).map_err(|error| error.to_string()));
         });
+    }
+
+    pub(crate) fn bad_server_command(&mut self, command: &str) -> Result<(), String> {
+        let key = self
+            .candidate
+            .as_ref()
+            .map(Endpoint::key)
+            .ok_or_else(|| "No active game server to act on.".to_owned())?;
+        match command {
+            "dismiss" => {
+                self.bad_server_alert_dismissed.insert(key);
+                Ok(())
+            }
+            "suppress-auto" => {
+                self.auto_suppressed = Some(key.clone());
+                self.server_memory.set_suppress_auto(&key, true);
+                self.persist_server_memory();
+                self.bad_server_alert_dismissed.insert(key.clone());
+                self.message = format!("Won't auto-record {key} (remembered for future matches).");
+                Ok(())
+            }
+            "block" => {
+                #[cfg(windows)]
+                {
+                    let transport = self
+                        .candidate
+                        .as_ref()
+                        .filter(|endpoint| endpoint.key() == key)
+                        .map(|endpoint| endpoint.transport.as_str())
+                        .unwrap_or("udp");
+                    let target = LatencyTarget::from_key(&key, transport)
+                        .ok_or_else(|| "Invalid game server endpoint.".to_owned())?;
+                    self.selected_server = Some(key.clone());
+                    self.request_firewall_change(firewall::Action::Block, target);
+                    self.message = format!("Requesting Windows Firewall block for {key}…");
+                }
+                #[cfg(not(windows))]
+                {
+                    self.server_memory.mark_bad(
+                        &key,
+                        "Marked blocked (firewall blocking is Windows-only).",
+                    );
+                    self.persist_server_memory();
+                    self.bad_server_alert_dismissed.insert(key.clone());
+                    self.message = format!(
+                        "Remembered {key} as blocked. Firewall rules are Windows-only on this build."
+                    );
+                }
+                Ok(())
+            }
+            _ => Err("Unknown bad-server action.".into()),
+        }
     }
 
     pub(crate) fn request_ping(&mut self, target: LatencyTarget) {

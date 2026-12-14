@@ -1007,6 +1007,28 @@ button.event-banner {
   opacity: 0.88;
 }
 
+.bad-server-banner {
+  width: 100%;
+  cursor: default;
+}
+
+.bad-server-banner .event-body {
+  flex: 1 1 220px;
+}
+
+.bad-server-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.bad-server-actions .btn {
+  font-size: 13px;
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+
 .event-evidence {
   margin-top: 8px;
   padding: 12px 14px;
