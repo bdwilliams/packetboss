@@ -98,9 +98,9 @@ fn main() -> eframe::Result {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(concat!("PacketBoss v", env!("CARGO_PKG_VERSION")))
-        .with_inner_size([1480.0, 820.0])
+        .with_inner_size([1480.0, 960.0])
         .with_minimize_button(true)
-        .with_min_inner_size([960.0, 640.0]);
+        .with_min_inner_size([960.0, 720.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON) {
         viewport = viewport.with_icon(icon);
     }
@@ -278,6 +278,9 @@ struct Dashboard {
     cod_pid: Option<u32>,
     #[cfg(windows)]
     last_cod_check: Option<Instant>,
+    /// Continuous OCR telemetry while deciding to auto-join an in-progress match.
+    #[cfg(windows)]
+    join_in_telemetry_since: Option<Instant>,
     #[cfg(windows)]
     cod_ocr_enabled: bool,
     #[cfg(windows)]
@@ -566,6 +569,8 @@ impl Dashboard {
             cod_pid: None,
             #[cfg(windows)]
             last_cod_check: None,
+            #[cfg(windows)]
+            join_in_telemetry_since: None,
             #[cfg(windows)]
             cod_ocr_enabled,
             #[cfg(windows)]
@@ -1973,6 +1978,18 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn packet_monitor_live_snippet(&self) -> Option<&str> {
+        let status = self.packet_monitor_status.trim();
+        if status.is_empty()
+            || status == "Packet Monitor recording this match"
+            || status.starts_with("Starting full-match Packet Monitor")
+        {
+            return None;
+        }
+        Some(status)
+    }
+
+    #[cfg(windows)]
     pub(crate) fn cod_detection_text(&self, now: Timestamp) -> String {
         let mut parts = Vec::new();
         match self.cod_session_phase(now) {
@@ -1987,8 +2004,9 @@ impl Dashboard {
             session::CodSessionPhase::MatchActive => {}
             session::CodSessionPhase::Unknown => {}
         }
-        if !self.packet_monitor_status.is_empty() {
-            parts.push(self.packet_monitor_status.clone());
+        // Keep Live glanceable — skip steady-state "recording this match" noise.
+        if let Some(status) = self.packet_monitor_live_snippet() {
+            parts.push(status.to_owned());
         }
         if !self.pc_detection_status.is_empty() {
             parts.push(self.pc_detection_status.clone());
@@ -1997,15 +2015,9 @@ impl Dashboard {
             parts.push(self.router_status.clone());
         }
         if self.capture.is_some() && self.candidate.is_none() && !self.packet_monitor_elevated {
-            parts.push(
-                "Server not confirmed yet — run PacketBoss as administrator so Packet Monitor can identify the match server from this PC."
-                    .into(),
-            );
+            parts.push("Server unconfirmed · run as admin for Packet Monitor".into());
         } else if self.capture.is_some() && self.candidate.is_none() {
-            parts.push(
-                "Server not confirmed yet — waiting on Packet Monitor or router conntrack."
-                    .into(),
-            );
+            parts.push("Server unconfirmed · waiting on Packet Monitor".into());
         }
         if parts.is_empty() {
             format!("Watching {} traffic and telemetry.", self.tracked_game_label())
@@ -3068,12 +3080,15 @@ impl Dashboard {
         }) {
             self.record_match_ping(ms);
         }
-        // Always accumulate HUD sustain from ping+loss — gating on lobby OCR here
-        // reset the 16s clock every few seconds and blocked mid-match join-in.
-        if (sample.latency.is_some() || sample.loss.is_some())
-            && self.cod_ocr_latest.latency(sample.time).is_some()
-            && self.cod_ocr_latest.loss(sample.time).is_some()
-        {
+        // Accumulate HUD sustain from ping/loss. During join-in, either metric is
+        // enough so a partial OCR read can still arm auto-start without admin PM.
+        let both = self.cod_ocr_latest.latency(sample.time).is_some()
+            && self.cod_ocr_latest.loss(sample.time).is_some();
+        let join_in_partial = self.started_at.elapsed() < Duration::from_secs(90)
+            && (sample.latency.is_some() || sample.loss.is_some())
+            && (self.cod_ocr_latest.latency(sample.time).is_some()
+                || self.cod_ocr_latest.loss(sample.time).is_some());
+        if both || join_in_partial {
             self.cod_hud.observe(sample.time);
         }
         if self.capture.is_some()
@@ -3285,6 +3300,12 @@ impl Dashboard {
     #[cfg(windows)]
     fn refresh_cod_hud_session(&mut self, now: Timestamp) {
         let phase = self.cod_session_phase(now);
+        let join_in = self.started_at.elapsed() < Duration::from_secs(90);
+        let sustain_secs = if join_in {
+            session::COD_HUD_JOIN_IN_SUSTAIN_SECONDS
+        } else {
+            session::COD_HUD_SUSTAIN_SECONDS
+        };
         // Lobby / post-match without sustained HUD must never start a recording.
         // Sustained ping+loss (soft_match → MatchActive) is enough for join-in-progress.
         if !self.auto_detect
@@ -3296,7 +3317,7 @@ impl Dashboard {
             || self.saving.is_some()
             || self.close_after_save
             || phase.blocks_match_start()
-            || !self.cod_hud.sustained(now)
+            || !self.cod_hud.sustained_for(now, sustain_secs)
         {
             return;
         }
@@ -3311,10 +3332,55 @@ impl Dashboard {
             self.add_event(
                 "Game HUD detected".into(),
                 Severity::Info,
-                "Sustained ping and packet-loss readings started the recording. The game server is unconfirmed.".into(),
+                if join_in {
+                    "Joined an in-progress match from game HUD telemetry. The game server is unconfirmed.".into()
+                } else {
+                    "Sustained ping and packet-loss readings started the recording. The game server is unconfirmed.".into()
+                },
             );
             if self.packet_monitor_elevated {
                 self.request_packet_confirmation(stamp, "Game HUD detected · checking for a server…");
+            }
+        }
+    }
+
+    /// Non-admin path: when CoD is already running and OCR sees any ping/loss for a
+    /// few seconds (no lobby phase), start like the player tapped "I'm in a match".
+    fn maybe_auto_join_in_progress(&mut self, now: Timestamp) {
+        if self.started_at.elapsed() > Duration::from_secs(90) {
+            self.join_in_telemetry_since = None;
+            return;
+        }
+        if !self.auto_detect
+            || !self.can_confirm_cod_match()
+            || self.cod_session_phase(now).blocks_match_start()
+            || !self.cod_telemetry_fresh(now)
+        {
+            self.join_in_telemetry_since = None;
+            return;
+        }
+        let since = self
+            .join_in_telemetry_since
+            .get_or_insert_with(Instant::now);
+        if since.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        if !self.confirm_cod_match() {
+            return;
+        }
+        self.pc_detection_status =
+            "Joined in-progress match from game telemetry".into();
+        if !self.router_enrichment {
+            self.router_status = self.pc_detection_status.clone();
+        }
+        self.startup_match_checked = true;
+        self.join_in_telemetry_since = None;
+        if self.packet_monitor_elevated {
+            if let Some(stamp) = self.capture.as_ref().map(|c| c.stamp.clone()) {
+                self.request_packet_confirmation(
+                    stamp,
+                    "Joined in-progress match · checking for a server…",
+                );
             }
         }
     }
@@ -3635,7 +3701,9 @@ impl eframe::App for Dashboard {
         self.check_for_existing_match_pc();
         #[cfg(windows)]
         {
-            self.refresh_cod_hud_session(monitor::now());
+            let now = monitor::now();
+            self.refresh_cod_hud_session(now);
+            self.maybe_auto_join_in_progress(now);
             self.check_for_existing_match();
             self.retry_server_identification();
             self.refresh_full_packet_capture();

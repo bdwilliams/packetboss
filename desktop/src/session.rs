@@ -649,6 +649,13 @@ pub struct CodHud {
     suppressed: bool,
 }
 
+/// Default HUD sustain before auto-starting a recording from OCR alone.
+#[cfg(windows)]
+pub const COD_HUD_SUSTAIN_SECONDS: i64 = 16;
+/// Faster sustain when PacketBoss launches while a match may already be running.
+#[cfg(windows)]
+pub const COD_HUD_JOIN_IN_SUSTAIN_SECONDS: i64 = 5;
+
 #[cfg(windows)]
 impl CodHud {
     pub fn observe(&mut self, time: Timestamp) {
@@ -660,9 +667,17 @@ impl CodHud {
     }
 
     pub fn sustained(&self, now: Timestamp) -> bool {
+        self.sustained_for(now, COD_HUD_SUSTAIN_SECONDS)
+    }
+
+    pub fn sustained_for(&self, now: Timestamp, seconds: i64) -> bool {
         !self.suppressed
-            && self.since.is_some_and(|time| (now - time).num_seconds() >= 16)
-            && self.last.is_some_and(|time| (now - time).num_milliseconds() <= 2_500)
+            && self
+                .since
+                .is_some_and(|time| (now - time).num_seconds() >= seconds)
+            && self
+                .last
+                .is_some_and(|time| (now - time).num_milliseconds() <= 2_500)
     }
 
     pub fn suppress(&mut self) {
