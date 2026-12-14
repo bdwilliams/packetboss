@@ -300,6 +300,7 @@ function renderSessionDetail(entry) {
   const actions = [];
   if (entry.endpoint) actions.push(action("Server details", "open-server", { endpoint: entry.endpoint }));
   actions.push(action("Copy ISP report", "export-report", { copy: true }));
+  actions.push(action("Export case package", "export-case-package", { copy: true }));
   children.push(toolbar(...actions));
   const clips = entry.replays || [];
   if (clips.length) {

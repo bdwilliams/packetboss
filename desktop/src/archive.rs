@@ -605,7 +605,8 @@ fn event_belongs_in_review_timeline(event: &Event) -> bool {
         || event.summary.contains("Session boundary")
 }
 
-fn capture_window_seconds(entry: &Entry) -> Option<i64> {
+/// Parse the archived capture window bounds when present.
+pub fn capture_window_bounds(entry: &Entry) -> Option<(Timestamp, Timestamp)> {
     let detail = entry
         .details
         .iter()
@@ -618,8 +619,11 @@ fn capture_window_seconds(entry: &Entry) -> Option<i64> {
             .or_else(|_| Timestamp::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.3f %:z"))
             .ok()
     };
-    let start = parse(start)?;
-    let end = parse(end)?;
+    Some((parse(start)?, parse(end)?))
+}
+
+fn capture_window_seconds(entry: &Entry) -> Option<i64> {
+    let (start, end) = capture_window_bounds(entry)?;
     Some((end - start).num_seconds().max(0))
 }
 

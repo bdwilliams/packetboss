@@ -2,6 +2,7 @@
 
 mod alerts;
 mod archive;
+mod case_package;
 mod updater;
 #[cfg(windows)]
 mod cod_overlay;
