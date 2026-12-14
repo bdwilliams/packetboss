@@ -17,41 +17,46 @@ pub fn discover_local_game() -> Result<LocalDiscovery, String> {
     }
     #[cfg(target_os = "linux")]
     {
-        return discover_unix(
-            r#"pgrep -af 'cod(\.exe)?|Call of Duty|minecraft|bedrock|javaw?' 2>/dev/null | head -40 | while IFS= read -r line; do pid=${line%% *}; name=${line#* }; name=${name%% *}; echo "PROCESS|$pid|$name"; done; ss -tunapH 2>/dev/null || true"#,
-            parse_ss_socket_line,
+        let pattern = crate::games::process_name_needles().join("|");
+        let script = format!(
+            r#"pgrep -af '{pattern}' 2>/dev/null | head -40 | while IFS= read -r line; do pid=${{line%% *}}; name=${{line#* }}; name=${{name%% *}}; echo "PROCESS|$pid|$name"; done; ss -tunapH 2>/dev/null || true"#
         );
+        return discover_unix(&script, parse_ss_socket_line);
     }
     #[cfg(target_os = "macos")]
     {
-        return discover_unix(
-            r#"pgrep -ifl 'cod|Call of Duty|minecraft|bedrock|java' 2>/dev/null | head -40 | while IFS= read -r line; do pid=${line%% *}; name=${line#* }; echo "PROCESS|$pid|$name"; done; lsof -nP -iTCP -iUDP -sTCP:ESTABLISHED 2>/dev/null || true"#,
-            parse_lsof_socket_line,
+        let pattern = crate::games::process_name_needles().join("|");
+        let script = format!(
+            r#"pgrep -ifl '{pattern}' 2>/dev/null | head -40 | while IFS= read -r line; do pid=${{line%% *}}; name=${{line#* }}; echo "PROCESS|$pid|$name"; done; lsof -nP -iTCP -iUDP -sTCP:ESTABLISHED 2>/dev/null || true"#
         );
+        return discover_unix(&script, parse_lsof_socket_line);
     }
 }
 
 #[cfg(windows)]
 fn discover_windows() -> Result<LocalDiscovery, String> {
-    let output = crate::monitor::quiet("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            r#"
-$names = @('cod','javaw','java','Minecraft','Minecraft.Windows','bedrock_server')
-$procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $names -contains $_.ProcessName }
-$procs | ForEach-Object { 'PROCESS|' + $_.Id + '|' + $_.ProcessName }
-foreach ($p in $procs) {
-  Get-NetTCPConnection -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {
+    let names = crate::games::process_name_needles()
+        .into_iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let command = format!(
+        r#"
+$names = @({names})
+$procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $names -contains $_.ProcessName }}
+$procs | ForEach-Object {{ 'PROCESS|' + $_.Id + '|' + $_.ProcessName }}
+foreach ($p in $procs) {{
+  Get-NetTCPConnection -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {{
     'SOCKET|tcp|' + $_.LocalAddress + ':' + $_.LocalPort + '|' + $_.RemoteAddress + ':' + $_.RemotePort
-  }
-  Get-NetUDPEndpoint -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {
+  }}
+  Get-NetUDPEndpoint -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {{
     'SOCKET|udp|' + $_.LocalAddress + ':' + $_.LocalPort + '|*'
-  }
-}
-"#,
-        ])
+  }}
+}}
+"#
+    );
+    let output = crate::monitor::quiet("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &command])
         .output()
         .map_err(|error| format!("Local discovery unavailable: {error}"))?;
     if !output.status.success() {
@@ -103,10 +108,7 @@ fn parse_discovery_output(text: &str) -> LocalDiscovery {
 }
 
 fn interesting_game_port(proto: &str, local_port: u16, remote_port: u16) -> bool {
-    matches!(
-        (proto, local_port, remote_port),
-        ("udp", 3074, _) | ("tcp", _, 25565) | ("udp", _, 19132) | ("tcp", 25565, _) | ("udp", 19132, _)
-    )
+    crate::games::interesting_socket(proto, local_port, remote_port)
 }
 
 #[cfg(target_os = "linux")]
@@ -165,9 +167,10 @@ fn parse_lsof_socket_line(line: &str) -> Option<String> {
         .and_then(|port| port.parse().ok())
         .unwrap_or(0);
     let command = parts.first()?.to_ascii_lowercase();
-    let game_process = ["cod", "java", "minecraft", "bedrock"]
-        .iter()
-        .any(|needle| command.contains(needle));
+    let game_process = crate::games::process_name_needles().iter().any(|needle| {
+        let needle = needle.trim_end_matches(".exe").to_ascii_lowercase();
+        command.contains(&needle)
+    });
     if !game_process && !interesting_game_port(&proto, local_port, remote_port) {
         return None;
     }
@@ -280,15 +283,13 @@ fn match_game_socket(
     remote_port: u16,
 ) -> Option<GameProfile> {
     if profile == GameProfile::Automatic {
-        return match (proto, local_port, remote_port) {
-            ("tcp", _, 25565) => Some(GameProfile::MinecraftJava),
-            ("udp", _, 19132) => Some(GameProfile::MinecraftBedrock),
-            ("udp", 3074, _) => Some(GameProfile::CallOfDuty),
-            _ => None,
-        };
+        return crate::games::identify_socket(proto, local_port, remote_port, 0)
+            .map(|game| game.profile());
     }
-    if profile == GameProfile::CallOfDuty && proto == "udp" && local_port == 3074 {
-        return Some(GameProfile::CallOfDuty);
+    if let Some(game) = profile.adapter() {
+        return game
+            .matches_socket(proto, local_port, remote_port, port)
+            .then_some(profile);
     }
     if matches_profile_transport(profile, port, proto, local_port, remote_port) {
         return Some(profile);
@@ -304,9 +305,9 @@ fn matches_profile_transport(
     remote_port: u16,
 ) -> bool {
     match profile {
-        GameProfile::CallOfDuty => proto == "udp" && local_port == 3074,
-        GameProfile::MinecraftJava => proto == "tcp" && remote_port == 25565,
-        GameProfile::MinecraftBedrock => proto == "udp" && remote_port == 19132,
+        GameProfile::Game(_) => profile
+            .adapter()
+            .is_some_and(|game| game.matches_socket(proto, local_port, remote_port, port)),
         GameProfile::CustomTcp => proto == "tcp" && remote_port == port,
         GameProfile::CustomUdp => proto == "udp" && remote_port == port,
         GameProfile::Workspace | GameProfile::Automatic => false,
@@ -326,7 +327,11 @@ pub fn endpoints_from_local(
         .filter_map(|line| parse_socket_endpoint(line, profile, port, time))
         .collect::<Vec<_>>();
     for endpoint in &mut endpoints {
-        if endpoint.game == Some(GameProfile::CallOfDuty) {
+        if endpoint
+            .game
+            .and_then(GameProfile::adapter)
+            .is_some_and(|game| game.uses_packet_monitor())
+        {
             // A persistent socket is a hint, not a count of packets transmitted.
             continue;
         }
@@ -338,21 +343,41 @@ pub fn endpoints_from_local(
 }
 
 pub fn local_game_active(discovery: &LocalDiscovery, profile: GameProfile, port: u16) -> bool {
-    let has_socket = match profile {
-        GameProfile::CallOfDuty | GameProfile::Automatic => discovery.sockets.iter().any(|line| {
-            line.starts_with("SOCKET|udp|")
-                && line.split('|').nth(2).is_some_and(|local| {
-                    local.rsplit(':').next().is_some_and(|p| p == "3074")
-                })
+    let socket_matches = |game: &dyn crate::games::GameAdapter| -> bool {
+        discovery.sockets.iter().any(|line| {
+            let Some(rest) = line.strip_prefix("SOCKET|") else {
+                return false;
+            };
+            let parts: Vec<_> = rest.split('|').collect();
+            if parts.len() < 3 {
+                return false;
+            }
+            let proto = parts[0];
+            let Ok(local_port) = parts[1]
+                .rsplit(':')
+                .next()
+                .unwrap_or_default()
+                .parse::<u16>()
+            else {
+                return false;
+            };
+            let remote_port = parts[2]
+                .rsplit(':')
+                .next()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            game.matches_socket(proto, local_port, remote_port, port)
+        })
+    };
+    match profile {
+        GameProfile::Automatic => crate::games::ALL.iter().any(|game| {
+            socket_matches(*game)
+                && (!game.requires_running_process() || discovery_has_process(discovery, *game))
         }),
-        GameProfile::MinecraftJava => discovery
-            .sockets
-            .iter()
-            .any(|line| line.starts_with("SOCKET|tcp|") && line.contains(":25565")),
-        GameProfile::MinecraftBedrock => discovery
-            .sockets
-            .iter()
-            .any(|line| line.starts_with("SOCKET|udp|") && line.contains(":19132")),
+        GameProfile::Game(_) => profile.adapter().is_some_and(|game| {
+            socket_matches(game)
+                && (!game.requires_running_process() || discovery_has_process(discovery, game))
+        }),
         GameProfile::CustomTcp => discovery
             .sockets
             .iter()
@@ -362,21 +387,28 @@ pub fn local_game_active(discovery: &LocalDiscovery, profile: GameProfile, port:
             .iter()
             .any(|line| line.starts_with("SOCKET|udp|") && line.ends_with(&format!(":{port}"))),
         GameProfile::Workspace => !discovery.sockets.is_empty(),
+    }
+}
+
+pub fn discovery_has_process(discovery: &LocalDiscovery, game: &dyn crate::games::GameAdapter) -> bool {
+    discovery.game_processes.iter().any(|entry| {
+        let name = entry.split('|').nth(1).unwrap_or(entry.as_str());
+        crate::games::process_belongs_to(name, game)
+    })
+}
+
+pub fn discovery_process_label(
+    discovery: &LocalDiscovery,
+    profile: GameProfile,
+) -> Option<&'static str> {
+    let games: Vec<&'static dyn crate::games::GameAdapter> = match profile {
+        GameProfile::Automatic => crate::games::adapters_where(|game| game.requires_running_process()),
+        GameProfile::Game(_) => profile.adapter().into_iter().collect(),
+        _ => return None,
     };
-    if !has_socket {
-        return false;
-    }
-    match profile {
-        GameProfile::CallOfDuty => !discovery.game_processes.is_empty(),
-        GameProfile::Automatic => {
-            !discovery.game_processes.is_empty()
-                || discovery.sockets.iter().any(|line| {
-                    line.starts_with("SOCKET|tcp|") && line.contains(":25565")
-                        || line.starts_with("SOCKET|udp|") && line.contains(":19132")
-                })
-        }
-        _ => true,
-    }
+    games.into_iter().find_map(|game| {
+        discovery_has_process(discovery, game).then_some(game.name())
+    })
 }
 
 pub const QUIET_SECONDS: i64 = 60;
@@ -573,7 +605,7 @@ impl GameWatch {
             .retain(|_, (seen, _)| (time - *seen).num_seconds() <= 25);
         let mut current = BTreeMap::new();
         for endpoint in rows.iter().filter(|row| {
-            row.time == time && !(row.address.octets() == [185, 34, 107, 128] && row.port == 3074)
+            row.time == time && !crate::games::ignore_endpoint(row.address, row.port)
         }) {
             let expires = time + chrono::Duration::seconds(endpoint.ttl.clamp(0, 86_400));
             current
@@ -619,8 +651,11 @@ impl GameWatch {
                             .is_some_and(|(next, old)| next > old)
                 },
             );
-            let confirmed_new = self.new_flows.remove(key).is_some()
-                && endpoint.game != Some(crate::monitor::GameProfile::CallOfDuty);
+            let strict = endpoint
+                .game
+                .and_then(GameProfile::adapter)
+                .is_some_and(|game| game.confirmation_renewals() > 1);
+            let confirmed_new = self.new_flows.remove(key).is_some() && !strict;
             // A UDP entry that only counts down can survive well beyond the match.
             let active_now = counters_advanced
                 || confirmed_new
@@ -629,7 +664,7 @@ impl GameWatch {
             if active_now {
                 active.push(endpoint.clone());
             }
-            let can_confirm = if endpoint.game == Some(GameProfile::CallOfDuty) {
+            let can_confirm = if strict {
                 self.counters.get(key).is_some_and(|(outbound, _, inbound, _)| {
                     let grew = |current: Option<u64>, previous: Option<u64>| {
                         current.zip(previous).is_some_and(|(current, previous)| {
@@ -643,7 +678,7 @@ impl GameWatch {
             };
             if can_confirm {
                 self.renewals.entry(key.clone()).or_default().push_back(time);
-            } else if endpoint.game == Some(GameProfile::CallOfDuty) {
+            } else if strict {
                 self.renewals.remove(key);
             }
         }
@@ -668,11 +703,11 @@ impl GameWatch {
 
     pub fn preferred<'a>(&self, activity: &'a [Endpoint]) -> Option<&'a Endpoint> {
         let renewals_needed = |endpoint: &Endpoint| {
-            if endpoint.game == Some(GameProfile::CallOfDuty) {
-                2
-            } else {
-                1
-            }
+            endpoint
+                .game
+                .and_then(GameProfile::adapter)
+                .map(|game| game.confirmation_renewals())
+                .unwrap_or(1)
         };
         if let [endpoint] = activity {
             let needed = renewals_needed(endpoint);
@@ -717,7 +752,10 @@ pub fn established_match_endpoint(rows: &[Endpoint]) -> Option<Endpoint> {
                 && !endpoint.address.is_loopback()
                 && endpoint.port != 0
                 && endpoint.game.is_some()
-                && endpoint.game != Some(GameProfile::CallOfDuty)
+                && endpoint
+                    .game
+                    .and_then(GameProfile::adapter)
+                    .is_none_or(|game| game.confirmation_renewals() <= 1)
         })
         .cloned()
         .collect();
@@ -733,15 +771,23 @@ pub struct AutomaticSession {
 }
 
 impl AutomaticSession {
-    pub fn follow_active_cod_endpoint(
+    pub fn follow_active_endpoint(
         &mut self,
         time: Timestamp,
         preferred: &Endpoint,
         activity: &[Endpoint],
     ) -> Option<String> {
         let previous = self.endpoint.key();
-        if self.endpoint.game != Some(GameProfile::CallOfDuty)
-            || preferred.game != Some(GameProfile::CallOfDuty)
+        let splits = self
+            .endpoint
+            .game
+            .and_then(GameProfile::adapter)
+            .is_some_and(|game| game.split_session_on_endpoint_change())
+            && preferred
+                .game
+                .and_then(GameProfile::adapter)
+                .is_some_and(|game| game.split_session_on_endpoint_change());
+        if !splits
             || preferred.key() == previous
             || (time - self.last_active).num_seconds() < 24
             || activity.iter().any(|row| row.key() == previous)
@@ -784,7 +830,7 @@ mod tests {
         let mut ticks = BTreeMap::new();
         let endpoints = endpoints_from_local(
             &discovery,
-            GameProfile::CallOfDuty,
+            GameProfile::Game(crate::games::CALL_OF_DUTY),
             3074,
             time,
             &mut ticks,
@@ -798,7 +844,7 @@ mod tests {
     fn established_match_endpoint_requires_a_single_public_game_flow() {
         let time = crate::monitor::now();
         let endpoint = Endpoint {
-            game: Some(GameProfile::MinecraftJava),
+            game: Some(GameProfile::Game(crate::games::MINECRAFT_JAVA)),
             time,
             address: Ipv4Addr::new(203, 0, 113, 10),
             port: 25565,
@@ -828,14 +874,40 @@ mod tests {
         };
         assert!(local_game_active(
             &discovery,
-            GameProfile::MinecraftJava,
+            GameProfile::Game(crate::games::MINECRAFT_JAVA),
             25565
         ));
         assert!(!local_game_active(
             &discovery,
-            GameProfile::CallOfDuty,
+            GameProfile::Game(crate::games::CALL_OF_DUTY),
             3074
         ));
+    }
+
+    #[test]
+    fn process_required_games_need_their_own_process() {
+        let minecraft_only = LocalDiscovery {
+            game_processes: vec!["4321|javaw".into()],
+            sockets: vec!["SOCKET|udp|192.168.1.30:3074|203.0.113.42:33791".into()],
+        };
+        assert!(!local_game_active(
+            &minecraft_only,
+            GameProfile::Game(crate::games::CALL_OF_DUTY),
+            3074
+        ));
+        let with_cod = LocalDiscovery {
+            game_processes: vec!["1111|cod.exe".into()],
+            sockets: minecraft_only.sockets.clone(),
+        };
+        assert!(local_game_active(
+            &with_cod,
+            GameProfile::Game(crate::games::CALL_OF_DUTY),
+            3074
+        ));
+        assert_eq!(
+            discovery_process_label(&with_cod, GameProfile::Automatic),
+            Some("Call of Duty")
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -857,7 +929,7 @@ mod tests {
             time: start + chrono::Duration::seconds(4),
             address: "203.0.113.42".parse().unwrap(),
             port: 44998,
-            game: Some(crate::monitor::GameProfile::CallOfDuty),
+            game: Some(crate::monitor::GameProfile::Game(crate::games::CALL_OF_DUTY)),
             transport: "udp".into(),
             ttl: 30,
             assured: true,
@@ -935,7 +1007,7 @@ mod tests {
             time: start + chrono::Duration::seconds(4),
             address: "203.0.113.42".parse().unwrap(),
             port: 3074,
-            game: Some(crate::monitor::GameProfile::CallOfDuty),
+            game: Some(crate::monitor::GameProfile::Game(crate::games::CALL_OF_DUTY)),
             transport: "udp".into(),
             ttl: 30,
             assured: true,
@@ -993,7 +1065,7 @@ mod tests {
     fn call_of_duty_keeps_recording_while_same_server_remains_visible() {
         let start = crate::monitor::now();
         let mut row = Endpoint {
-            game: Some(crate::monitor::GameProfile::CallOfDuty),
+            game: Some(crate::monitor::GameProfile::Game(crate::games::CALL_OF_DUTY)),
             time: start,
             address: "203.0.113.42".parse().unwrap(),
             port: 3074,
@@ -1018,10 +1090,10 @@ mod tests {
         };
         let after = start + chrono::Duration::seconds(28);
         assert!(switching
-            .follow_active_cod_endpoint(after, &alternate, std::slice::from_ref(&row))
+            .follow_active_endpoint(after, &alternate, std::slice::from_ref(&row))
             .is_none());
         assert_eq!(
-            switching.follow_active_cod_endpoint(
+            switching.follow_active_endpoint(
                 after,
                 &alternate,
                 std::slice::from_ref(&alternate)
@@ -1054,7 +1126,7 @@ mod tests {
             time: start + chrono::Duration::seconds(4),
             address: "203.0.113.42".parse().unwrap(),
             port: 3074,
-            game: Some(crate::monitor::GameProfile::CallOfDuty),
+            game: Some(crate::monitor::GameProfile::Game(crate::games::CALL_OF_DUTY)),
             transport: "udp".into(),
             ttl: 30,
             assured: true,
@@ -1133,18 +1205,41 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub fn call_of_duty_running() -> Option<bool> {
-    match call_of_duty_pid() {
+pub fn adapter_process_running(pred: impl Fn(&dyn crate::games::GameAdapter) -> bool) -> Option<bool> {
+    match adapter_process_pid(pred) {
         Some(Some(_)) => Some(true),
         Some(None) => Some(false),
         None => None,
     }
 }
 
-/// `Some(Some(pid))` when cod.exe is running, `Some(None)` when the process list
-/// was read and CoD is absent, `None` if the snapshot failed.
+#[cfg(windows)]
+pub fn call_of_duty_running() -> Option<bool> {
+    adapter_process_running(|game| game.requires_running_process())
+}
+
+/// `Some(Some(pid))` when a matching process is running, `Some(None)` when the
+/// process list was read and no match was found, `None` if the snapshot failed.
+#[cfg(windows)]
+pub fn adapter_process_pid(
+    pred: impl Fn(&dyn crate::games::GameAdapter) -> bool,
+) -> Option<Option<u32>> {
+    let needles = crate::games::process_needles_where(pred);
+    if needles.is_empty() {
+        return Some(None);
+    }
+    process_names_pid(&needles)
+}
+
 #[cfg(windows)]
 pub fn call_of_duty_pid() -> Option<Option<u32>> {
+    adapter_process_pid(|game| {
+        game.requires_running_process() || game.supports_overlay_ocr()
+    })
+}
+
+#[cfg(windows)]
+fn process_names_pid(needles: &[&str]) -> Option<Option<u32>> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::{
@@ -1169,7 +1264,12 @@ pub fn call_of_duty_pid() -> Option<Option<u32>> {
                     .split(|unit| *unit == 0)
                     .next()
                     .unwrap_or_default();
-                if String::from_utf16_lossy(name).eq_ignore_ascii_case("cod.exe") {
+                let process = String::from_utf16_lossy(name);
+                if needles.iter().any(|needle| {
+                    let needle = needle.trim_end_matches(".exe");
+                    process.eq_ignore_ascii_case(needle)
+                        || process.eq_ignore_ascii_case(&format!("{needle}.exe"))
+                }) {
                     found = Some(Some(entry.th32ProcessID));
                     break;
                 }

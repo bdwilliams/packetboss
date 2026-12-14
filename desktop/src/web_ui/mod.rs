@@ -264,7 +264,7 @@ mod commands {
             WebAction::LocateServers if app.map_lookup.is_none() => app.lookup_web_map_locations(),
             WebAction::SetPreference { key, value } => set_preference(ctx, app, &key, value)?,
             WebAction::SetProfile { profile, port } if can_reconfigure(app) => {
-                let selected = GameProfile::OPTIONS
+                let selected = GameProfile::options()
                     .into_iter()
                     .find(|item| item.name() == profile)
                     .ok_or_else(|| "Unknown detection profile.".to_owned())?;

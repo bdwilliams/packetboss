@@ -220,7 +220,8 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
     let chart = chart_payload(app, now, match_active);
     let (page, page_data) = super::pages::snapshot(app, now);
     #[cfg(windows)]
-    let detection = matches!(app.game_profile, monitor::GameProfile::Automatic | monitor::GameProfile::CallOfDuty)
+    let detection = app
+        .profile_tracks_game_process()
         .then(|| app.cod_detection_text(now));
     #[cfg(not(windows))]
     let detection = None;
@@ -253,7 +254,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
                 None
             }
         },
-        correcting_cod: app.capture.is_some() && app.session_game() == "Call of Duty",
+        correcting_cod: app.capture.is_some() && app.session_supports_overlay_ocr(),
         phase,
         recording,
         recording_secs,
@@ -527,7 +528,7 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
         };
     }
     #[cfg(windows)]
-    let ago = (app.cod_ocr_enabled && app.session_game() == "Call of Duty")
+    let ago = (app.cod_ocr_enabled && app.session_supports_overlay_ocr())
         .then(|| app.cod_ocr_latest.newest_time())
         .flatten()
         .map(|t| seconds_ago(_now, t));
@@ -538,7 +539,7 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
         .map(|a| format!("{game} telemetry · {a}"))
         .unwrap_or_else(|| format!("{game} telemetry"));
     #[cfg(windows)]
-    let loss = (app.cod_ocr_enabled && game == "Call of Duty")
+    let loss = (app.cod_ocr_enabled && app.session_supports_overlay_ocr())
         .then(|| app.cod_ocr_latest.loss(_now))
         .flatten();
     #[cfg(not(windows))]
