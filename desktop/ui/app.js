@@ -592,6 +592,8 @@ function applyPayload(data) {
   const standby = $("standby-banner");
   if (standby) standby.hidden = true;
 
+  renderBadServerAlert(data.bad_server_alert);
+
   const eventBanner = $("event-banner");
   const evidence = $("event-evidence");
   if (eventBanner) {
@@ -786,9 +788,34 @@ function wireControls() {
       pollSoon();
     }
   });
+  $("bad-server-actions")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-bad-cmd]");
+    if (!btn) return;
+    event.preventDefault();
+    postBusy(btn, "bad-server-command", { command: btn.dataset.badCmd }, "Working…");
+  });
   document.querySelectorAll(".nav-item[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => navigateOptimistic(btn.dataset.nav));
   });
+}
+
+function renderBadServerAlert(alert) {
+  const banner = $("bad-server-banner");
+  if (!banner) return;
+  const show = Boolean(alert && (alert.summary || "").trim());
+  banner.hidden = !show;
+  if (!show) return;
+  setText("bad-server-badge", alert.headline || "BAD SERVER");
+  const body = alert.summary || "";
+  setText("bad-server-body", body);
+  const bodyEl = $("bad-server-body");
+  if (bodyEl) bodyEl.title = body;
+  const blockBtn = banner.querySelector('[data-bad-cmd="block"]');
+  if (blockBtn) {
+    blockBtn.title = alert.can_firewall
+      ? "Block outbound traffic to this endpoint via Windows Firewall"
+      : "Remember as blocked (firewall rules are Windows-only)";
+  }
 }
 
 function renderSystemHealth(strip, detail) {
@@ -883,13 +910,14 @@ function renderIntel(data, match) {
   const rep = data.reputation;
   const rec = data.recording_intel || {};
   if (row) {
-    const showRep = match && rep && rep.matches > 0;
+    const showRep = match && rep && (rep.matches > 0 || rep.flagged);
     row.hidden = !showRep;
     const card = $("reputation-card");
     if (card) {
       card.hidden = !showRep;
       if (showRep) {
-        setText("reputation-grade", `${(rep.label || "SERVER").toUpperCase()} — ${rep.grade}`.toUpperCase());
+        const grade = rep.flagged ? `${rep.grade || "—"} · FLAGGED` : (rep.grade || "");
+        setText("reputation-grade", `${(rep.label || "SERVER").toUpperCase()} — ${grade}`.toUpperCase());
         setText("reputation-label", rep.exact ? "Exact endpoint history" : "Regional history");
         setText("reputation-summary", rep.summary || "");
       }

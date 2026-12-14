@@ -94,6 +94,17 @@
           <span class="standby-kicker">STANDBY</span>
           <span class="standby-copy" id="standby-copy">Waiting for game traffic · network checks are running</span>
         </div>
+        <div class="event-banner tone-red bad-server-banner" id="bad-server-banner" hidden>
+          <span class="event-kicker">WARNING</span>
+          <span class="event-sep" aria-hidden="true">|</span>
+          <span class="event-badge" id="bad-server-badge">BAD SERVER</span>
+          <p class="event-body" id="bad-server-body"></p>
+          <div class="bad-server-actions" id="bad-server-actions">
+            <button type="button" class="btn outline btn-outline-danger" data-bad-cmd="block">Block this server</button>
+            <button type="button" class="btn outline" data-bad-cmd="suppress-auto">Don't auto-record</button>
+            <button type="button" class="btn outline" data-bad-cmd="dismiss">Dismiss</button>
+          </div>
+        </div>
         <button type="button" class="event-banner is-idle" id="event-banner">
           <span class="event-kicker" id="event-kicker">STATUS</span>
           <span class="event-sep" aria-hidden="true">|</span>

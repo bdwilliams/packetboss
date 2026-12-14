@@ -110,6 +110,9 @@ mod commands {
         TestCapture,
         DismissMessage,
         RunSpeedtest,
+        BadServerCommand {
+            command: String,
+        },
     }
 
     pub(crate) fn dispatch_web_action(ctx: &Context, app: &mut Dashboard, action: WebAction) {
@@ -523,6 +526,7 @@ mod commands {
             WebAction::DismissMessage => {
                 app.message.clear();
             }
+            WebAction::BadServerCommand { command } => app.bad_server_command(&command)?,
             WebAction::RunSpeedtest => {
                 if app.speedtest_request.is_some() {
                     app.message = "Speedtest already running…".into();

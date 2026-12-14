@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Warn loudly on Live when a match hits a remembered bad/lossy server or poor reputation, with Block / Don’t auto-record / Dismiss actions (Windows Firewall block when available).
 - Add a post-match timeline scrubber on Sessions detail: scrub start→end, event/game-loss markers, an “At this moment” panel with nearest event and path/game samples, and best-effort replay video seek.
 - Add Sessions “Export case package” to bundle the ISP investigation report, overlapping path-health log, and any session replays into `work/case-packages/` with a CASE.md index (folder path copied on success).
 - Tighten CoD lobby vs MATCH ACTIVE phase gating: debounce lobby OCR so recordings do not end on flicker, budget OCR FPS/PDH off lobby frames, and expose `cod_session_phase` on the Live API.

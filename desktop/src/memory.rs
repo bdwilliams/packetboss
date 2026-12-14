@@ -7,6 +7,8 @@ use std::{collections::BTreeMap, fs, path::Path};
 pub struct MemoryEntry {
     pub spikes: u32,
     pub blocked: bool,
+    /// Skip auto-detect recording when this endpoint reappears.
+    pub suppress_auto: bool,
     pub last_title: String,
     pub note: String,
 }
@@ -65,6 +67,18 @@ impl ServerMemory {
         } else {
             note.trim().into()
         };
+    }
+
+    pub fn set_suppress_auto(&mut self, endpoint: &str, suppress: bool) {
+        let entry = self.endpoints.entry(endpoint.to_owned()).or_default();
+        entry.suppress_auto = suppress;
+        if suppress {
+            if entry.note.is_empty() {
+                entry.note = "Don't auto-record this server.".into();
+            } else if !entry.note.to_ascii_lowercase().contains("auto-record") {
+                entry.note = format!("{} · Don't auto-record.", entry.note);
+            }
+        }
     }
 
     pub fn forget(&mut self, endpoint: &str) {
@@ -162,5 +176,14 @@ mod tests {
         assert!(entry.blocked);
         assert!(entry.spikes >= 1);
         assert_eq!(entry.note, "manual");
+    }
+
+    #[test]
+    fn suppress_auto_persists_note() {
+        let mut memory = ServerMemory::default();
+        memory.set_suppress_auto("203.0.113.10:3074", true);
+        let entry = memory.get("203.0.113.10:3074").expect("entry");
+        assert!(entry.suppress_auto);
+        assert!(entry.note.to_ascii_lowercase().contains("auto-record"));
     }
 }
