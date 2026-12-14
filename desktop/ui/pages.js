@@ -303,9 +303,10 @@ function renderSessionDetail(entry) {
   actions.push(action("Export case package", "export-case-package", { copy: true }));
   children.push(toolbar(...actions));
   const clips = entry.replays || [];
+  let playerHost = null;
   if (clips.length) {
     children.push(node("h3", "Replays"));
-    const playerHost = node("div", null, "session-replay-player");
+    playerHost = node("div", null, "session-replay-player");
     const list = node("div", null, "session-replay-list");
     for (const clip of clips) {
       const item = node("button", null, "session-replay-item");
@@ -321,12 +322,16 @@ function renderSessionDetail(entry) {
         list.querySelectorAll(".session-replay-item").forEach((el) => el.classList.remove("selected"));
         item.classList.add("selected");
         mountSessionReplayPlayer(playerHost, clip);
+        if (typeof pageParts?.seekSessionVideo === "function") {
+          pageParts.seekSessionVideo(pageParts.scrubSecs || 0);
+        }
       });
       list.append(item);
     }
     playerHost.append(node("p", "Select a replay clip to review.", "muted"));
     children.push(list, playerHost);
   }
+  children.push(sessionTimelineScrubber(entry, playerHost));
   const timeline = review.timeline || [];
   children.push(node("h3", "Match timeline"));
   if (!timeline.length) {
@@ -354,6 +359,181 @@ function renderSessionDetail(entry) {
   if (entry.events?.length) extras.append(...eventsList(entry.events));
   children.push(extras);
   return children;
+}
+
+function formatScrubClock(totalSecs) {
+  const secs = Math.max(0, Math.floor(Number(totalSecs) || 0));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function nearestByOffset(rows, offsetSecs, key = "offset_secs") {
+  if (!rows?.length) return null;
+  let best = rows[0];
+  let bestDelta = Infinity;
+  for (const row of rows) {
+    const delta = Math.abs(Number(row[key] ?? 0) - offsetSecs);
+    if (delta < bestDelta) {
+      best = row;
+      bestDelta = delta;
+    }
+  }
+  return best;
+}
+
+function sessionTimelineScrubber(entry, playerHost) {
+  const review = entry.review || {};
+  const timeline = review.timeline || [];
+  const gameSamples = entry.scrub?.game_samples || [];
+  const pathSamples = entry.scrub?.path_samples || [];
+  const maxFromEvents = timeline.reduce((max, item) => Math.max(max, Number(item.offset_secs) || 0), 0);
+  const maxFromSamples = [...gameSamples, ...pathSamples].reduce(
+    (max, item) => Math.max(max, Number(item.offset_secs) || 0),
+    0,
+  );
+  const duration = Math.max(1, Number(review.duration_secs) || maxFromEvents || maxFromSamples || 1);
+  const entryId = entry.id ?? entry.title ?? "";
+  if (pageParts && pageParts.scrubEntryId !== entryId) {
+    pageParts.scrubEntryId = entryId;
+    pageParts.scrubSecs = 0;
+  }
+  const initial = Math.min(duration, Math.max(0, Number(pageParts?.scrubSecs) || 0));
+
+  const wrap = node("div", null, "session-scrubber");
+  wrap.append(node("h3", "Timeline scrubber"));
+  const track = node("div", null, "session-scrubber-track");
+  const markers = node("div", null, "session-scrubber-markers");
+  markers.setAttribute("aria-hidden", "true");
+
+  const plotMarker = (offset, kind, title) => {
+    const pct = Math.min(100, Math.max(0, (offset / duration) * 100));
+    const mark = node("button", null, `session-scrubber-mark kind-${kind || "info"}`);
+    mark.type = "button";
+    mark.style.left = `${pct}%`;
+    mark.title = title || "";
+    mark.addEventListener("click", () => setScrub(offset));
+    markers.append(mark);
+  };
+
+  for (const item of timeline) {
+    plotMarker(Number(item.offset_secs) || 0, item.kind || (item.notable ? "diagnosis" : "info"), item.summary);
+  }
+  for (const sample of gameSamples) {
+    if (!sample.key) continue;
+    plotMarker(
+      Number(sample.offset_secs) || 0,
+      "game_loss",
+      `Game loss ${sample.game_loss_pct != null ? `${Number(sample.game_loss_pct).toFixed(1)}%` : "spike"}`,
+    );
+  }
+
+  const range = document.createElement("input");
+  range.type = "range";
+  range.className = "session-scrubber-range";
+  range.min = "0";
+  range.max = String(duration);
+  range.step = "1";
+  range.value = String(initial);
+  range.setAttribute("aria-label", "Scrub session timeline");
+
+  const labels = node("div", null, "session-scrubber-labels");
+  labels.append(
+    node("span", "0:00"),
+    node("span", formatScrubClock(duration), "session-scrubber-clock"),
+  );
+
+  const moment = node("div", null, "session-scrubber-moment");
+  moment.append(node("h4", "At this moment"));
+  const momentBody = node("div", null, "session-scrubber-moment-body");
+  moment.append(momentBody);
+
+  const legend = node("div", null, "session-scrubber-legend");
+  legend.append(
+    node("span", "Game loss", "session-scrubber-legend-item kind-game_loss"),
+    node("span", "Probe burst", "session-scrubber-legend-item kind-probe_loss"),
+    node("span", "Diagnosis", "session-scrubber-legend-item kind-diagnosis"),
+  );
+
+  const seekSessionVideo = (offsetSecs) => {
+    const host = playerHost || wrap.closest(".session-review")?.querySelector(".session-replay-player");
+    const video = host?.querySelector("video.replay-video");
+    if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    const target = Math.min(Math.max(0, offsetSecs), video.duration);
+    try {
+      video.currentTime = target;
+    } catch {
+      /* best-effort seek */
+    }
+  };
+
+  const renderMoment = (offsetSecs) => {
+    const event = nearestByOffset(timeline, offsetSecs);
+    const game = nearestByOffset(gameSamples, offsetSecs);
+    const path = nearestByOffset(pathSamples, offsetSecs);
+    momentBody.replaceChildren();
+    momentBody.append(node("div", formatScrubClock(offsetSecs), "session-scrubber-moment-time"));
+
+    if (event) {
+      const delta = Math.abs((Number(event.offset_secs) || 0) - offsetSecs);
+      const head = node("p", null, "session-scrubber-moment-event");
+      head.append(
+        node("strong", event.summary || "Event"),
+        document.createTextNode(delta > 2 ? ` · nearest +${formatScrubClock(delta)}` : ""),
+      );
+      momentBody.append(head);
+      if (event.detail) momentBody.append(node("p", event.detail, "muted"));
+      if (event.time) momentBody.append(node("p", event.time, "muted"));
+    } else {
+      momentBody.append(node("p", "No events near this time.", "muted"));
+    }
+
+    const metrics = node("div", null, "session-scrubber-metrics");
+    if (game) {
+      metrics.append(node(
+        "div",
+        `Game ${game.game_latency_ms != null ? `${Math.round(game.game_latency_ms)} ms` : "—"} · loss ${
+          game.game_loss_pct != null ? `${Number(game.game_loss_pct).toFixed(1)}%` : "—"
+        }`,
+        "session-scrubber-metric",
+      ));
+    }
+    if (path) {
+      metrics.append(node(
+        "div",
+        path.path_miss
+          ? `Path miss · ${path.method || "probe"} ${path.target || ""}`.trim()
+          : `Path ${path.path_ms != null ? `${Math.round(path.path_ms)} ms` : "—"} · ${path.method || "probe"} ${path.target || ""}`.trim(),
+        "session-scrubber-metric",
+      ));
+    }
+    if (!game && !path && review.path_summary?.length) {
+      metrics.append(node("div", review.path_summary[0], "session-scrubber-metric muted"));
+    }
+    if (metrics.childNodes.length) momentBody.append(metrics);
+  };
+
+  const setScrub = (raw) => {
+    const offsetSecs = Math.min(duration, Math.max(0, Math.round(Number(raw) || 0)));
+    if (pageParts) pageParts.scrubSecs = offsetSecs;
+    if (Number(range.value) !== offsetSecs) range.value = String(offsetSecs);
+    labels.querySelector(".session-scrubber-clock").textContent = formatScrubClock(offsetSecs);
+    renderMoment(offsetSecs);
+    seekSessionVideo(offsetSecs);
+  };
+
+  range.addEventListener("input", () => setScrub(range.value));
+  track.append(markers, range);
+  wrap.append(track, labels, legend, moment);
+
+  if (pageParts) {
+    pageParts.scrubSecs = initial;
+    pageParts.seekSessionVideo = seekSessionVideo;
+  }
+  setScrub(initial);
+  return wrap;
 }
 
 function renderHeroOverlay(overlay, entry) {
