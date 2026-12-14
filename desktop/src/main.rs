@@ -1710,13 +1710,13 @@ impl Dashboard {
         #[cfg(windows)]
         {
             let now = monitor::now();
+            // Phase already folds lobby OCR + sustained HUD; don't double-gate with
+            // cod_pre_match_phase or brief lobby OCR blocks mid-match join-in.
             if session::discovery_has_process(&self.local_discovery, game) {
-                return !self.cod_session_phase(now).blocks_match_start()
-                    && self.cod_pre_match_phase(now).is_none();
+                return !self.cod_session_phase(now).blocks_match_start();
             }
             return self.cod_running == Some(true)
                 && !self.cod_session_phase(now).blocks_match_start()
-                && self.cod_pre_match_phase(now).is_none()
                 && (self
                     .game_profile
                     .adapter()
@@ -2869,9 +2869,9 @@ impl Dashboard {
             || self.auto_session.is_some()
             || (self.cod_hud_session && !self.cod_match_quiet(now))
             || (self.candidate.is_some() && recent_traffic);
-        let soft_match = self.cod_telemetry_fresh(now)
-            && self.cod_hud.sustained(now)
-            && self.cod_phase.ocr_label(now).is_none();
+        // Do not require a clear OCR lobby label — sustained ping/loss is enough to
+        // treat the session as MatchActive for join-in-progress detection.
+        let soft_match = self.cod_telemetry_fresh(now) && self.cod_hud.sustained(now);
         self.cod_phase.resolve(
             now,
             session::CodPhaseEvidence {
@@ -3068,8 +3068,9 @@ impl Dashboard {
         }) {
             self.record_match_ping(ms);
         }
-        if self.cod_pre_match_phase(sample.time).is_none()
-            && (sample.latency.is_some() || sample.loss.is_some())
+        // Always accumulate HUD sustain from ping+loss — gating on lobby OCR here
+        // reset the 16s clock every few seconds and blocked mid-match join-in.
+        if (sample.latency.is_some() || sample.loss.is_some())
             && self.cod_ocr_latest.latency(sample.time).is_some()
             && self.cod_ocr_latest.loss(sample.time).is_some()
         {
@@ -3284,7 +3285,8 @@ impl Dashboard {
     #[cfg(windows)]
     fn refresh_cod_hud_session(&mut self, now: Timestamp) {
         let phase = self.cod_session_phase(now);
-        // Lobby / post-match OCR alone must never start a recording.
+        // Lobby / post-match without sustained HUD must never start a recording.
+        // Sustained ping+loss (soft_match → MatchActive) is enough for join-in-progress.
         if !self.auto_detect
             || !self.cod_ocr_enabled
             || self.cod_running != Some(true)
@@ -3294,7 +3296,6 @@ impl Dashboard {
             || self.saving.is_some()
             || self.close_after_save
             || phase.blocks_match_start()
-            || self.cod_pre_match_phase(now).is_some()
             || !self.cod_hud.sustained(now)
         {
             return;
@@ -3333,7 +3334,7 @@ impl Dashboard {
             || self.external.is_some()
             || self.saving.is_some()
             || self.packet_monitor_request.is_some()
-            || self.cod_pre_match_phase(now).is_some()
+            || self.cod_session_phase(now).blocks_match_start()
             || !self.profile_tracks_game_process()
         {
             return;
@@ -3361,9 +3362,10 @@ impl Dashboard {
                 self.packet_monitor_request = None;
                 let startup_check = stamp.is_empty();
                 if startup_check {
+                    let now = monitor::now();
                     if !self.auto_detect || self.capture.is_some() || self.external.is_some()
                         || self.saving.is_some() || self.cod_running != Some(true)
-                        || self.cod_pre_match_phase(monitor::now()).is_some()
+                        || self.cod_session_phase(now).blocks_match_start()
                         || !self.profile_tracks_game_process()
                     {
                         self.packet_monitor_status.clear();

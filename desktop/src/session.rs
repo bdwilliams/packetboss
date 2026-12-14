@@ -541,11 +541,13 @@ impl CodPhaseTracker {
             }
             return CodSessionPhase::MatchActive;
         }
-        if let Some((kind, _, _)) = self.fresh_ocr(now) {
-            return kind;
-        }
+        // Sustained in-match HUD (ping+loss) beats lobby OCR for join-in-progress /
+        // mid-match start. True pregame rarely sustains both metrics for the HUD window.
         if evidence.soft_match {
             return CodSessionPhase::MatchActive;
+        }
+        if let Some((kind, _, _)) = self.fresh_ocr(now) {
+            return kind;
         }
         CodSessionPhase::Unknown
     }
@@ -602,12 +604,25 @@ fn cod_phase_tracker_lobby_blocks_start_and_postmatch_exits_sooner() {
     tracker.observe_ocr_label(time(0), "Waiting for players");
     assert!(CodSessionPhase::Lobby.blocks_match_start());
     assert!(!CodSessionPhase::Lobby.budgets_match_collectors());
+    // Soft match (sustained HUD) wins so mid-match join-in is not blocked by lobby OCR.
     assert_eq!(
         tracker.resolve(
             time(1),
             CodPhaseEvidence {
                 strong_match: false,
                 soft_match: true,
+                recent_traffic: false,
+            }
+        ),
+        CodSessionPhase::MatchActive
+    );
+    // Without soft/strong evidence, lobby OCR still wins.
+    assert_eq!(
+        tracker.resolve(
+            time(1),
+            CodPhaseEvidence {
+                strong_match: false,
+                soft_match: false,
                 recent_traffic: false,
             }
         ),
