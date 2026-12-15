@@ -278,9 +278,9 @@ struct Dashboard {
     cod_pid: Option<u32>,
     #[cfg(windows)]
     last_cod_check: Option<Instant>,
-    /// Continuous OCR telemetry while deciding to auto-join an in-progress match.
+    /// Debounce while Confirm would be offered — auto-join without requiring OCR.
     #[cfg(windows)]
-    join_in_telemetry_since: Option<Instant>,
+    join_in_eligible_since: Option<Instant>,
     #[cfg(windows)]
     cod_ocr_enabled: bool,
     #[cfg(windows)]
@@ -570,7 +570,7 @@ impl Dashboard {
             #[cfg(windows)]
             last_cod_check: None,
             #[cfg(windows)]
-            join_in_telemetry_since: None,
+            join_in_eligible_since: None,
             #[cfg(windows)]
             cod_ocr_enabled,
             #[cfg(windows)]
@@ -2366,6 +2366,14 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn confirm_cod_match(&mut self) -> bool {
+        self.confirm_cod_match_with_detail(
+            "Match manually confirmed",
+            "Recording began at the player's request. Waiting for evidence to identify the server.",
+        )
+    }
+
+    #[cfg(windows)]
+    fn confirm_cod_match_with_detail(&mut self, headline: &str, detail: &str) -> bool {
         if self.capture.is_some() {
             if !self.session_supports_overlay_ocr() {
                 return false;
@@ -2386,11 +2394,7 @@ impl Dashboard {
             return false;
         }
         self.manual_cod_match = true;
-        self.add_event(
-            "Match manually confirmed".into(),
-            Severity::Info,
-            "Recording began at the player's request. Waiting for evidence to identify the server.".into(),
-        );
+        self.add_event(headline.into(), Severity::Info, detail.into());
         true
     }
 
@@ -3341,37 +3345,48 @@ impl Dashboard {
         }
     }
 
-    /// Non-admin path: when CoD is already running and OCR sees any ping/loss for a
-    /// few seconds (no lobby phase), start like the player tapped "I'm in a match".
+    /// When the Confirm button would be shown (CoD running, probes ready, no lobby
+    /// OCR), auto-press it after a short debounce. Do not require OCR telemetry —
+    /// non-admin mid-match often has no readable HUD / no Packet Monitor.
     fn maybe_auto_join_in_progress(&mut self, now: Timestamp) {
-        if self.started_at.elapsed() > Duration::from_secs(90) {
-            self.join_in_telemetry_since = None;
+        if !self.auto_detect || !self.can_confirm_cod_match() {
+            self.join_in_eligible_since = None;
             return;
         }
-        if !self.auto_detect
-            || !self.can_confirm_cod_match()
-            || self.cod_session_phase(now).blocks_match_start()
-            || !self.cod_telemetry_fresh(now)
-        {
-            self.join_in_telemetry_since = None;
+        if self.cod_session_phase(now).blocks_match_start() {
+            self.join_in_eligible_since = None;
             return;
         }
-        let since = self
-            .join_in_telemetry_since
-            .get_or_insert_with(Instant::now);
-        if since.elapsed() < Duration::from_secs(3) {
+        // Faster when HUD ping/loss is visible; otherwise match Confirm's bar.
+        let need = if self.cod_telemetry_fresh(now) {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_secs(8)
+        };
+        let since = self.join_in_eligible_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < need {
             return;
         }
-        if !self.confirm_cod_match() {
+        let (headline, detail) = if self.cod_telemetry_fresh(now) {
+            (
+                "Joined in-progress match",
+                "Game telemetry was visible while Call of Duty was running, so recording started automatically.",
+            )
+        } else {
+            (
+                "Joined in-progress match",
+                "Call of Duty was already running with no lobby OCR, so recording started automatically (same as Confirm).",
+            )
+        };
+        if !self.confirm_cod_match_with_detail(headline, detail) {
             return;
         }
-        self.pc_detection_status =
-            "Joined in-progress match from game telemetry".into();
+        self.pc_detection_status = headline.into();
         if !self.router_enrichment {
             self.router_status = self.pc_detection_status.clone();
         }
         self.startup_match_checked = true;
-        self.join_in_telemetry_since = None;
+        self.join_in_eligible_since = None;
         if self.packet_monitor_elevated {
             if let Some(stamp) = self.capture.as_ref().map(|c| c.stamp.clone()) {
                 self.request_packet_confirmation(
