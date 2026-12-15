@@ -843,11 +843,10 @@ function renderSystemHealth(strip, detail) {
   setMetric("sys-ram", strip.ram, tones.ram);
   setMetric("sys-ssd", strip.ssd, tones.ssd);
   if (note) {
+    // Only show the detail line when something is stressed — quiet when healthy.
     const tones = Object.values(strip.tones || {});
     const stressed = tones.some((t) => t === "amber" || t === "red");
-    const text = stressed
-      ? strip.detail || (detail && detail.notes && detail.notes[0]) || ""
-      : strip.detail || "";
+    const text = stressed ? (strip.detail || "") : "";
     note.hidden = !text;
     note.textContent = text || "";
   }

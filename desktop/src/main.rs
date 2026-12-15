@@ -1501,16 +1501,13 @@ impl Dashboard {
             // Reuse the cached CoD PID — a full process snapshot every tick
             // starved auto-detect / OCR drain on the UI thread.
             self.system_perf.set_game_pid(self.cod_pid);
-            // Budget OCR FPS/VRAM into the strip only while MatchActive.
-            if collectors_match {
-                self.system_perf.set_game_overlay(
-                    self.cod_ocr_latest.fps(time),
-                    self.cod_ocr_latest.vram_pct(time),
-                    self.cod_ocr_latest.vram_used_mb(time),
-                );
-            } else {
-                self.system_perf.set_game_overlay(None, None, None);
-            }
+            // Keep OCR FPS/VRAM on the strip whenever samples are fresh — gating on
+            // MatchActive left FPS/Frame blank under the health bar during join-in.
+            self.system_perf.set_game_overlay(
+                self.cod_ocr_latest.fps(time),
+                self.cod_ocr_latest.vram_pct(time),
+                self.cod_ocr_latest.vram_used_mb(time),
+            );
         }
         self.system_perf.tick();
         if let Some(root) = self.workspace.clone() {
