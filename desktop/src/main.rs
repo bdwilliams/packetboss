@@ -3275,10 +3275,11 @@ impl Dashboard {
         let (label, reason) = if let Some((session::CodSessionPhase::PostMatch, label)) = held {
             (label, "OCR recognized the post-match screen.")
         } else if let Some((session::CodSessionPhase::Lobby, _)) = held {
-            if self.cod_match_end.saw_hud && !recent_traffic {
+            // End on lobby OCR after a real HUD, or after a Confirm/auto-join with no traffic.
+            if !recent_traffic && (self.cod_match_end.saw_hud || self.manual_cod_match) {
                 (
                     "Back in lobby",
-                    "OCR recognized a pre-match screen after the game HUD was visible.",
+                    "OCR recognized a pre-match screen while no match traffic was active.",
                 )
             } else {
                 return;
@@ -3345,43 +3346,28 @@ impl Dashboard {
         }
     }
 
-    /// When the Confirm button would be shown (CoD running, probes ready, no lobby
-    /// OCR), auto-press it after a short debounce. Do not require OCR telemetry —
-    /// non-admin mid-match often has no readable HUD / no Packet Monitor.
+    /// Auto-join only with live HUD ping/loss — CoD running alone is not a match
+    /// (lobby/menus were falsely starting recordings). Confirm stays manual.
     fn maybe_auto_join_in_progress(&mut self, now: Timestamp) {
-        if !self.auto_detect || !self.can_confirm_cod_match() {
+        if !self.auto_detect
+            || !self.can_confirm_cod_match()
+            || self.cod_session_phase(now).blocks_match_start()
+            || !self.cod_telemetry_fresh(now)
+        {
             self.join_in_eligible_since = None;
             return;
         }
-        if self.cod_session_phase(now).blocks_match_start() {
-            self.join_in_eligible_since = None;
-            return;
-        }
-        // Faster when HUD ping/loss is visible; otherwise match Confirm's bar.
-        let need = if self.cod_telemetry_fresh(now) {
-            Duration::from_secs(3)
-        } else {
-            Duration::from_secs(8)
-        };
         let since = self.join_in_eligible_since.get_or_insert_with(Instant::now);
-        if since.elapsed() < need {
+        if since.elapsed() < Duration::from_secs(3) {
             return;
         }
-        let (headline, detail) = if self.cod_telemetry_fresh(now) {
-            (
-                "Joined in-progress match",
-                "Game telemetry was visible while Call of Duty was running, so recording started automatically.",
-            )
-        } else {
-            (
-                "Joined in-progress match",
-                "Call of Duty was already running with no lobby OCR, so recording started automatically (same as Confirm).",
-            )
-        };
-        if !self.confirm_cod_match_with_detail(headline, detail) {
+        if !self.confirm_cod_match_with_detail(
+            "Joined in-progress match",
+            "Game HUD ping/loss was visible while Call of Duty was running, so recording started automatically.",
+        ) {
             return;
         }
-        self.pc_detection_status = headline.into();
+        self.pc_detection_status = "Joined in-progress match".into();
         if !self.router_enrichment {
             self.router_status = self.pc_detection_status.clone();
         }
@@ -3394,6 +3380,36 @@ impl Dashboard {
                     "Joined in-progress match · checking for a server…",
                 );
             }
+        }
+    }
+
+    /// Drop false auto-joins: Confirm-style sessions with no HUD, no server, no traffic.
+    fn maybe_end_empty_auto_join(&mut self, now: Timestamp) {
+        if !self.manual_cod_match || self.cod_hud_session {
+            return;
+        }
+        let Some(capture) = &self.capture else { return };
+        if (now - capture.started).num_seconds() < 15 {
+            return;
+        }
+        let recent_traffic = self.auto_session.as_ref().is_some_and(|session| {
+            (0..12).contains(&(now - session.last_active).num_seconds())
+        });
+        if recent_traffic || self.candidate.is_some() || self.cod_telemetry_fresh(now) {
+            return;
+        }
+        if self.cod_session_phase(now).blocks_match_start()
+            || (now - capture.started).num_seconds() >= 20
+        {
+            self.pending_restart = None;
+            self.suppress_current_endpoint();
+            self.cod_ended_label = Some("No match evidence");
+            self.add_event(
+                "Match ended".into(),
+                Severity::Info,
+                "Automatic join found no game HUD or server traffic, so recording stopped.".into(),
+            );
+            self.finish();
         }
     }
 
@@ -3716,6 +3732,7 @@ impl eframe::App for Dashboard {
             let now = monitor::now();
             self.refresh_cod_hud_session(now);
             self.maybe_auto_join_in_progress(now);
+            self.maybe_end_empty_auto_join(now);
             self.check_for_existing_match();
             self.retry_server_identification();
             self.refresh_full_packet_capture();

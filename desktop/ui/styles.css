@@ -31,7 +31,7 @@
   --text-xs: 13px;
   --text-label: 13px;
   --text-section: 13px;
-  --text-metric: 60px;
+  --text-metric: 78px;
   --gap-cards: 22px;
   --gap-section: 20px;
   --chart-plot-height: min(280px, 28vh);
@@ -710,7 +710,8 @@ body.phase-waiting .status-dot {
 }
 
 .metric-value {
-  font-size: clamp(32px, 10cqw, var(--text-metric));
+  /* Fill the Game Reports / PacketBoss Checks cards when space allows. */
+  font-size: clamp(44px, 16cqw, var(--text-metric));
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.03em;
@@ -718,6 +719,14 @@ body.phase-waiting .status-dot {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.metric-grid .card-title {
+  font-size: 16px;
+}
+
+.metric-grid .metric-label {
+  font-size: 15px;
 }
 
 .metric-value.is-ok {
