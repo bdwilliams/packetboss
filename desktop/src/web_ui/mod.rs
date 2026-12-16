@@ -464,6 +464,9 @@ mod commands {
                 {
                     app.cod_ocr_failed = false;
                     app.cod_ocr_worker = None;
+                    app.cod_ocr_retry_after = None;
+                    app.cod_ocr_backoff_secs = 8;
+                    app.cod_ocr_status = "Retrying Windows OCR…".into();
                 }
             }
             WebAction::ConfirmServer => {

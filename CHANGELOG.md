@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Show Admin vs Not admin in the native title bar, add an OCR chip on Live (failed / no telemetry / reading HUD), auto-retry OCR after it dies, and put OCR problems on the detection line.
 - Fix mid-match join-in when lobby OCR blocks HUD: live ping/loss or game traffic can start recording, and cheap FPS OCR no longer waits on ping/loss.
 - Split and restart the capture when the game server changes after leaving a match (including Packet Monitor–locked sessions).
 

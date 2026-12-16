@@ -497,16 +497,20 @@ function applyPayload(data) {
   const healthRow = $("health-row");
   if (healthRow) {
     const h = data.health || {};
-    healthRow.replaceChildren(
-      renderHealthChip("Process", h.elevated_label || "—", Boolean(h.elevated)),
+    const chips = [
+      renderHealthChip("Admin", h.elevated_label || "—", Boolean(h.elevated)),
       renderHealthChip("Path probes", h.path_label || "—", Boolean(h.path_live)),
       renderHealthChip(
         "Router SSH",
         h.router_enrichment ? h.router_label || "—" : "Off",
         h.router_enrichment ? Boolean(h.router_ok) : true
       ),
-      renderHealthChip("Link", h.link_label || "—", Boolean(h.link_ok))
-    );
+      renderHealthChip("Link", h.link_label || "—", Boolean(h.link_ok)),
+    ];
+    if (h.ocr_show) {
+      chips.push(renderHealthChip("OCR", h.ocr_label || "—", Boolean(h.ocr_ok)));
+    }
+    healthRow.replaceChildren(...chips);
   }
   applyPathSetup(data.path_setup);
   const confirm = $("btn-confirm");

@@ -58,6 +58,10 @@ pub struct LiveHealth {
     pub router_ok: bool,
     pub link_label: String,
     pub link_ok: bool,
+    /// Windows CoD OCR collector status for the Live health strip.
+    pub ocr_label: String,
+    pub ocr_ok: bool,
+    pub ocr_show: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -421,6 +425,10 @@ fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
     } else {
         ("Not measured".into(), false)
     };
+    #[cfg(windows)]
+    let (ocr_label, ocr_ok, ocr_show) = ocr_health(app, now);
+    #[cfg(not(windows))]
+    let (ocr_label, ocr_ok, ocr_show) = (String::new(), true, false);
     LiveHealth {
         elevated,
         elevated_label,
@@ -432,7 +440,54 @@ fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
         router_ok,
         link_label,
         link_ok,
+        ocr_label,
+        ocr_ok,
+        ocr_show,
     }
+}
+
+#[cfg(windows)]
+fn ocr_health(app: &Dashboard, now: Timestamp) -> (String, bool, bool) {
+    if !app.cod_ocr_enabled {
+        return ("Off".into(), true, true);
+    }
+    match app.cod_running {
+        Some(false) => return ("Waiting for game".into(), true, true),
+        None => return ("Process unknown".into(), false, true),
+        Some(true) => {}
+    }
+    if app.cod_ocr_failed {
+        let label = if app.cod_ocr_status.to_ascii_lowercase().contains("retry") {
+            app.cod_ocr_status.clone()
+        } else {
+            "Failed · retrying".into()
+        };
+        return (label, false, true);
+    }
+    if app.cod_ocr_worker.is_none() {
+        return ("Starting…".into(), false, true);
+    }
+    if app.cod_ocr_latest.latency(now).is_some() || app.cod_ocr_latest.loss(now).is_some() {
+        return ("Reading HUD".into(), true, true);
+    }
+    if app.cod_ocr_latest.fps(now).is_some() {
+        return ("FPS only".into(), true, true);
+    }
+    let status = app.cod_ocr_status.trim();
+    let lower = status.to_ascii_lowercase();
+    if lower.contains("no supported metric") {
+        return ("No HUD metrics".into(), false, true);
+    }
+    if lower.contains("waiting for readable") || lower.contains("starting windows ocr") {
+        return ("No telemetry yet".into(), false, true);
+    }
+    if lower.contains("collector running") {
+        return ("No telemetry yet".into(), false, true);
+    }
+    if !status.is_empty() {
+        return (status.to_owned(), false, true);
+    }
+    ("Waiting".into(), false, true)
 }
 
 fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWizard> {

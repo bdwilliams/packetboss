@@ -97,7 +97,7 @@ fn main() -> eframe::Result {
         return Ok(());
     };
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(concat!("PacketBoss v", env!("CARGO_PKG_VERSION")))
+        .with_title(window_title())
         .with_inner_size([1480.0, 960.0])
         .with_minimize_button(true)
         .with_min_inner_size([960.0, 720.0]);
@@ -118,6 +118,22 @@ fn main() -> eframe::Result {
             Ok(Box::new(Dashboard::new(&context.egui_ctx)))
         }),
     )
+}
+
+fn window_title() -> String {
+    #[cfg(windows)]
+    {
+        let privilege = if packet_monitor::elevated() {
+            "Admin"
+        } else {
+            "Not admin"
+        };
+        format!("PacketBoss v{} · {privilege}", env!("CARGO_PKG_VERSION"))
+    }
+    #[cfg(not(windows))]
+    {
+        format!("PacketBoss v{}", env!("CARGO_PKG_VERSION"))
+    }
 }
 
 #[cfg(windows)]
@@ -297,6 +313,12 @@ struct Dashboard {
     cod_ocr_status: String,
     #[cfg(windows)]
     cod_ocr_failed: bool,
+    /// When set, OCR stays failed until this Instant, then retries automatically.
+    #[cfg(windows)]
+    cod_ocr_retry_after: Option<Instant>,
+    /// Backoff between automatic OCR restarts (seconds); resets after a healthy sample.
+    #[cfg(windows)]
+    cod_ocr_backoff_secs: u64,
     #[cfg(windows)]
     cod_ocr_phase: Option<(Timestamp, &'static str)>,
     #[cfg(windows)]
@@ -587,6 +609,10 @@ impl Dashboard {
             cod_ocr_status: String::new(),
             #[cfg(windows)]
             cod_ocr_failed: false,
+            #[cfg(windows)]
+            cod_ocr_retry_after: None,
+            #[cfg(windows)]
+            cod_ocr_backoff_secs: 8,
             #[cfg(windows)]
             cod_ocr_phase: None,
             #[cfg(windows)]
@@ -2025,11 +2051,58 @@ impl Dashboard {
         } else if self.capture.is_some() && self.candidate.is_none() {
             parts.push("Server unconfirmed · waiting on Packet Monitor".into());
         }
+        if let Some(ocr) = self.cod_ocr_live_snippet(now) {
+            parts.push(ocr);
+        }
         if parts.is_empty() {
             format!("Watching {} traffic and telemetry.", self.tracked_game_label())
         } else {
             parts.join(" · ")
         }
+    }
+
+    #[cfg(windows)]
+    fn cod_ocr_live_snippet(&self, now: Timestamp) -> Option<String> {
+        if !self.cod_ocr_enabled {
+            return None;
+        }
+        if self.cod_running != Some(true) {
+            return None;
+        }
+        if self.cod_ocr_failed {
+            let status = self.cod_ocr_status.trim();
+            if status.is_empty() {
+                return Some("OCR offline · retrying".into());
+            }
+            if status.to_ascii_lowercase().contains("retry") {
+                return Some(status.to_owned());
+            }
+            return Some(format!("{status} · retrying"));
+        }
+        if self.cod_ocr_worker.is_none() {
+            return Some("OCR starting…".into());
+        }
+        let status = self.cod_ocr_status.trim();
+        if status.is_empty() {
+            return None;
+        }
+        let lower = status.to_ascii_lowercase();
+        if lower.contains("no supported metric")
+            || lower.contains("could not")
+            || lower.contains("stopped")
+            || lower.contains("unavailable")
+            || lower.contains("waiting for readable")
+        {
+            return Some(status.to_owned());
+        }
+        // Fresh samples stay quiet on Live; stale collector with no recent HUD is noisy enough.
+        if self.cod_ocr_latest.newest_time().is_none_or(|time| {
+            (now - time).num_seconds() > 20
+        }) && (lower.contains("collector running") || lower.contains("starting windows ocr"))
+        {
+            return Some("OCR running · no telemetry yet".into());
+        }
+        None
     }
 
     #[cfg(windows)]
@@ -2999,10 +3072,15 @@ impl Dashboard {
             self.cod_ocr_loss = None;
             self.cod_ocr_status = "Disabled in Settings.".into();
             self.cod_ocr_failed = false;
+            self.cod_ocr_retry_after = None;
+            self.cod_ocr_backoff_secs = 8;
             return;
         }
         if self.cod_running != Some(true) {
             self.cod_ocr_worker = None;
+            self.cod_ocr_failed = false;
+            self.cod_ocr_retry_after = None;
+            self.cod_ocr_backoff_secs = 8;
             let name = self.overlay_ocr_game_name();
             self.cod_ocr_status = match self.cod_running {
                 Some(false) => format!("Waiting for {name} process."),
@@ -3012,7 +3090,16 @@ impl Dashboard {
             return;
         }
         if self.cod_ocr_failed {
-            return;
+            let due = self
+                .cod_ocr_retry_after
+                .is_none_or(|after| Instant::now() >= after);
+            if !due {
+                return;
+            }
+            self.cod_ocr_failed = false;
+            self.cod_ocr_worker = None;
+            self.cod_ocr_retry_after = None;
+            self.cod_ocr_status = "Retrying Windows OCR…".into();
         }
         if self.cod_ocr_worker.is_none() {
             match cod_overlay::Worker::start() {
@@ -3021,8 +3108,7 @@ impl Dashboard {
                     self.cod_ocr_status = "Starting Windows OCR…".into();
                 }
                 Err(error) => {
-                    self.cod_ocr_status = format!("Could not start Windows OCR: {error}");
-                    self.cod_ocr_failed = true;
+                    self.mark_cod_ocr_failed(format!("Could not start Windows OCR: {error}"));
                 }
             }
             return;
@@ -3034,8 +3120,7 @@ impl Dashboard {
                     Ok(reading) => readings.push(reading),
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        self.cod_ocr_failed = true;
-                        self.cod_ocr_status = "Windows OCR stopped.".into();
+                        self.mark_cod_ocr_failed("Windows OCR stopped.".into());
                         break;
                     }
                 }
@@ -3062,12 +3147,12 @@ impl Dashboard {
                     }
                 }
                 cod_overlay::Reading::Error(error) => {
-                    self.cod_ocr_status = error;
-                    self.cod_ocr_failed = true;
+                    self.mark_cod_ocr_failed(error);
                 }
                 cod_overlay::Reading::Sample(sample) => {
                     if (0..=4).contains(&(now - sample.time).num_seconds()) {
                         self.record_cod_overlay(sample);
+                        self.cod_ocr_backoff_secs = 8;
                         self.cod_ocr_status = if sample.latency.is_some() || sample.loss.is_some() {
                             "Fresh telemetry sample received.".into()
                         } else {
@@ -3080,6 +3165,16 @@ impl Dashboard {
         if self.cod_ocr_failed {
             self.cod_ocr_worker = None;
         }
+    }
+
+    #[cfg(windows)]
+    fn mark_cod_ocr_failed(&mut self, status: String) {
+        self.cod_ocr_status = status;
+        self.cod_ocr_failed = true;
+        self.cod_ocr_worker = None;
+        let wait = self.cod_ocr_backoff_secs.max(8);
+        self.cod_ocr_retry_after = Some(Instant::now() + Duration::from_secs(wait));
+        self.cod_ocr_backoff_secs = (wait.saturating_mul(2)).min(60);
     }
 
     #[cfg(windows)]
