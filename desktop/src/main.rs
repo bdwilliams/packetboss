@@ -98,9 +98,9 @@ fn main() -> eframe::Result {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(concat!("PacketBoss v", env!("CARGO_PKG_VERSION")))
-        .with_inner_size([1480.0, 820.0])
+        .with_inner_size([1480.0, 960.0])
         .with_minimize_button(true)
-        .with_min_inner_size([960.0, 640.0]);
+        .with_min_inner_size([960.0, 720.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON) {
         viewport = viewport.with_icon(icon);
     }
@@ -278,6 +278,9 @@ struct Dashboard {
     cod_pid: Option<u32>,
     #[cfg(windows)]
     last_cod_check: Option<Instant>,
+    /// Debounce while Confirm would be offered — auto-join without requiring OCR.
+    #[cfg(windows)]
+    join_in_eligible_since: Option<Instant>,
     #[cfg(windows)]
     cod_ocr_enabled: bool,
     #[cfg(windows)]
@@ -566,6 +569,8 @@ impl Dashboard {
             cod_pid: None,
             #[cfg(windows)]
             last_cod_check: None,
+            #[cfg(windows)]
+            join_in_eligible_since: None,
             #[cfg(windows)]
             cod_ocr_enabled,
             #[cfg(windows)]
@@ -1238,23 +1243,32 @@ impl Dashboard {
                     );
                 }
             }
-            if self.endpoint_override.is_none() {
-                if let Some(preferred) = self.watch.preferred(&activity).cloned() {
-                    if let Some(previous) = self.auto_session.as_mut().and_then(|session| {
-                        session.follow_active_endpoint(polled, &preferred, &activity)
-                    }) {
-                        let next = preferred.key();
-                        self.add_event(
-                            "Session boundary".into(),
-                            Severity::Info,
-                            format!(
-                                "Game server changed from {previous} to {next}. Archiving this session and starting a new one."
-                            ),
-                        );
-                        self.pending_restart = Some(preferred);
-                        self.finish();
-                        return;
-                    }
+            // Confirm / Packet Monitor sessions still need server-change splits when the
+            // player leaves one match and joins another host.
+            if self.auto_session.is_none() {
+                if let Some(candidate) = self.candidate.clone() {
+                    self.auto_session = Some(session::AutomaticSession {
+                        endpoint: candidate,
+                        last_active: polled,
+                    });
+                }
+            }
+            if let Some(preferred) = self.watch.preferred(&activity).cloned() {
+                if let Some(previous) = self.auto_session.as_mut().and_then(|session| {
+                    session.follow_active_endpoint(polled, &preferred, &activity)
+                }) {
+                    let next = preferred.key();
+                    self.add_event(
+                        "Session boundary".into(),
+                        Severity::Info,
+                        format!(
+                            "Game server changed from {previous} to {next}. Archiving this session and starting a new one."
+                        ),
+                    );
+                    self.endpoint_override = None;
+                    self.pending_restart = Some(preferred);
+                    self.finish();
+                    return;
                 }
             }
             if !self.manual_cod_match
@@ -1496,16 +1510,13 @@ impl Dashboard {
             // Reuse the cached CoD PID — a full process snapshot every tick
             // starved auto-detect / OCR drain on the UI thread.
             self.system_perf.set_game_pid(self.cod_pid);
-            // Budget OCR FPS/VRAM into the strip only while MatchActive.
-            if collectors_match {
-                self.system_perf.set_game_overlay(
-                    self.cod_ocr_latest.fps(time),
-                    self.cod_ocr_latest.vram_pct(time),
-                    self.cod_ocr_latest.vram_used_mb(time),
-                );
-            } else {
-                self.system_perf.set_game_overlay(None, None, None);
-            }
+            // Keep OCR FPS/VRAM on the strip whenever samples are fresh — gating on
+            // MatchActive left FPS/Frame blank under the health bar during join-in.
+            self.system_perf.set_game_overlay(
+                self.cod_ocr_latest.fps(time),
+                self.cod_ocr_latest.vram_pct(time),
+                self.cod_ocr_latest.vram_used_mb(time),
+            );
         }
         self.system_perf.tick();
         if let Some(root) = self.workspace.clone() {
@@ -1710,13 +1721,13 @@ impl Dashboard {
         #[cfg(windows)]
         {
             let now = monitor::now();
+            // Phase already folds lobby OCR + sustained HUD; don't double-gate with
+            // cod_pre_match_phase or brief lobby OCR blocks mid-match join-in.
             if session::discovery_has_process(&self.local_discovery, game) {
-                return !self.cod_session_phase(now).blocks_match_start()
-                    && self.cod_pre_match_phase(now).is_none();
+                return !self.cod_session_phase(now).blocks_match_start();
             }
             return self.cod_running == Some(true)
                 && !self.cod_session_phase(now).blocks_match_start()
-                && self.cod_pre_match_phase(now).is_none()
                 && (self
                     .game_profile
                     .adapter()
@@ -1973,6 +1984,18 @@ impl Dashboard {
     }
 
     #[cfg(windows)]
+    fn packet_monitor_live_snippet(&self) -> Option<&str> {
+        let status = self.packet_monitor_status.trim();
+        if status.is_empty()
+            || status == "Packet Monitor recording this match"
+            || status.starts_with("Starting full-match Packet Monitor")
+        {
+            return None;
+        }
+        Some(status)
+    }
+
+    #[cfg(windows)]
     pub(crate) fn cod_detection_text(&self, now: Timestamp) -> String {
         let mut parts = Vec::new();
         match self.cod_session_phase(now) {
@@ -1987,8 +2010,9 @@ impl Dashboard {
             session::CodSessionPhase::MatchActive => {}
             session::CodSessionPhase::Unknown => {}
         }
-        if !self.packet_monitor_status.is_empty() {
-            parts.push(self.packet_monitor_status.clone());
+        // Keep Live glanceable — skip steady-state "recording this match" noise.
+        if let Some(status) = self.packet_monitor_live_snippet() {
+            parts.push(status.to_owned());
         }
         if !self.pc_detection_status.is_empty() {
             parts.push(self.pc_detection_status.clone());
@@ -1997,15 +2021,9 @@ impl Dashboard {
             parts.push(self.router_status.clone());
         }
         if self.capture.is_some() && self.candidate.is_none() && !self.packet_monitor_elevated {
-            parts.push(
-                "Server not confirmed yet — run PacketBoss as administrator so Packet Monitor can identify the match server from this PC."
-                    .into(),
-            );
+            parts.push("Server unconfirmed · run as admin for Packet Monitor".into());
         } else if self.capture.is_some() && self.candidate.is_none() {
-            parts.push(
-                "Server not confirmed yet — waiting on Packet Monitor or router conntrack."
-                    .into(),
-            );
+            parts.push("Server unconfirmed · waiting on Packet Monitor".into());
         }
         if parts.is_empty() {
             format!("Watching {} traffic and telemetry.", self.tracked_game_label())
@@ -2357,6 +2375,14 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn confirm_cod_match(&mut self) -> bool {
+        self.confirm_cod_match_with_detail(
+            "Match manually confirmed",
+            "Recording began at the player's request. Waiting for evidence to identify the server.",
+        )
+    }
+
+    #[cfg(windows)]
+    fn confirm_cod_match_with_detail(&mut self, headline: &str, detail: &str) -> bool {
         if self.capture.is_some() {
             if !self.session_supports_overlay_ocr() {
                 return false;
@@ -2377,11 +2403,7 @@ impl Dashboard {
             return false;
         }
         self.manual_cod_match = true;
-        self.add_event(
-            "Match manually confirmed".into(),
-            Severity::Info,
-            "Recording began at the player's request. Waiting for evidence to identify the server.".into(),
-        );
+        self.add_event(headline.into(), Severity::Info, detail.into());
         true
     }
 
@@ -2869,9 +2891,9 @@ impl Dashboard {
             || self.auto_session.is_some()
             || (self.cod_hud_session && !self.cod_match_quiet(now))
             || (self.candidate.is_some() && recent_traffic);
-        let soft_match = self.cod_telemetry_fresh(now)
-            && self.cod_hud.sustained(now)
-            && self.cod_phase.ocr_label(now).is_none();
+        // Do not require a clear OCR lobby label — sustained ping/loss is enough to
+        // treat the session as MatchActive for join-in-progress detection.
+        let soft_match = self.cod_telemetry_fresh(now) && self.cod_hud.sustained(now);
         self.cod_phase.resolve(
             now,
             session::CodPhaseEvidence {
@@ -3068,11 +3090,15 @@ impl Dashboard {
         }) {
             self.record_match_ping(ms);
         }
-        if self.cod_pre_match_phase(sample.time).is_none()
+        // Accumulate HUD sustain from ping/loss. During join-in, either metric is
+        // enough so a partial OCR read can still arm auto-start without admin PM.
+        let both = self.cod_ocr_latest.latency(sample.time).is_some()
+            && self.cod_ocr_latest.loss(sample.time).is_some();
+        let join_in_partial = self.started_at.elapsed() < Duration::from_secs(90)
             && (sample.latency.is_some() || sample.loss.is_some())
-            && self.cod_ocr_latest.latency(sample.time).is_some()
-            && self.cod_ocr_latest.loss(sample.time).is_some()
-        {
+            && (self.cod_ocr_latest.latency(sample.time).is_some()
+                || self.cod_ocr_latest.loss(sample.time).is_some());
+        if both || join_in_partial {
             self.cod_hud.observe(sample.time);
         }
         if self.capture.is_some()
@@ -3258,10 +3284,11 @@ impl Dashboard {
         let (label, reason) = if let Some((session::CodSessionPhase::PostMatch, label)) = held {
             (label, "OCR recognized the post-match screen.")
         } else if let Some((session::CodSessionPhase::Lobby, _)) = held {
-            if self.cod_match_end.saw_hud && !recent_traffic {
+            // End on lobby OCR after a real HUD, or after a Confirm/auto-join with no traffic.
+            if !recent_traffic && (self.cod_match_end.saw_hud || self.manual_cod_match) {
                 (
                     "Back in lobby",
-                    "OCR recognized a pre-match screen after the game HUD was visible.",
+                    "OCR recognized a pre-match screen while no match traffic was active.",
                 )
             } else {
                 return;
@@ -3284,7 +3311,14 @@ impl Dashboard {
     #[cfg(windows)]
     fn refresh_cod_hud_session(&mut self, now: Timestamp) {
         let phase = self.cod_session_phase(now);
-        // Lobby / post-match OCR alone must never start a recording.
+        let join_in = self.started_at.elapsed() < Duration::from_secs(90);
+        let sustain_secs = if join_in {
+            session::COD_HUD_JOIN_IN_SUSTAIN_SECONDS
+        } else {
+            session::COD_HUD_SUSTAIN_SECONDS
+        };
+        // Lobby / post-match without sustained HUD must never start a recording.
+        // Sustained ping+loss (soft_match → MatchActive) is enough for join-in-progress.
         if !self.auto_detect
             || !self.cod_ocr_enabled
             || self.cod_running != Some(true)
@@ -3294,8 +3328,7 @@ impl Dashboard {
             || self.saving.is_some()
             || self.close_after_save
             || phase.blocks_match_start()
-            || self.cod_pre_match_phase(now).is_some()
-            || !self.cod_hud.sustained(now)
+            || !self.cod_hud.sustained_for(now, sustain_secs)
         {
             return;
         }
@@ -3310,11 +3343,108 @@ impl Dashboard {
             self.add_event(
                 "Game HUD detected".into(),
                 Severity::Info,
-                "Sustained ping and packet-loss readings started the recording. The game server is unconfirmed.".into(),
+                if join_in {
+                    "Joined an in-progress match from game HUD telemetry. The game server is unconfirmed.".into()
+                } else {
+                    "Sustained ping and packet-loss readings started the recording. The game server is unconfirmed.".into()
+                },
             );
             if self.packet_monitor_elevated {
                 self.request_packet_confirmation(stamp, "Game HUD detected · checking for a server…");
             }
+        }
+    }
+
+    /// Auto-join when in-match evidence appears. Live HUD ping/loss is enough even if
+    /// lobby OCR briefly lies; CoD running alone still is not. Confirm stays manual.
+    /// Empty joins without follow-up evidence are cleaned up by maybe_end_empty_auto_join.
+    fn maybe_auto_join_in_progress(&mut self, now: Timestamp) {
+        if !self.auto_detect || !self.can_confirm_cod_match() {
+            self.join_in_eligible_since = None;
+            return;
+        }
+        let telemetry = self.cod_telemetry_fresh(now);
+        let (need, detail) = if telemetry {
+            // Fresh HUD overrides a false lobby/post-match OCR label for join-in.
+            (
+                Duration::from_secs(3),
+                "Game HUD ping/loss was visible while Call of Duty was running, so recording started automatically.",
+            )
+        } else if self.cod_session_phase(now).blocks_match_start() {
+            self.join_in_eligible_since = None;
+            return;
+        } else if self.mid_match_traffic_evidence(now) {
+            (
+                Duration::from_secs(8),
+                "Sustained game traffic was visible while Call of Duty was running, so recording started automatically.",
+            )
+        } else {
+            self.join_in_eligible_since = None;
+            return;
+        };
+        let since = self.join_in_eligible_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < need {
+            return;
+        }
+        if !self.confirm_cod_match_with_detail("Joined in-progress match", detail) {
+            return;
+        }
+        self.pc_detection_status = "Joined in-progress match".into();
+        if !self.router_enrichment {
+            self.router_status = self.pc_detection_status.clone();
+        }
+        self.startup_match_checked = true;
+        self.join_in_eligible_since = None;
+        if self.packet_monitor_elevated {
+            if let Some(stamp) = self.capture.as_ref().map(|c| c.stamp.clone()) {
+                self.request_packet_confirmation(
+                    stamp,
+                    "Joined in-progress match · checking for a server…",
+                );
+            }
+        }
+    }
+
+    /// Socket / watch evidence of an in-progress match without relying on OCR.
+    fn mid_match_traffic_evidence(&mut self, now: Timestamp) -> bool {
+        if self.candidate.is_some() || self.auto_session.is_some() {
+            return true;
+        }
+        let rows = self.ingest_pc_endpoints(now);
+        if session::established_match_endpoint(&rows).is_some() {
+            return true;
+        }
+        let activity = self.watch.observe(now, &rows);
+        self.watch.preferred(&activity).is_some()
+    }
+
+    /// Drop false auto-joins: Confirm-style sessions with no HUD, no server, no traffic.
+    fn maybe_end_empty_auto_join(&mut self, now: Timestamp) {
+        if !self.manual_cod_match || self.cod_hud_session {
+            return;
+        }
+        let Some(capture) = &self.capture else { return };
+        if (now - capture.started).num_seconds() < 15 {
+            return;
+        }
+        let recent_traffic = self.auto_session.as_ref().is_some_and(|session| {
+            (0..12).contains(&(now - session.last_active).num_seconds())
+        });
+        if recent_traffic || self.candidate.is_some() || self.cod_telemetry_fresh(now) {
+            return;
+        }
+        if self.cod_session_phase(now).blocks_match_start()
+            || (now - capture.started).num_seconds() >= 20
+        {
+            self.pending_restart = None;
+            self.suppress_current_endpoint();
+            self.cod_ended_label = Some("No match evidence");
+            self.add_event(
+                "Match ended".into(),
+                Severity::Info,
+                "Automatic join found no game HUD or server traffic, so recording stopped.".into(),
+            );
+            self.finish();
         }
     }
 
@@ -3333,7 +3463,7 @@ impl Dashboard {
             || self.external.is_some()
             || self.saving.is_some()
             || self.packet_monitor_request.is_some()
-            || self.cod_pre_match_phase(now).is_some()
+            || self.cod_session_phase(now).blocks_match_start()
             || !self.profile_tracks_game_process()
         {
             return;
@@ -3361,9 +3491,10 @@ impl Dashboard {
                 self.packet_monitor_request = None;
                 let startup_check = stamp.is_empty();
                 if startup_check {
+                    let now = monitor::now();
                     if !self.auto_detect || self.capture.is_some() || self.external.is_some()
                         || self.saving.is_some() || self.cod_running != Some(true)
-                        || self.cod_pre_match_phase(monitor::now()).is_some()
+                        || self.cod_session_phase(now).blocks_match_start()
                         || !self.profile_tracks_game_process()
                     {
                         self.packet_monitor_status.clear();
@@ -3423,12 +3554,29 @@ impl Dashboard {
                                 reply_bytes: None,
                             });
                         let previous = self.candidate.as_ref().map(Endpoint::key);
+                        let next_key = endpoint.key();
+                        // Leave→rejoin on a different host: archive the old match first.
+                        if let Some(prev) = previous.as_ref() {
+                            if prev != &next_key && !startup_check && self.capture.is_some() {
+                                self.add_event(
+                                    "Session boundary".into(),
+                                    Severity::Info,
+                                    format!(
+                                        "Game server changed from {prev} to {next_key}. Archiving this session and starting a new one."
+                                    ),
+                                );
+                                self.endpoint_override = None;
+                                self.pending_restart = Some(endpoint);
+                                self.finish();
+                                return;
+                            }
+                        }
                         self.session_candidates.clear();
-                        self.session_candidates.insert(endpoint.key());
+                        self.session_candidates.insert(next_key.clone());
                         if let Some(active) = &mut self.auto_session {
                             active.endpoint = endpoint.clone();
                             active.last_active = time;
-                        } else if startup_check || self.cod_hud_session {
+                        } else if startup_check || self.cod_hud_session || self.manual_cod_match {
                             self.auto_session = Some(session::AutomaticSession {
                                 endpoint: endpoint.clone(),
                                 last_active: time,
@@ -3633,7 +3781,10 @@ impl eframe::App for Dashboard {
         self.check_for_existing_match_pc();
         #[cfg(windows)]
         {
-            self.refresh_cod_hud_session(monitor::now());
+            let now = monitor::now();
+            self.refresh_cod_hud_session(now);
+            self.maybe_auto_join_in_progress(now);
+            self.maybe_end_empty_auto_join(now);
             self.check_for_existing_match();
             self.retry_server_identification();
             self.refresh_full_packet_capture();

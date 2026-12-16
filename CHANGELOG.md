@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- Fix mid-match join-in when lobby OCR blocks HUD: live ping/loss or game traffic can start recording, and cheap FPS OCR no longer waits on ping/loss.
+- Split and restart the capture when the game server changes after leaving a match (including Packet Monitor–locked sessions).
+
+- Health strip: keep OCR FPS/frame time visible whenever sampled, and drop the Game/System GPU detail line under the bar unless something is stressed.
+- Keep Live glanceable during full-match Packet Monitor: drop the steady “recording this match” detection line, shorten server-unconfirmed copy, compact Regional history into one slim row, and give the secondary-monitor window more height so cards stay on-screen.
+- Stop false match starts: auto-join only with HUD ping/loss (not CoD-running alone), end empty Confirm/auto-joins with no telemetry, and enlarge Game Reports / PacketBoss Checks metrics to fill the cards.
+- Speed mid-match join-in without admin: auto-start from a few seconds of OCR ping/loss (shorter HUD sustain on launch), not only the Confirm button.
+- Fix mid-match / join-in-progress detection: keep accumulating CoD HUD sustain through brief lobby OCR, and let sustained ping+loss win over lobby phase for auto-start.
 - Warn loudly on Live when a match hits a remembered bad/lossy server or poor reputation, with Block / Don’t auto-record / Dismiss actions (Windows Firewall block when available).
 - Add a post-match timeline scrubber on Sessions detail: scrub start→end, event/game-loss markers, an “At this moment” panel with nearest event and path/game samples, and best-effort replay video seek.
 - Add Sessions “Export case package” to bundle the ISP investigation report, overlapping path-health log, and any session replays into `work/case-packages/` with a CASE.md index (folder path copied on success).

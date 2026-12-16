@@ -541,11 +541,13 @@ impl CodPhaseTracker {
             }
             return CodSessionPhase::MatchActive;
         }
-        if let Some((kind, _, _)) = self.fresh_ocr(now) {
-            return kind;
-        }
+        // Sustained in-match HUD (ping+loss) beats lobby OCR for join-in-progress /
+        // mid-match start. True pregame rarely sustains both metrics for the HUD window.
         if evidence.soft_match {
             return CodSessionPhase::MatchActive;
+        }
+        if let Some((kind, _, _)) = self.fresh_ocr(now) {
+            return kind;
         }
         CodSessionPhase::Unknown
     }
@@ -602,12 +604,25 @@ fn cod_phase_tracker_lobby_blocks_start_and_postmatch_exits_sooner() {
     tracker.observe_ocr_label(time(0), "Waiting for players");
     assert!(CodSessionPhase::Lobby.blocks_match_start());
     assert!(!CodSessionPhase::Lobby.budgets_match_collectors());
+    // Soft match (sustained HUD) wins so mid-match join-in is not blocked by lobby OCR.
     assert_eq!(
         tracker.resolve(
             time(1),
             CodPhaseEvidence {
                 strong_match: false,
                 soft_match: true,
+                recent_traffic: false,
+            }
+        ),
+        CodSessionPhase::MatchActive
+    );
+    // Without soft/strong evidence, lobby OCR still wins.
+    assert_eq!(
+        tracker.resolve(
+            time(1),
+            CodPhaseEvidence {
+                strong_match: false,
+                soft_match: false,
                 recent_traffic: false,
             }
         ),
@@ -634,6 +649,13 @@ pub struct CodHud {
     suppressed: bool,
 }
 
+/// Default HUD sustain before auto-starting a recording from OCR alone.
+#[cfg(windows)]
+pub const COD_HUD_SUSTAIN_SECONDS: i64 = 16;
+/// Faster sustain when PacketBoss launches while a match may already be running.
+#[cfg(windows)]
+pub const COD_HUD_JOIN_IN_SUSTAIN_SECONDS: i64 = 5;
+
 #[cfg(windows)]
 impl CodHud {
     pub fn observe(&mut self, time: Timestamp) {
@@ -645,9 +667,17 @@ impl CodHud {
     }
 
     pub fn sustained(&self, now: Timestamp) -> bool {
+        self.sustained_for(now, COD_HUD_SUSTAIN_SECONDS)
+    }
+
+    pub fn sustained_for(&self, now: Timestamp, seconds: i64) -> bool {
         !self.suppressed
-            && self.since.is_some_and(|time| (now - time).num_seconds() >= 16)
-            && self.last.is_some_and(|time| (now - time).num_milliseconds() <= 2_500)
+            && self
+                .since
+                .is_some_and(|time| (now - time).num_seconds() >= seconds)
+            && self
+                .last
+                .is_some_and(|time| (now - time).num_milliseconds() <= 2_500)
     }
 
     pub fn suppress(&mut self) {
@@ -999,11 +1029,16 @@ impl AutomaticSession {
                 .game
                 .and_then(GameProfile::adapter)
                 .is_some_and(|game| game.split_session_on_endpoint_change());
-        if !splits
-            || preferred.key() == previous
-            || (time - self.last_active).num_seconds() < 24
-            || activity.iter().any(|row| row.key() == previous)
-        {
+        if !splits || preferred.key() == previous {
+            return None;
+        }
+        // Still seeing the old server means this is not a clean leave→rejoin yet.
+        if activity.iter().any(|row| row.key() == previous) {
+            return None;
+        }
+        // Old server is gone. A short settle avoids flapping on brief discovery gaps
+        // while still splitting quickly when the player lands on a new match server.
+        if (time - self.last_active).num_seconds() < 8 {
             return None;
         }
         self.endpoint = preferred.clone();
@@ -1300,10 +1335,17 @@ mod tests {
             endpoint: row.clone(),
             last_active: start,
         };
-        let after = start + chrono::Duration::seconds(28);
+        // Old server still visible — do not split yet.
+        let still_visible = start + chrono::Duration::seconds(12);
         assert!(switching
-            .follow_active_endpoint(after, &alternate, std::slice::from_ref(&row))
+            .follow_active_endpoint(still_visible, &alternate, std::slice::from_ref(&row))
             .is_none());
+        // Old server gone but settle window too short.
+        let too_soon = start + chrono::Duration::seconds(5);
+        assert!(switching
+            .follow_active_endpoint(too_soon, &alternate, std::slice::from_ref(&alternate))
+            .is_none());
+        let after = start + chrono::Duration::seconds(10);
         assert_eq!(
             switching.follow_active_endpoint(
                 after,

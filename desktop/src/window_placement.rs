@@ -37,12 +37,13 @@ pub fn place_on_secondary(context: &CreationContext<'_>) {
     if available_width <= 0 || available_height <= 0 {
         return;
     }
-    // Keep the designed window size (≈ half a typical secondary), not a fake fullscreen.
+    // Cap secondary height so Live (alerts + health + cards) fits without scrolling,
+    // without filling the whole monitor.
     let width = (window.right - window.left).min(available_width);
     let height = (window.bottom - window.top)
         .min(available_height)
-        .min((available_height as f64 * 0.55).round() as i32)
-        .max(700.min(available_height));
+        .min((available_height as f64 * 0.72).round() as i32)
+        .max(780.min(available_height));
     unsafe {
         SetWindowPos(
             hwnd,

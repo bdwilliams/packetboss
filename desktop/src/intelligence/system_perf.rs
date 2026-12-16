@@ -296,18 +296,16 @@ impl SystemSnapshot {
                 "green"
             }
         };
-        // Live strip stays glanceable — prefer game-vs-system notes, then thermal/pressure.
+        // Live strip stays glanceable — only surface alert-worthy notes, not GPU attribution.
         let detail = self
             .notes
             .iter()
             .find(|note| {
                 let lower = note.to_ascii_lowercase();
-                lower.contains("game gpu")
-                    || lower.contains("system gpu")
-                    || lower.contains("throttl")
+                lower.contains("throttl")
                     || lower.contains("thermal")
                     || lower.contains("power limit")
-                    || lower.contains("pressure")
+                    || (lower.contains("pressure") && !lower.contains("gpu"))
             })
             .cloned();
         SystemHealthStrip {
@@ -565,17 +563,6 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
             snap.gpu.vram_pressure_pct =
                 MetricSample::measured(pressure, "%", "CoD OCR VRAM USAGE");
         }
-    }
-
-    match (game_gpu, system_gpu) {
-        (Some(game), Some(system)) => {
-            snap.notes.push(format!(
-                "Game GPU {game:.0}% · System GPU {system:.0}%"
-            ));
-        }
-        (Some(game), None) => snap.notes.push(format!("Game GPU {game:.0}%")),
-        (None, Some(system)) => snap.notes.push(format!("System GPU {system:.0}%")),
-        _ => {}
     }
 
     snap.gpu.temp_c = MetricSample::unavailable("C", "GPU temperature needs vendor telemetry");
