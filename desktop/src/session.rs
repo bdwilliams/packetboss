@@ -1029,11 +1029,16 @@ impl AutomaticSession {
                 .game
                 .and_then(GameProfile::adapter)
                 .is_some_and(|game| game.split_session_on_endpoint_change());
-        if !splits
-            || preferred.key() == previous
-            || (time - self.last_active).num_seconds() < 24
-            || activity.iter().any(|row| row.key() == previous)
-        {
+        if !splits || preferred.key() == previous {
+            return None;
+        }
+        // Still seeing the old server means this is not a clean leave→rejoin yet.
+        if activity.iter().any(|row| row.key() == previous) {
+            return None;
+        }
+        // Old server is gone. A short settle avoids flapping on brief discovery gaps
+        // while still splitting quickly when the player lands on a new match server.
+        if (time - self.last_active).num_seconds() < 8 {
             return None;
         }
         self.endpoint = preferred.clone();
@@ -1330,10 +1335,17 @@ mod tests {
             endpoint: row.clone(),
             last_active: start,
         };
-        let after = start + chrono::Duration::seconds(28);
+        // Old server still visible — do not split yet.
+        let still_visible = start + chrono::Duration::seconds(12);
         assert!(switching
-            .follow_active_endpoint(after, &alternate, std::slice::from_ref(&row))
+            .follow_active_endpoint(still_visible, &alternate, std::slice::from_ref(&row))
             .is_none());
+        // Old server gone but settle window too short.
+        let too_soon = start + chrono::Duration::seconds(5);
+        assert!(switching
+            .follow_active_endpoint(too_soon, &alternate, std::slice::from_ref(&alternate))
+            .is_none());
+        let after = start + chrono::Duration::seconds(10);
         assert_eq!(
             switching.follow_active_endpoint(
                 after,

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Fix mid-match join-in when lobby OCR blocks HUD: live ping/loss or game traffic can start recording, and cheap FPS OCR no longer waits on ping/loss.
+- Split and restart the capture when the game server changes after leaving a match (including Packet Monitor–locked sessions).
+
 - Health strip: keep OCR FPS/frame time visible whenever sampled, and drop the Game/System GPU detail line under the bar unless something is stressed.
 - Keep Live glanceable during full-match Packet Monitor: drop the steady “recording this match” detection line, shorten server-unconfirmed copy, compact Regional history into one slim row, and give the secondary-monitor window more height so cards stay on-screen.
 - Stop false match starts: auto-join only with HUD ping/loss (not CoD-running alone), end empty Confirm/auto-joins with no telemetry, and enlarge Game Reports / PacketBoss Checks metrics to fill the cards.

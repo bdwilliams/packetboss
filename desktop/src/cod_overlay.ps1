@@ -111,7 +111,7 @@ public static class OverlayWindow {
         $text = ($result.Lines | ForEach-Object { $_.Text }) -join ' '
         $phase = Overlay-Phase $text
         if ($foreground -and $phase -ne '') { [Console]::WriteLine("PHASE|" + $phase) }
-        $latency = [regex]::Match($text, '(?i)\b(?:PING|SERVER\s+LATENCY)\s*[:|]?\s*(\d{1,4}(?:[.,]\d+)?)\s*MS\b')
+        $latency = [regex]::Match($text, '(?i)\b(?:PING|SERVER\s+LATENCY|LATENCY)\s*[:|]?\s*(\d{1,4}(?:[.,]\d+)?)\s*MS\b')
         # Ping / packet loss drive match detection — keep that path identical to the
         # pre-FPS worker, then best-effort FPS/VRAM without blocking SAMPLE.
         $loss = Parse-Loss $text
@@ -148,12 +148,25 @@ public static class OverlayWindow {
         }
         $fpsValue = ''
         $vramValue = ''
-        # Budget FPS/VRAM OCR to match-looking frames so lobby phase work does not starve
-        # ping/loss detection and auto-detect on the UI thread.
-        $budgetFps = ($phase -eq '') -and ($latency.Success -or $loss -ne '')
+        # Cheap FPS/VRAM from the already-recognized top strip whenever we are not on a
+        # lobby/phase screen — do not wait for ping/loss or match detection will starve FPS.
+        if ($phase -eq '') {
+            $fps = [regex]::Match($text, '(?i)(?:\bFPS\s*[:|]?\s*(\d{2,3}(?:[.,]\d+)?)|(\d{2,3}(?:[.,]\d+)?)\s*FPS\b)')
+            if ($fps.Success) {
+                $fpsValue = if ($fps.Groups[1].Success) { $fps.Groups[1].Value } else { $fps.Groups[2].Value }
+            }
+            $vramPct = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*%')
+            $vramGb = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:GB|G)\b')
+            if ($vramPct.Success) {
+                $vramValue = ($vramPct.Groups[1].Value -replace ',', '.') + '%'
+            } elseif ($vramGb.Success) {
+                $vramValue = ($vramGb.Groups[1].Value -replace ',', '.') + 'GB'
+            }
+        }
+        # Geometry near the FPS label is heavier — only when the HUD already looks in-match.
+        $budgetFps = ($phase -eq '') -and ($latency.Success -or $loss -ne '') -and ($fpsValue -eq '')
         if ($budgetFps) {
             try {
-                # Prefer geometry near the FPS label so we don't steal CPU/GPU/ping digits.
                 if ($null -eq $words) {
                     $words = @($result.Lines | ForEach-Object { $_.Words } | Sort-Object { $_.BoundingRect.X })
                 }
@@ -179,26 +192,12 @@ public static class OverlayWindow {
                         }
                     }
                 }
-                if ($fpsValue -eq '') {
-                    $fps = [regex]::Match($text, '(?i)(?:\bFPS\s*[:|]?\s*(\d{2,3}(?:[.,]\d+)?)|(\d{2,3}(?:[.,]\d+)?)\s*FPS\b)')
-                    if ($fps.Success) {
-                        $fpsValue = if ($fps.Groups[1].Success) { $fps.Groups[1].Value } else { $fps.Groups[2].Value }
-                    }
-                }
-                $vramPct = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*%')
-                $vramGb = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:GB|G)\b')
-                if ($vramPct.Success) {
-                    $vramValue = ($vramPct.Groups[1].Value -replace ',', '.') + '%'
-                } elseif ($vramGb.Success) {
-                    $vramValue = ($vramGb.Groups[1].Value -replace ',', '.') + 'GB'
-                }
             } catch {
-                $fpsValue = ''
-                $vramValue = ''
+                # Keep any cheap regex FPS already found.
             }
         }
         [Console]::WriteLine("SAMPLE|" + $latency.Groups[1].Value + "|" + $loss + "|" + $fpsValue + "|" + $vramValue)
-        # Match end still keys off ping/loss HUD only — FPS is budgeted away in lobby/phase frames.
+        # Match end still keys off ping/loss HUD only — heavy FPS geometry stays match-gated.
         if ($foreground -and !$latency.Success -and $loss -eq '') {
             [Console]::WriteLine('HUD_ABSENT')
         }

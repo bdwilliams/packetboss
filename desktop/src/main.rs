@@ -1243,23 +1243,32 @@ impl Dashboard {
                     );
                 }
             }
-            if self.endpoint_override.is_none() {
-                if let Some(preferred) = self.watch.preferred(&activity).cloned() {
-                    if let Some(previous) = self.auto_session.as_mut().and_then(|session| {
-                        session.follow_active_endpoint(polled, &preferred, &activity)
-                    }) {
-                        let next = preferred.key();
-                        self.add_event(
-                            "Session boundary".into(),
-                            Severity::Info,
-                            format!(
-                                "Game server changed from {previous} to {next}. Archiving this session and starting a new one."
-                            ),
-                        );
-                        self.pending_restart = Some(preferred);
-                        self.finish();
-                        return;
-                    }
+            // Confirm / Packet Monitor sessions still need server-change splits when the
+            // player leaves one match and joins another host.
+            if self.auto_session.is_none() {
+                if let Some(candidate) = self.candidate.clone() {
+                    self.auto_session = Some(session::AutomaticSession {
+                        endpoint: candidate,
+                        last_active: polled,
+                    });
+                }
+            }
+            if let Some(preferred) = self.watch.preferred(&activity).cloned() {
+                if let Some(previous) = self.auto_session.as_mut().and_then(|session| {
+                    session.follow_active_endpoint(polled, &preferred, &activity)
+                }) {
+                    let next = preferred.key();
+                    self.add_event(
+                        "Session boundary".into(),
+                        Severity::Info,
+                        format!(
+                            "Game server changed from {previous} to {next}. Archiving this session and starting a new one."
+                        ),
+                    );
+                    self.endpoint_override = None;
+                    self.pending_restart = Some(preferred);
+                    self.finish();
+                    return;
                 }
             }
             if !self.manual_cod_match
@@ -3346,25 +3355,38 @@ impl Dashboard {
         }
     }
 
-    /// Auto-join only with live HUD ping/loss — CoD running alone is not a match
-    /// (lobby/menus were falsely starting recordings). Confirm stays manual.
+    /// Auto-join when in-match evidence appears. Live HUD ping/loss is enough even if
+    /// lobby OCR briefly lies; CoD running alone still is not. Confirm stays manual.
+    /// Empty joins without follow-up evidence are cleaned up by maybe_end_empty_auto_join.
     fn maybe_auto_join_in_progress(&mut self, now: Timestamp) {
-        if !self.auto_detect
-            || !self.can_confirm_cod_match()
-            || self.cod_session_phase(now).blocks_match_start()
-            || !self.cod_telemetry_fresh(now)
-        {
+        if !self.auto_detect || !self.can_confirm_cod_match() {
             self.join_in_eligible_since = None;
             return;
         }
+        let telemetry = self.cod_telemetry_fresh(now);
+        let (need, detail) = if telemetry {
+            // Fresh HUD overrides a false lobby/post-match OCR label for join-in.
+            (
+                Duration::from_secs(3),
+                "Game HUD ping/loss was visible while Call of Duty was running, so recording started automatically.",
+            )
+        } else if self.cod_session_phase(now).blocks_match_start() {
+            self.join_in_eligible_since = None;
+            return;
+        } else if self.mid_match_traffic_evidence(now) {
+            (
+                Duration::from_secs(8),
+                "Sustained game traffic was visible while Call of Duty was running, so recording started automatically.",
+            )
+        } else {
+            self.join_in_eligible_since = None;
+            return;
+        };
         let since = self.join_in_eligible_since.get_or_insert_with(Instant::now);
-        if since.elapsed() < Duration::from_secs(3) {
+        if since.elapsed() < need {
             return;
         }
-        if !self.confirm_cod_match_with_detail(
-            "Joined in-progress match",
-            "Game HUD ping/loss was visible while Call of Duty was running, so recording started automatically.",
-        ) {
+        if !self.confirm_cod_match_with_detail("Joined in-progress match", detail) {
             return;
         }
         self.pc_detection_status = "Joined in-progress match".into();
@@ -3381,6 +3403,19 @@ impl Dashboard {
                 );
             }
         }
+    }
+
+    /// Socket / watch evidence of an in-progress match without relying on OCR.
+    fn mid_match_traffic_evidence(&mut self, now: Timestamp) -> bool {
+        if self.candidate.is_some() || self.auto_session.is_some() {
+            return true;
+        }
+        let rows = self.ingest_pc_endpoints(now);
+        if session::established_match_endpoint(&rows).is_some() {
+            return true;
+        }
+        let activity = self.watch.observe(now, &rows);
+        self.watch.preferred(&activity).is_some()
     }
 
     /// Drop false auto-joins: Confirm-style sessions with no HUD, no server, no traffic.
@@ -3519,12 +3554,29 @@ impl Dashboard {
                                 reply_bytes: None,
                             });
                         let previous = self.candidate.as_ref().map(Endpoint::key);
+                        let next_key = endpoint.key();
+                        // Leave→rejoin on a different host: archive the old match first.
+                        if let Some(prev) = previous.as_ref() {
+                            if prev != &next_key && !startup_check && self.capture.is_some() {
+                                self.add_event(
+                                    "Session boundary".into(),
+                                    Severity::Info,
+                                    format!(
+                                        "Game server changed from {prev} to {next_key}. Archiving this session and starting a new one."
+                                    ),
+                                );
+                                self.endpoint_override = None;
+                                self.pending_restart = Some(endpoint);
+                                self.finish();
+                                return;
+                            }
+                        }
                         self.session_candidates.clear();
-                        self.session_candidates.insert(endpoint.key());
+                        self.session_candidates.insert(next_key.clone());
                         if let Some(active) = &mut self.auto_session {
                             active.endpoint = endpoint.clone();
                             active.last_active = time;
-                        } else if startup_check || self.cod_hud_session {
+                        } else if startup_check || self.cod_hud_session || self.manual_cod_match {
                             self.auto_session = Some(session::AutomaticSession {
                                 endpoint: endpoint.clone(),
                                 last_active: time,
