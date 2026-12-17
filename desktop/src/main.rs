@@ -74,7 +74,7 @@ fn main() -> eframe::Result {
     {
         // Release the guard before Windows starts the elevated copy.
         drop(windows_instance);
-        if startup::request_admin().is_ok() {
+        if startup::run_saved_admin_task().is_ok() || startup::request_admin().is_ok() {
             return Ok(());
         }
         let Some(instance) = claim_windows_instance(r"Local\PacketBoss.Desktop")
@@ -83,6 +83,14 @@ fn main() -> eframe::Result {
             return Ok(());
         };
         windows_instance = instance;
+    }
+    #[cfg(windows)]
+    if packet_monitor::elevated() {
+        if preference_enabled(archive::workspace().ok().as_deref(), "launch-admin") {
+            let _ = startup::install_admin_task();
+        } else {
+            let _ = startup::remove_admin_task();
+        }
     }
     #[cfg(windows)]
     let _windows_instance = windows_instance;

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Remember an approved administrator launch in a Windows task, so later opens start elevated without another prompt.
+- Fit Live to the window: metric cards and the path table sit side by side, with numbers kept to a steady size so the path table stays on screen.
+- Color Game Reports ping only when it is more than 5% above (gold) or below (green) the match average.
+- Pull Game Reports ping up under the title and let the number fill the card instead of leaving empty space above it and below the cards.
+- Show the “watching this PC” detection line inside the standby bar instead of a second status row.
+- Start Call of Duty OCR from a script file. The encoded PowerShell command had grown past Windows’ command-line limit, so the collector never launched and matches were never seen.
 - Show Admin vs Not admin in the native title bar, add an OCR chip on Live (failed / no telemetry / reading HUD), auto-retry OCR after it dies, and put OCR problems on the detection line.
 - Fix mid-match join-in when lobby OCR blocks HUD: live ping/loss or game traffic can start recording, and cheap FPS OCR no longer waits on ping/loss.
 - Split and restart the capture when the game server changes after leaving a match (including Packet Monitor–locked sessions).

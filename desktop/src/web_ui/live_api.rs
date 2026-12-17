@@ -599,6 +599,24 @@ fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWi
     })
 }
 
+/// Color Game Reports ping only when it leaves a 5% band around the match average.
+fn ping_tone(current: Option<f64>, average: Option<f64>) -> &'static str {
+    let (Some(current), Some(average)) = (current, average) else {
+        return "neutral";
+    };
+    if average <= 0.0 {
+        return "neutral";
+    }
+    let ratio = current / average;
+    if ratio > 1.05 {
+        "high"
+    } else if ratio < 0.95 {
+        "ok"
+    } else {
+        "neutral"
+    }
+}
+
 fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameReports {
     if !match_active {
         return GameReports {
@@ -631,11 +649,7 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
     let current = app.overlay_latency();
     let average = app.match_ping_average();
     let latency_avg = average.map(|avg| format!("avg {avg:.0} ms"));
-    let latency_tone = match (current, average) {
-        (Some(current), Some(average)) if current > average => "high",
-        (Some(_), Some(_)) => "ok",
-        _ => "neutral",
-    };
+    let latency_tone = ping_tone(current, average);
     GameReports {
         subtitle,
         latency: format_ms(current),

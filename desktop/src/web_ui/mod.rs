@@ -800,6 +800,14 @@ mod commands {
         if key == "debug-logging" {
             crate::debug_log::set_enabled(value);
         }
+        #[cfg(windows)]
+        if key == "launch-admin" {
+            if value && crate::packet_monitor::elevated() {
+                crate::startup::install_admin_task().map_err(|error| error.to_string())?;
+            } else if !value {
+                let _ = crate::startup::remove_admin_task();
+            }
+        }
         if key == "always-on-top" {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if value {
                 WindowLevel::AlwaysOnTop

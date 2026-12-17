@@ -540,7 +540,7 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         toggles.extend([
             (
                 "launch-admin",
-                "Request administrator access on launch",
+                "Launch as administrator (approve once)",
                 app.launch_admin,
             ),
             (
