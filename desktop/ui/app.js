@@ -481,7 +481,7 @@ function applyPayload(data) {
     const showMonitoring = Boolean(data.network_monitoring) && !match;
     monitoring.hidden = !showMonitoring;
   }
-  let detection = data.detection || "";
+  let detection = (data.detection || "").trim();
   if (data.debug_logging && data.build_id) {
     const source = data.endpoint_source ? ` · source ${data.endpoint_source}` : "";
     detection = detection
@@ -492,21 +492,25 @@ function applyPayload(data) {
       ? `${detection} · source ${data.endpoint_source}`
       : `Match endpoint source · ${data.endpoint_source}`;
   }
-  setText("detection-status", detection);
-  $("detection-status").hidden = !detection;
+  const detectionLine = $("detection-status");
+  if (detectionLine) detectionLine.hidden = true;
   const healthRow = $("health-row");
   if (healthRow) {
     const h = data.health || {};
-    healthRow.replaceChildren(
-      renderHealthChip("Process", h.elevated_label || "—", Boolean(h.elevated)),
+    const chips = [
+      renderHealthChip("Admin", h.elevated_label || "—", Boolean(h.elevated)),
       renderHealthChip("Path probes", h.path_label || "—", Boolean(h.path_live)),
       renderHealthChip(
         "Router SSH",
         h.router_enrichment ? h.router_label || "—" : "Off",
         h.router_enrichment ? Boolean(h.router_ok) : true
       ),
-      renderHealthChip("Link", h.link_label || "—", Boolean(h.link_ok))
-    );
+      renderHealthChip("Link", h.link_label || "—", Boolean(h.link_ok)),
+    ];
+    if (h.ocr_show) {
+      chips.push(renderHealthChip("OCR", h.ocr_label || "—", Boolean(h.ocr_ok)));
+    }
+    healthRow.replaceChildren(...chips);
   }
   applyPathSetup(data.path_setup);
   const confirm = $("btn-confirm");
@@ -634,9 +638,10 @@ function applyPayload(data) {
       eventBanner.classList.add("is-standby");
       setText("event-kicker", "STANDBY");
       setText("event-badge", data.recording_active ? "RECORDING" : "WAITING");
-      const body = data.recording_active
-        ? "Recording started · waiting for in-game telemetry before labeling this a match"
-        : "Waiting for game traffic · network checks are running";
+      const body = detection
+        || (data.recording_active
+          ? "Recording started · waiting for in-game telemetry before labeling this a match"
+          : "Waiting for game traffic · network checks are running");
       setText("event-body", body);
       $("event-body").title = body;
       eventBanner.dataset.incidentId = "";
@@ -650,11 +655,12 @@ function applyPayload(data) {
       eventBanner.classList.add("is-idle");
       setText("event-kicker", "STATUS");
       setText("event-badge", match ? "CLEAR" : "MONITORING");
-      const body = match
-        ? "No active diagnosis"
-        : data.monitoring_active
-          ? "Network checks running · waiting for a match"
-          : "Network monitoring idle";
+      const body = (!match && detection)
+        || (match
+          ? "No active diagnosis"
+          : data.monitoring_active
+            ? "Network checks running · waiting for a match"
+            : "Network monitoring idle");
       setText("event-body", body);
       $("event-body").title = body;
       eventBanner.dataset.incidentId = "";

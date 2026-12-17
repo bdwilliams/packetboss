@@ -223,25 +223,34 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--gap-section);
+  gap: 12px;
   container-type: size;
   container-name: live;
   overflow: hidden;
 }
 
+.live-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.9fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
 .health-row {
-  display: none;
+  display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin: 0 0 10px;
-  flex-shrink: 0;
+  gap: 8px;
+  margin: 0;
+  flex: 0 0 auto;
 }
 
 .health-chip {
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
-  padding: 6px 12px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--card-border);
   background: var(--card);
@@ -269,8 +278,10 @@ body {
 }
 
 .setup-wizard {
-  flex-shrink: 0;
-  margin-bottom: var(--gap-section);
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
   padding: 18px 20px 20px;
   border-radius: 14px;
   border: 1px solid var(--card-border);
@@ -442,8 +453,8 @@ body {
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
-  margin-bottom: 8px;
-  flex-shrink: 0;
+  margin: 0;
+  flex: 0 0 auto;
   cursor: grab;
 }
 
@@ -644,14 +655,12 @@ body.phase-waiting .status-dot {
 }
 
 .dashboard-alerts {
-  flex-shrink: 0;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin: 0 0 10px;
+  margin: 0;
   min-height: var(--alert-rail-min-height);
-  position: sticky;
-  top: 0;
   z-index: 5;
   background: var(--bg);
 }
@@ -659,23 +668,25 @@ body.phase-waiting .status-dot {
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: 1fr;
-  gap: var(--gap-cards);
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 12px;
   margin: 0;
-  flex: 1 1 auto;
-  min-height: 200px;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
 }
 
 .card {
   background: var(--card);
   border: 1px solid var(--card-border);
   border-radius: 12px;
-  padding: 20px 22px 22px;
-  min-height: 200px;
+  padding: 14px 16px 12px;
+  min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  container-type: inline-size;
+  overflow: hidden;
+  container-type: size;
 }
 
 .card-title {
@@ -688,30 +699,38 @@ body.phase-waiting .status-dot {
 }
 
 .card-sub {
-  margin: 0 0 10px;
+  margin: 0;
   color: var(--card-sub);
   font-size: var(--text-sm);
-  line-height: 1.3;
-  min-height: 1.3em;
+  line-height: 1.2;
+  min-height: 1.2em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 0 0 auto;
 }
 
 .metric-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
-  margin-top: auto;
+  margin-top: 4px;
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: stretch;
 }
 
 .metric {
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .metric-value {
-  /* Fill the Game Reports / PacketBoss Checks cards when space allows. */
-  font-size: clamp(44px, 16cqw, var(--text-metric));
+  font-size: clamp(40px, 18cqh, 68px);
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.03em;
@@ -730,7 +749,7 @@ body.phase-waiting .status-dot {
 }
 
 .metric-value.is-ok {
-  color: var(--body);
+  color: var(--accent);
 }
 
 .metric-value.is-high {
@@ -790,21 +809,26 @@ body.phase-waiting .status-dot {
 }
 
 .section-sub {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   color: var(--card-sub);
   font-size: var(--text-sm);
+  flex: 0 0 auto;
 }
 
 .path-section {
   margin: 0;
-  flex: 1 1 auto;
+  height: 100%;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .path-section .table-wrap {
   flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 
 .chart-canvas-wrap {
@@ -849,13 +873,13 @@ body.phase-waiting .status-dot {
 }
 
 .path-table td {
-  padding: 11px 16px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--card-border);
   font-size: var(--text-base);
   color: var(--body);
   overflow: hidden;
   text-overflow: ellipsis;
-  vertical-align: top;
+  vertical-align: middle;
 }
 
 .path-table td:last-child {
@@ -1102,11 +1126,11 @@ button.event-banner {
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 8px;
   margin: 0;
-  padding: 12px 14px;
+  padding: 8px 14px;
   background: var(--card);
   border: 1px solid var(--card-border);
-  border-radius: 10px;
-  flex-shrink: 0;
+  border-radius: 12px;
+  flex: 0 0 auto;
 }
 
 .system-health-item {
@@ -1136,12 +1160,13 @@ button.event-banner {
 .system-health-value.tone-gray { color: var(--muted); }
 
 .system-health-detail {
-  margin: -2px 0 8px;
+  margin: 0;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 0 0 auto;
 }
 
 @media (max-width: 900px) {
@@ -1153,8 +1178,9 @@ button.event-banner {
 .intel-row {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 6px;
-  margin: 0 0 8px;
+  gap: 8px;
+  margin: 0;
+  flex: 0 0 auto;
 }
 
 .intel-card {
@@ -2088,6 +2114,13 @@ body.phase-match .waiting-only {
 .sessions-raw,
 .session-review-raw {
   margin-top: 4px;
+}
+
+@container live (max-width: 860px) {
+  .live-stage {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: auto;
+  }
 }
 
 @container live (max-width: 520px) {

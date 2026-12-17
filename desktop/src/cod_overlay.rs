@@ -1,6 +1,6 @@
 use crate::monitor::{self, Capture, Timestamp};
 use std::{
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io::{self, BufRead, BufReader},
     path::PathBuf,
     process::{Child, Stdio},
@@ -182,15 +182,24 @@ impl Worker {
         let system_root = std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .ok_or_else(|| io::Error::other("Windows system directory is unavailable"))?;
+        let script = write_worker_script()?;
         let mut command = monitor::quiet(
             system_root
                 .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
                 .to_str()
                 .ok_or_else(|| io::Error::other("Invalid Windows system directory"))?,
         );
+        // EncodedCommand exceeds the Windows 32767-character limit once the HUD
+        // script includes FPS/VRAM, so PowerShell never started and OCR stayed dead.
         let mut child = command
-            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
-            .arg(encoded_command(SCRIPT))
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script)
             .env_remove("PACKETBOSS_OCR_SELF_TEST")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -218,7 +227,20 @@ impl Drop for Worker {
     }
 }
 
+fn write_worker_script() -> io::Result<PathBuf> {
+    let directory = dirs::data_local_dir()
+        .ok_or_else(|| io::Error::other("No local app data directory"))?
+        .join("PacketBoss");
+    fs::create_dir_all(&directory)?;
+    let path = directory.join("cod-overlay.ps1");
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(SCRIPT.as_bytes());
+    fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 // PowerShell's EncodedCommand argument is Base64-encoded UTF-16LE.
+#[cfg(test)]
 fn encoded_command(script: &str) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();

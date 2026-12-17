@@ -58,6 +58,10 @@ pub struct LiveHealth {
     pub router_ok: bool,
     pub link_label: String,
     pub link_ok: bool,
+    /// Windows CoD OCR collector status for the Live health strip.
+    pub ocr_label: String,
+    pub ocr_ok: bool,
+    pub ocr_show: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -421,6 +425,10 @@ fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
     } else {
         ("Not measured".into(), false)
     };
+    #[cfg(windows)]
+    let (ocr_label, ocr_ok, ocr_show) = ocr_health(app, now);
+    #[cfg(not(windows))]
+    let (ocr_label, ocr_ok, ocr_show) = (String::new(), true, false);
     LiveHealth {
         elevated,
         elevated_label,
@@ -432,7 +440,54 @@ fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
         router_ok,
         link_label,
         link_ok,
+        ocr_label,
+        ocr_ok,
+        ocr_show,
     }
+}
+
+#[cfg(windows)]
+fn ocr_health(app: &Dashboard, now: Timestamp) -> (String, bool, bool) {
+    if !app.cod_ocr_enabled {
+        return ("Off".into(), true, true);
+    }
+    match app.cod_running {
+        Some(false) => return ("Waiting for game".into(), true, true),
+        None => return ("Process unknown".into(), false, true),
+        Some(true) => {}
+    }
+    if app.cod_ocr_failed {
+        let label = if app.cod_ocr_status.to_ascii_lowercase().contains("retry") {
+            app.cod_ocr_status.clone()
+        } else {
+            "Failed · retrying".into()
+        };
+        return (label, false, true);
+    }
+    if app.cod_ocr_worker.is_none() {
+        return ("Starting…".into(), false, true);
+    }
+    if app.cod_ocr_latest.latency(now).is_some() || app.cod_ocr_latest.loss(now).is_some() {
+        return ("Reading HUD".into(), true, true);
+    }
+    if app.cod_ocr_latest.fps(now).is_some() {
+        return ("FPS only".into(), true, true);
+    }
+    let status = app.cod_ocr_status.trim();
+    let lower = status.to_ascii_lowercase();
+    if lower.contains("no supported metric") {
+        return ("No HUD metrics".into(), false, true);
+    }
+    if lower.contains("waiting for readable") || lower.contains("starting windows ocr") {
+        return ("No telemetry yet".into(), false, true);
+    }
+    if lower.contains("collector running") {
+        return ("No telemetry yet".into(), false, true);
+    }
+    if !status.is_empty() {
+        return (status.to_owned(), false, true);
+    }
+    ("Waiting".into(), false, true)
 }
 
 fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWizard> {
@@ -544,6 +599,24 @@ fn path_setup_wizard(app: &Dashboard, health: &LiveHealth) -> Option<PathSetupWi
     })
 }
 
+/// Color Game Reports ping only when it leaves a 5% band around the match average.
+fn ping_tone(current: Option<f64>, average: Option<f64>) -> &'static str {
+    let (Some(current), Some(average)) = (current, average) else {
+        return "neutral";
+    };
+    if average <= 0.0 {
+        return "neutral";
+    }
+    let ratio = current / average;
+    if ratio > 1.05 {
+        "high"
+    } else if ratio < 0.95 {
+        "ok"
+    } else {
+        "neutral"
+    }
+}
+
 fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameReports {
     if !match_active {
         return GameReports {
@@ -576,11 +649,7 @@ fn game_reports(app: &Dashboard, _now: Timestamp, match_active: bool) -> GameRep
     let current = app.overlay_latency();
     let average = app.match_ping_average();
     let latency_avg = average.map(|avg| format!("avg {avg:.0} ms"));
-    let latency_tone = match (current, average) {
-        (Some(current), Some(average)) if current > average => "high",
-        (Some(_), Some(_)) => "ok",
-        _ => "neutral",
-    };
+    let latency_tone = ping_tone(current, average);
     GameReports {
         subtitle,
         latency: format_ms(current),
