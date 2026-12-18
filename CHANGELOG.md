@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Validate release packaging, checksums, notes, and GitHub CLI arguments in PR checks before a release tag is pushed.
+
 ## [3.0.0] - 2026-12-18
 
 First stable release.
