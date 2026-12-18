@@ -3,36 +3,41 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/bdwilliams/packetboss/actions/workflows/desktop-preview.yml/badge.svg)](https://github.com/bdwilliams/packetboss/actions/workflows/desktop-preview.yml)
 
-**PacketBoss** is a native Rust desktop companion for investigating lag spikes and packet loss in online games. Keep it on a second monitor while you play: watch path health, match state, and evidence you can hand to an ISP.
+**PacketBoss** is a native Rust desktop companion for investigating lag spikes, packet loss, and frame-pacing problems in online games. Keep it on a second monitor while you play: one glance tells you whether the problem is your PC, your network, your ISP, or the game server, and every incident is saved as evidence you can hand to an ISP.
 
 <p align="center">
-  <img src="docs/images/live-match.png" alt="PacketBoss Live during an active match" width="860" />
+  <img src="docs/images/live-dashboard.png" alt="PacketBoss Live Experience Dashboard" width="860" />
 </p>
 
-> Alpha software for Windows-first Live use. macOS and Linux builds ship for CI and contributors; Windows WebView2 + admin + OCR + Packet Monitor is the primary bar.
+> Windows is the primary platform (WebView2, administrator mode, Call of Duty OCR, and Packet Monitor). macOS and Linux builds ship from CI for contributors and path-probe use.
 
 ## Features
 
-- **Path probes from your PC** — router, ISP hops, and public internet, kept separate from game-reported stats
-- **Match-aware Live dashboard** — waiting vs match-active layouts built for a glance on a second monitor
-- **Call of Duty telemetry OCR (Windows)** — reads in-game ping and packet loss without mixing them into PacketBoss latency grades
-- **Optional router SSH enrichment** — read-only conntrack for stronger NAT-side server identification
-- **Sessions & Path health** — review captures, compare the same server, export ISP-ready Markdown
-- **First-run setup wizard** — path targets, Windows options, and optional router SSH in one flow
-- **Windows installer + update check** — Inno Setup package on GitHub Releases, with in-app “Check for updates”
-
-<p align="center">
-  <img src="docs/images/live-waiting.png" alt="PacketBoss Live waiting for a match" width="860" />
-</p>
+- **Live Experience Dashboard** — built for a portrait second monitor (layout mockup: [`design/live-experience.jpg`](design/live-experience.jpg)):
+  - **Diagnosis banner** — current state (Standby, Match active, incident) with the most likely cause and confidence.
+  - **KPI cards** — Performance (FPS and frame time), Game Latency, and Packet Loss, each with a sparkline.
+  - **Experience Timeline** — the last 3 minutes of frame time, GPU, CPU, game latency (with a public-internet RTT reference), and packet loss on one shared time axis, with diagnosed incidents marked as shaded bands.
+  - **Subsystem health** — GPU, CPU, Memory, Storage, and Network cards with live utilization.
+  - **Network Path + Experience Summary** — router, ISP, public internet, and game server probe status next to a plain-language session summary.
+  - **Status footer** — monitoring state, admin vs standard user, path probes, router SSH, link capacity, and OCR status. Click the **Link** chip to run a speedtest.
+- **Measurement honesty** — game-reported OCR values, direct server probes, and router/ISP/public path probes stay separate and are never blended into one number.
+- **Incident diagnosis** — classifies network, server, and frame-pacing problems from combined evidence. Frame-pacing checks ignore CoD's 30 FPS menu cap and brief FPS transitions.
+- **Call of Duty telemetry OCR (Windows)** — reads in-game ping, packet loss, FPS, and VRAM from the HUD, and detects lobby and post-match screens.
+- **Replays and bookmarks** — high-impact incidents are bookmarked automatically with telemetry. Press **F8** or **Save Replay** to bookmark by hand. Gameplay video capture (FFmpeg) is opt-in.
+- **Link capacity speedtest** — Cloudflare-based download/upload baseline. Fast links get parallel streams so multi-gig connections measure correctly.
+- **Optional router SSH enrichment** — read-only conntrack for stronger NAT-side game server identification.
+- **Sessions and Path health** — review captures, compare the same server, and export ISP-ready Markdown and case packages.
+- **First-run setup wizard** — path targets, Windows options, and optional router SSH in one flow.
+- **Windows installer and update check** — Inno Setup package on GitHub Releases, with in-app “Check for updates”.
 
 ## Download
 
 1. Grab the latest package from [GitHub Releases](https://github.com/bdwilliams/packetboss/releases).
-2. On Windows, prefer the **`PacketBoss-*-windows-x64-setup.exe`** installer when available (Start Menu shortcut, uninstall entry, Program Files layout). A portable `.exe` remains available.
+2. On Windows, prefer the **`PacketBoss-*-windows-x64-setup.exe`** installer (Start Menu shortcut, uninstall entry, Program Files layout). A portable `.exe` is also available.
 3. Verify the SHA-256 checksum published beside each asset.
-4. On first launch, complete the setup wizard (router LAN IP for path probes; router SSH is optional/advanced).
+4. On first launch, complete the setup wizard (router LAN IP for path probes; router SSH is optional).
 
-**Windows note:** install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if the app cannot start the embedded UI. For Packet Monitor and full-match capture, run elevated (the wizard and Settings explain this).
+**Windows note:** install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if the app cannot start the embedded UI. Packet Monitor capture needs administrator rights; enable **Launch as administrator** in Settings and approve the prompt once.
 
 ## Why PacketBoss exists
 
@@ -40,34 +45,54 @@ The project started with intermittent Warzone packet-loss spikes above 20% on a 
 
 ## Run a session
 
-1. Finish first-run setup (or open **Settings**) so path probes have a router LAN IP. **Glance layout**, **Always on top**, **Auto-detect games**, and (on Windows) **Call of Duty telemetry OCR**, alerts, and **full-match Packet Monitor capture** default on; turn them off in Settings if you prefer.
+1. Finish first-run setup (or open **Settings**) so path probes have a router LAN IP.
 2. Choose the game profile in **Settings**. PacketBoss includes Call of Duty (Multiplayer, DMZ, Warzone), Minecraft Java/Bedrock, and custom TCP or UDP profiles.
-3. With auto-detect enabled, PacketBoss watches game sockets on this PC and can start a capture when it sees repeated activity. Captures archive after idle; you can finish early. Use **Path health** for idle incident history and ISP-ready export.
-
-Supported titles are registered as game adapters under `desktop/src/games/`. Call of Duty and Minecraft ship today; adding another game means implementing `GameAdapter` and appending it to `games::ALL` (process names, ports, OCR/Packet Monitor flags, and quiet timing).
-4. Record the percentage shown in your game with **Mark in-game loss**. Expand a session event for severity, time, and measurement details.
-5. Use **Sessions** to browse the server map, search reviewed captures, and export Markdown reports.
+3. With **Auto-detect games** on, PacketBoss watches game traffic on this PC (and CoD HUD telemetry on Windows) and starts recording when a match begins. Live shows **Standby** while it waits and **Match active** during play. Use **Not in a game** in the top bar if a lobby is mistaken for a match. Captures archive after idle, or click **Finish** to end one early.
+4. Open **Session details** to record the loss percentage your game showed, mark a session as clear, or confirm the server with Packet Monitor.
+5. Use **Sessions** to browse the server map, search reviewed captures, and export Markdown reports. Use **Path health** for idle incident history and ISP-ready export.
 
 Only one PacketBoss window per OS user can run.
 
-### Embedded Web UI
+### Settings defaults
 
-Desktop builds use the platform WebView for Live, Sessions, Path health, Settings, and Replays:
+These default **on** unless `work/packetboss-{name}.txt` in the workspace is exactly `false`:
+
+| Setting | File name |
+|---------|-----------|
+| Always on top | `always-on-top` |
+| Auto-locate servers | `auto-locate` |
+| Desktop attention alerts | `desktop-alerts` |
+| Audible loss alerts | `audio-alerts` |
+| Auto-bookmark high-impact incidents | `auto-record-incidents` |
+| Launch as administrator (Windows) | `launch-admin` |
+| Read in-game overlay telemetry (OCR, Windows) | `cod-ocr` |
+| Capture matches with Packet Monitor (Windows) | `full-packet-capture` |
+
+**Router enrichment (SSH)** and **gameplay video capture** default off and only turn on when their file is exactly `true` (`router-enrichment`, `video-capture`).
+
+### Supported games
+
+Supported titles are registered as game adapters under `desktop/src/games/`. Call of Duty and Minecraft ship today. To add another game, implement `GameAdapter` and append it to `games::ALL` (process names, ports, OCR/Packet Monitor flags, and quiet timing).
+
+### Embedded web UI
+
+The dashboard is an embedded web UI (`desktop/ui/`) hosted in the platform WebView:
 
 - **Windows** — Microsoft Edge WebView2
 - **macOS** — WKWebView
 - **Linux** — WebKitGTK 4.1 (+ GTK 3)
 
-Assets load same-origin inside the WebView (Windows uses `https://packetboss.localhost/`). PacketBoss does not open a TCP listener for the interface.
+Assets load same-origin inside the WebView (Windows uses `https://packetboss.localhost/`). Live polls a JSON snapshot about once per second, and buttons talk to Rust over WebView IPC. PacketBoss does not open a TCP listener for the interface.
 
 ## Understand the measurements
 
 - **Router, ISP, and public probes** show where symptoms coincided. An intermediate router can ignore or delay ICMP while still forwarding traffic.
-- **Direct latency** is TCP connect time for TCP games and ICMP echo RTT for UDP games. Server-probe loss is calculated only from attempts to that endpoint; other loss sources stay separate.
-- **Game-reported OCR values** (Windows CoD) are never used as a fallback for PacketBoss latency grades.
+- **Direct latency** is TCP connect time for TCP games and ICMP echo RTT for UDP games. Many game servers ignore probes, so missed server probes are not treated as gameplay loss.
+- **Game-reported OCR values** (Windows CoD) are labeled "Game reported" and never used as a fallback for PacketBoss probe latency.
+- **Link capacity** is TCP throughput to Cloudflare, not game UDP path health. Run it outside a match: it briefly saturates your connection and can use up to about 625 MB on fast links.
 - **Current server** combines the likely endpoint, estimated location, and observation source (local sockets, Packet Monitor, or optional router conntrack).
 
-See [docs/known-limitations.md](docs/known-limitations.md) for capture and OCR caveats.
+See [docs/known-limitations.md](docs/known-limitations.md) for capture and OCR caveats, and [docs/gaming-intelligence.md](docs/gaming-intelligence.md) for diagnosis details.
 
 ## Router SSH setup (optional)
 
@@ -92,12 +117,20 @@ Keep SSH on your LAN. Workspace and SSH files stay local—never commit them.
 
 ## Build and release
 
-From `desktop/`:
+All `cargo` commands run from `desktop/` (there is no workspace `Cargo.toml` at the repo root):
 
 ```bash
 cargo test --locked
 cargo run
 cargo build --release --locked
+```
+
+Every commit must pass formatting and clippy with warnings denied. Enable the repo pre-commit hook once per clone:
+
+```bash
+git config core.hooksPath .githooks
+cargo fmt -- --check
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
 Windows local package:
@@ -108,7 +141,7 @@ powershell -File desktop/build-windows.ps1
 powershell -File desktop/installer/build-installer.ps1
 ```
 
-Tag a release with `desktop-v` + the Cargo version (for example `desktop-v3.0.0-alpha.85`) after updating [`CHANGELOG.md`](CHANGELOG.md). CI drafts a prerelease with platform packages, Windows installer when built, SHA-256 sidecars, and notes.
+To release, move the `[Unreleased]` notes in [`CHANGELOG.md`](CHANGELOG.md) under a heading for the Cargo version, then push a tag of `desktop-v` plus that version (for example `desktop-v3.0.0`). CI builds Windows, macOS, and Linux packages, the Windows installer, and SHA-256 sidecars, then drafts a GitHub release with that changelog section as notes and `CHANGELOG.md` attached. Versions with a pre-release suffix (such as `-alpha.N`) are marked as prereleases.
 
 ## Contributing
 

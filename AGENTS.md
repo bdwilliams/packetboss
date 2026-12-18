@@ -9,7 +9,7 @@ PacketBoss is a native Rust desktop app for spotting lag spikes and packet loss 
 Product direction:
 
 - **Embedded web UI** (`desktop/ui/`) is the only dashboard; **eframe** still hosts the native window and embeds **wry** WebView (egui is not used for app screens).
-- Visual target: **`design/waiting-state.png`** and **`design/live-state.png`** (folder is `design/`, not `designs/`).
+- Visual target: **`design/live-experience.jpg`** (folder is `design/`, not `designs/`). The older `waiting-state.png` and `live-state.png` predate the current Live layout.
 - **PC-first** detection and path probes; **router enrichment (SSH)** is optional but Brian often has it on.
 - Measurement honesty matters: separate game-reported OCR, direct server probes, and router/ISP/public path probes—do not blur them in UI copy or logic.
 
@@ -88,7 +88,7 @@ rtk git push
 
 ### UI work
 
-- Prefer layout/typography/states that match the **`design/*.png`** mockups.
+- Prefer layout/typography/states that match the **`design/live-experience.jpg`** mockup.
 - Live data is **JSON poll ~1 Hz** from `api/live` plus **IPC** (`window.ipc.postMessage`) for buttons; Rust owns truth.
 - **Windows WebView2** loads `https://packetboss.localhost/` with `with_https_scheme(true)`; assets are **same-origin relative** (`styles.css`, `app.js`), not hardcoded `packetboss://` URLs in HTML.
 - Keep dashboards **glanceable**: readable metrics, stable layout when values update, no duplicate window chrome (use native title bar; drag from page header).
