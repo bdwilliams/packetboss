@@ -706,8 +706,8 @@ function applyPayload(data) {
             pollSoon();
           },
         h.link_ok
-          ? "Re-run the Cloudflare link speedtest (~20 MB down, not during a match)"
-          : "Run the Cloudflare link speedtest now (~20 MB down, not during a match)"
+          ? "Re-run the Cloudflare link speedtest (up to ~625 MB down on fast links; not during a match)"
+          : "Run the Cloudflare link speedtest now (up to ~625 MB down on fast links; not during a match)"
       ),
     ];
     if (h.ocr_show) {

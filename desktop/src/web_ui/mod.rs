@@ -536,7 +536,7 @@ mod commands {
                     return Ok(());
                 }
                 app.speedtest_progress_pct = Some(5);
-                app.speedtest_status = "Starting Cloudflare speedtest (≈20 MB down)…".into();
+                app.speedtest_status = "Starting Cloudflare speedtest…".into();
                 app.message = app.speedtest_status.clone();
                 let (tx, rx) = std::sync::mpsc::channel();
                 app.speedtest_request = Some(rx);

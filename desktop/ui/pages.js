@@ -705,7 +705,7 @@ function mountSettings(data) {
   speedtestBar.append(speedtestBarFill);
   const speedtestNote = node(
     "p",
-    "One-shot Cloudflare WAN test (~20 MB down). Use away from a match. This measures ISP capacity, not game UDP path health.",
+    "Cloudflare WAN test: a 25 MB warm-up, then parallel streams on fast links (up to ~625 MB down). Use away from a match. This measures ISP capacity, not game UDP path health.",
     "muted",
   );
   link.append(toolbar(speedtest), speedtestBar, speedtestStatus, speedtestNote);

@@ -140,7 +140,8 @@ impl Reading {
             time,
             latency: number(latency, 9999.0),
             loss: number(loss, 100.0),
-            fps: number(fps, 1000.0),
+            // CoD never shows sub-20 FPS in menus or matches; lower OCR reads are other HUD fields.
+            fps: number(fps, 1000.0).filter(|value| *value >= 20.0),
             vram_pct,
             vram_used_mb,
         }))
@@ -338,6 +339,11 @@ fn parses_both_metrics_and_rejects_invalid_or_missing_values() {
     };
     assert_eq!(sample.fps, Some(90.0));
     assert!((sample.vram_used_mb.unwrap() - 6.5 * 1024.0).abs() < 0.01);
+
+    let Some(Reading::Sample(sample)) = Reading::parse("SAMPLE|16||16|", time) else {
+        panic!("expected a sample");
+    };
+    assert_eq!(sample.fps, None);
     assert_eq!(encoded_command("AB"), "QQBCAA==");
 }
 

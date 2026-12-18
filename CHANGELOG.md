@@ -2,7 +2,9 @@
 
 ## [Unreleased]
 
-- Allow Run speedtest from the CoD lobby and post-match screens, and explain that a live match blocks it instead of silently doing nothing.
+- Ignore CoD OCR FPS readings below 20 and the "number before FPS" fallback when it is really the ping value, which caused false Frame pacing incidents in pre- and post-game lobbies.
+- Link speedtest runs a 25 MB warm-up and then parallel streams on fast links, so multi-gig connections are no longer capped near 400 Mbps by a single short download.
+- Run speedtest always starts when clicked and shows live progress (stage, percent, and a progress bar) in Settings and on the Live Link chip.
 - Fix the macOS and Linux CI builds, which failed because auto-join helpers used Windows-only state outside a Windows-only block.
 - Require a clean `cargo fmt` and `cargo clippy -D warnings` before commits, with a repo pre-commit hook (`git config core.hooksPath .githooks`), and remove unused legacy egui code.
 - Experience Timeline marks diagnosis incidents with a shaded band, a dashed start line, and a label across all five lanes.

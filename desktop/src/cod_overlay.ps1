@@ -151,9 +151,18 @@ public static class OverlayWindow {
         # Cheap FPS/VRAM from the already-recognized top strip whenever we are not on a
         # lobby/phase screen — do not wait for ping/loss or match detection will starve FPS.
         if ($phase -eq '') {
-            $fps = [regex]::Match($text, '(?i)(?:\bFPS\s*[:|]?\s*(\d{2,3}(?:[.,]\d+)?)|(\d{2,3}(?:[.,]\d+)?)\s*FPS\b)')
+            $fps = [regex]::Match($text, '(?i)\bFPS\s*[:|]?\s*(\d{2,3}(?:[.,]\d+)?)')
             if ($fps.Success) {
-                $fpsValue = if ($fps.Groups[1].Success) { $fps.Groups[1].Value } else { $fps.Groups[2].Value }
+                $fpsValue = $fps.Groups[1].Value
+            } else {
+                # "<n> FPS" can grab the previous HUD field (ping) when the FPS value itself
+                # was not read, so require a plausible FPS that is not the ping reading.
+                $before = [regex]::Match($text, '(?i)(\d{2,3}(?:[.,]\d+)?)\s*FPS\b')
+                if ($before.Success) {
+                    $candidate = [double]($before.Groups[1].Value -replace ',', '.')
+                    $isPing = $latency.Success -and ([double]($latency.Groups[1].Value -replace ',', '.') -eq $candidate)
+                    if ($candidate -ge 20 -and -not $isPing) { $fpsValue = $before.Groups[1].Value }
+                }
             }
             $vramPct = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*%')
             $vramGb = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:GB|G)\b')
