@@ -182,6 +182,7 @@ jobs:
           $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           ./Release-Notes.ps1 -Version $version -OutputPath $notes
           $assets = @($files.FullName) + 'CHANGELOG.md'
-          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft --prerelease `
+          $channel = if ($version.Contains('-')) { @('--prerelease') } else { @('--latest') }
+          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft @channel `
             --title "PacketBoss $version" --notes-file $notes
           if ($LASTEXITCODE -ne 0) { throw 'Could not create the release draft.' }

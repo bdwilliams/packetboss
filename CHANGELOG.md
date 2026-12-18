@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-18
+
+First stable release.
+
 - Ignore CoD OCR FPS readings below 20 and the "number before FPS" fallback when it is really the ping value, which caused false Frame pacing incidents in pre- and post-game lobbies.
 - Link speedtest runs a 25 MB warm-up and then parallel streams on fast links, so multi-gig connections are no longer capped near 400 Mbps by a single short download.
 - Run speedtest always starts when clicked and shows live progress (stage, percent, and a progress bar) in Settings and on the Live Link chip.
