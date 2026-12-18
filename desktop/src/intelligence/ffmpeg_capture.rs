@@ -128,11 +128,7 @@ impl FfmpegCaptureBackend {
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
             })
-            .filter(|p| {
-                fs::metadata(p)
-                    .map(|m| m.len() > 1_024)
-                    .unwrap_or(false)
-            })
+            .filter(|p| fs::metadata(p).map(|m| m.len() > 1_024).unwrap_or(false))
             .collect();
         files.sort();
         // Drop the newest segment while rolling — it may still be open for write.
@@ -150,11 +146,9 @@ impl CaptureBackend for FfmpegCaptureBackend {
 
     fn start_rolling(&mut self, settings: &VideoSettings) -> Result<(), String> {
         self.stop_child();
-        let ffmpeg = self
-            .ffmpeg
-            .clone()
-            .or_else(find_ffmpeg)
-            .ok_or_else(|| "FFmpeg not found. Install FFmpeg and ensure it is on PATH.".to_string())?;
+        let ffmpeg = self.ffmpeg.clone().or_else(find_ffmpeg).ok_or_else(|| {
+            "FFmpeg not found. Install FFmpeg and ensure it is on PATH.".to_string()
+        })?;
         self.ffmpeg = Some(ffmpeg.clone());
         let encoder = pick_hw_encoder(settings.hardware_encode)?;
         self.health.encoder = Some(encoder.into());
@@ -169,7 +163,7 @@ impl CaptureBackend for FfmpegCaptureBackend {
         let pattern = ring.join("seg_%03d.mp4");
         let pattern_s = pattern.to_string_lossy().into_owned();
         // Keep capture light — exclusive-fullscreen titles may still flicker; Stop is in the Live UI.
-        let fps = settings.fps.min(30).max(1).to_string();
+        let fps = settings.fps.clamp(1, 30).to_string();
         let bitrate = format!("{}k", settings.bitrate_kbps.min(8_000));
         let seg = self.segment_secs.to_string();
         let wrap = self.wrap.to_string();
@@ -223,7 +217,9 @@ impl CaptureBackend for FfmpegCaptureBackend {
             return Err("FFmpeg desktop capture is Windows-first for now.".into());
         }
 
-        let child = cmd.spawn().map_err(|e| format!("Failed to start FFmpeg: {e}"))?;
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start FFmpeg: {e}"))?;
         self.child = Some(child);
         self.health.rolling = true;
         self.health.last_error = None;
@@ -235,12 +231,7 @@ impl CaptureBackend for FfmpegCaptureBackend {
         Ok(())
     }
 
-    fn save_clip(
-        &mut self,
-        pre: Duration,
-        post: Duration,
-        dest: &Path,
-    ) -> Result<PathBuf, String> {
+    fn save_clip(&mut self, pre: Duration, post: Duration, dest: &Path) -> Result<PathBuf, String> {
         let ffmpeg = self
             .ffmpeg
             .clone()
@@ -253,8 +244,8 @@ impl CaptureBackend for FfmpegCaptureBackend {
         if segments.is_empty() {
             return Err("No capture segments available yet".into());
         }
-        let need = ((pre.as_secs() + post.as_secs()) / u64::from(self.segment_secs.max(1)) + 2)
-            as usize;
+        let need =
+            ((pre.as_secs() + post.as_secs()) / u64::from(self.segment_secs.max(1)) + 2) as usize;
         let take = segments.len().min(need.max(3));
         let chosen = &segments[segments.len() - take..];
 
@@ -266,7 +257,11 @@ impl CaptureBackend for FfmpegCaptureBackend {
         let mut body = String::new();
         for path in chosen {
             // ffmpeg concat demuxer needs escaped single quotes on Windows paths.
-            let p = path.display().to_string().replace('\\', "/").replace('\'', "'\\''");
+            let p = path
+                .display()
+                .to_string()
+                .replace('\\', "/")
+                .replace('\'', "'\\''");
             body.push_str(&format!("file '{p}'\n"));
         }
         fs::write(&list, body).map_err(|e| e.to_string())?;

@@ -1,6 +1,6 @@
 [package]
 name = "packetboss"
-version = "3.0.0-alpha.109"
+version = "3.0.0-alpha.112"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
@@ -29,3 +29,8 @@ strip = true
 
 [features]
 default = []
+
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+needless_return = "allow"

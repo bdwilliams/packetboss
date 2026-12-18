@@ -204,10 +204,7 @@ impl RouterWizard {
 }
 
 fn parse_ipv4(value: &str, label: &str) -> Result<Ipv4Addr, String> {
-    value
-        .trim()
-        .parse()
-        .map_err(|_| format!("Invalid {label}"))
+    value.trim().parse().map_err(|_| format!("Invalid {label}"))
 }
 
 fn generate_keypair(work: &Path, key_name: &str) -> Result<String, String> {
@@ -215,10 +212,7 @@ fn generate_keypair(work: &Path, key_name: &str) -> Result<String, String> {
     let private = work.join(key_name);
     let public = work.join(format!("{key_name}.pub"));
     if private.is_file() {
-        return Ok(format!(
-            "Keypair already exists at {}.",
-            private.display()
-        ));
+        return Ok(format!("Keypair already exists at {}.", private.display()));
     }
     let output = Command::new("ssh-keygen")
         .args([

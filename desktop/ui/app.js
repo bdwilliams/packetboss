@@ -497,13 +497,26 @@ function drawChart(canvas, chart, match) {
   const w = canvas.clientWidth || canvas.width;
   const h = canvas.clientHeight || canvas.height;
   if (w < 2 || h < 2) return;
-  const pad = { l: 128, r: 12, t: 6, b: 18 };
+  const incidents = Array.isArray(chart.incidents) ? chart.incidents : [];
+  ctx.font = CHART_FONT;
+  const labelW = Math.max(
+    ...["Frame Time (ms)", "GPU Usage (%)", "CPU Usage (%)", "Game Latency (ms)", "Packet Loss (%)"]
+      .map((text) => ctx.measureText(text).width),
+  );
+  const pad = { l: Math.ceil(labelW) + 16, r: 12, t: incidents.length ? 22 : 6, b: 18 };
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = CHART_COLORS.bg;
   ctx.fillRect(0, 0, w, h);
 
   const plotW = w - pad.l - pad.r;
   const plotH = h - pad.t - pad.b;
+  const incidentX = (sec) => pad.l + (Math.max(0, Math.min(180, sec)) / 180) * plotW;
+  for (const inc of incidents) {
+    const x0 = incidentX(inc.start);
+    const x1 = inc.end == null ? w - pad.r : incidentX(inc.end);
+    ctx.fillStyle = incidentColor(inc.tone, 0.14);
+    ctx.fillRect(x0, pad.t, Math.max(3, x1 - x0), plotH);
+  }
 
   const pingSeries = match && chart.game_ping && chart.game_ping.length
     ? chartPtsToFrac(chart.game_ping)
@@ -554,10 +567,6 @@ function drawChart(canvas, chart, match) {
     ctx.fillStyle = CHART_COLORS.axis;
     ctx.fillText(lane.unit, 8 + ctx.measureText(`${lane.name} `).width, yMid);
 
-    ctx.textAlign = "right";
-    ctx.textBaseline = "top";
-    ctx.fillText(String(lane.max), pad.l - 6, y0);
-
     if (lane.ref && lane.ref.length) {
       drawLaneSeries(ctx, lane.ref, pad.l, y0 + 2, plotW, laneH - 4, lane.max, lane.refColor, 1.3, true);
     }
@@ -573,6 +582,52 @@ function drawChart(canvas, chart, match) {
   ctx.fillText("-1m30s", pad.l + plotW * 0.5, h - 4);
   ctx.textAlign = "right";
   ctx.fillText("now", w - pad.r, h - 4);
+
+  drawIncidentMarkers(ctx, incidents, incidentX, pad, plotH, w);
+}
+
+function incidentColor(tone, alpha) {
+  const rgb = {
+    red: "248, 113, 113",
+    amber: "232, 172, 15",
+    green: "20, 216, 144",
+    gray: "122, 138, 147",
+  }[tone] || "248, 113, 113";
+  return `rgba(${rgb}, ${alpha})`;
+}
+
+function drawIncidentMarkers(ctx, incidents, incidentX, pad, plotH, w) {
+  let lastLabelRight = -Infinity;
+  for (const inc of incidents) {
+    const x = incidentX(inc.start);
+    ctx.save();
+    ctx.strokeStyle = incidentColor(inc.tone, 0.9);
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x, pad.t);
+    ctx.lineTo(x, pad.t + plotH);
+    ctx.stroke();
+    ctx.restore();
+
+    const text = `${inc.label}${inc.active ? " · active" : ""}`;
+    ctx.font = CHART_FONT;
+    const tw = ctx.measureText(text).width + 12;
+    let lx = Math.min(Math.max(x - tw / 2, pad.l), w - pad.r - tw);
+    if (lx < lastLabelRight + 4) continue;
+    lastLabelRight = lx + tw;
+    ctx.fillStyle = incidentColor(inc.tone, 0.22);
+    ctx.strokeStyle = incidentColor(inc.tone, 0.85);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(lx, 3, tw, 16, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#ffd6da";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, lx + 6, 11.5);
+  }
 }
 
 function applyPayload(data) {
@@ -644,7 +699,7 @@ function applyPayload(data) {
         "Link",
         h.link_label || "—",
         Boolean(h.link_ok),
-        h.link_label === "Testing…"
+        (h.link_label || "").startsWith("Testing")
           ? null
           : () => {
             post("run-speedtest");
@@ -729,7 +784,6 @@ function applyPayload(data) {
   applyBaselines(data.baselines || []);
 
   const pc = data.packetboss_checks || {};
-  setText("checks-sub", pc.subtitle);
   setText("check-primary", pc.primary);
   setText("check-primary-label", pc.primary_label);
   setText("check-secondary", pc.secondary);

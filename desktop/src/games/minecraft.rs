@@ -35,11 +35,7 @@ impl GameAdapter for MinecraftJava {
         remote_port: u16,
         custom_port: u16,
     ) -> bool {
-        let expected = if custom_port == 0 {
-            25565
-        } else {
-            custom_port
-        };
+        let expected = if custom_port == 0 { 25565 } else { custom_port };
         proto == "tcp" && remote_port == expected
     }
 }
@@ -76,11 +72,7 @@ impl GameAdapter for MinecraftBedrock {
         remote_port: u16,
         custom_port: u16,
     ) -> bool {
-        let expected = if custom_port == 0 {
-            19132
-        } else {
-            custom_port
-        };
+        let expected = if custom_port == 0 { 19132 } else { custom_port };
         proto == "udp" && remote_port == expected
     }
 }

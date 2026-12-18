@@ -279,7 +279,10 @@ mod commands {
                 )?;
                 if copy {
                     ctx.copy_text(package.path.display().to_string());
-                    app.message = format!("Case package ready (path copied): {}", package.path.display());
+                    app.message = format!(
+                        "Case package ready (path copied): {}",
+                        package.path.display()
+                    );
                 } else {
                     app.message = format!("Case package saved to {}", package.path.display());
                 }
@@ -476,10 +479,7 @@ mod commands {
             WebAction::CopyDebugDump => {
                 let dump = app.debug_dump();
                 ctx.copy_text(dump);
-                app.message = format!(
-                    "Copied debug dump · {}",
-                    crate::debug_log::build_id()
-                );
+                app.message = format!("Copied debug dump · {}", crate::debug_log::build_id());
             }
             WebAction::SaveReplay => app.save_replay_bookmark(None),
             WebAction::StopCapture => {
@@ -535,22 +535,13 @@ mod commands {
                     app.message = "Speedtest already running…".into();
                     return Ok(());
                 }
-                if app.match_is_active_for_api(crate::monitor::now()) {
-                    return Err(
-                        "Skip the link speedtest during a match — it saturates the WAN briefly."
-                            .into(),
-                    );
-                }
-                if app.workspace.is_none() {
-                    return Err("Workspace is not available to save the capacity baseline.".into());
-                }
-                app.speedtest_status =
-                    "Running one-shot Cloudflare speedtest (≈20 MB down)…".into();
+                app.speedtest_progress_pct = Some(5);
+                app.speedtest_status = "Starting Cloudflare speedtest (≈20 MB down)…".into();
                 app.message = app.speedtest_status.clone();
                 let (tx, rx) = std::sync::mpsc::channel();
                 app.speedtest_request = Some(rx);
                 std::thread::spawn(move || {
-                    let _ = tx.send(crate::intelligence::link_capacity::run_speedtest());
+                    crate::intelligence::link_capacity::run_speedtest_with_progress(&tx);
                 });
             }
             _ => {}
@@ -565,11 +556,7 @@ mod commands {
             && !app.close_after_save
     }
 
-    fn onboarding_command(
-        ctx: &Context,
-        app: &mut Dashboard,
-        command: &str,
-    ) -> Result<(), String> {
+    fn onboarding_command(ctx: &Context, app: &mut Dashboard, command: &str) -> Result<(), String> {
         if app.setup_complete && command != "restart" {
             return Err("Setup is already complete. Use Settings to change options.".into());
         }
@@ -580,10 +567,8 @@ mod commands {
                 app.setup_complete = false;
                 app.onboarding_step = "welcome".into();
                 if let Some(root) = &app.workspace {
-                    let _ = std::fs::write(
-                        root.join("work/packetboss-setup-complete.txt"),
-                        "false",
-                    );
+                    let _ =
+                        std::fs::write(root.join("work/packetboss-setup-complete.txt"), "false");
                 }
             }
             "next" => {
@@ -641,11 +626,7 @@ mod commands {
                 app.message = "Setup complete. Watching for a match.".into();
             }
             "open-router" => {
-                dispatch(
-                    ctx,
-                    app,
-                    WebAction::OpenRouter,
-                )?;
+                dispatch(ctx, app, WebAction::OpenRouter)?;
                 app.view = View::Settings;
             }
             other => return Err(format!("Unknown onboarding command: {other}")),
@@ -654,11 +635,7 @@ mod commands {
     }
 
     fn path_router_looks_set(app: &Dashboard) -> bool {
-        app.probe_engine.is_some()
-            && app
-                .path_router
-                .parse::<std::net::Ipv4Addr>()
-                .is_ok()
+        app.probe_engine.is_some() && app.path_router.parse::<std::net::Ipv4Addr>().is_ok()
     }
 
     fn known_endpoint(app: &Dashboard, key: &str) -> bool {
@@ -767,7 +744,8 @@ mod commands {
             app.replays.config.auto_record_incidents = value;
             if let Some(root) = &app.workspace {
                 std::fs::write(
-                    root.join("work").join("packetboss-auto-record-incidents.txt"),
+                    root.join("work")
+                        .join("packetboss-auto-record-incidents.txt"),
                     value.to_string(),
                 )
                 .map_err(|error| error.to_string())?;

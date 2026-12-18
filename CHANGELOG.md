@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Allow Run speedtest from the CoD lobby and post-match screens, and explain that a live match blocks it instead of silently doing nothing.
+- Fix the macOS and Linux CI builds, which failed because auto-join helpers used Windows-only state outside a Windows-only block.
+- Require a clean `cargo fmt` and `cargo clippy -D warnings` before commits, with a repo pre-commit hook (`git config core.hooksPath .githooks`), and remove unused legacy egui code.
+- Experience Timeline marks diagnosis incidents with a shaded band, a dashed start line, and a label across all five lanes.
+- Frame pacing must last 4 seconds before an incident opens, so dropping into the 30 FPS lobby no longer flashes a warning.
 - Experience Timeline drops its subtitle and uses tighter padding and single-line lane labels so the five lanes have more room.
 - Live KPI row is now three matching cards (Performance with FPS and frame time, Game Latency, Packet Loss), each with a title, value, source line, and full-width sparkline.
 - Do not raise Frame pacing during CoD's steady 30 FPS menu/lobby cap when GPU and CPU are idle.

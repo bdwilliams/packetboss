@@ -22,15 +22,6 @@ impl BaselineWindow {
             Self::AllTime => "All time",
         }
     }
-
-    pub fn days(self) -> Option<i64> {
-        match self {
-            Self::Days7 => Some(7),
-            Self::Days30 => Some(30),
-            Self::Days90 => Some(90),
-            Self::AllTime => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -44,6 +35,7 @@ pub struct MetricBaseline {
 }
 
 impl MetricBaseline {
+    #[cfg(test)]
     pub fn from_values(mut values: Vec<f64>) -> Self {
         values.retain(|v| v.is_finite());
         if values.is_empty() {
@@ -53,8 +45,16 @@ impl MetricBaseline {
         let n = values.len();
         let median = Some(values[n / 2]);
         let average = Some(values.iter().sum::<f64>() / n as f64);
-        let p95 = Some(values[((n as f64 * 0.95).ceil() as usize).saturating_sub(1).min(n - 1)]);
-        let p99 = Some(values[((n as f64 * 0.99).ceil() as usize).saturating_sub(1).min(n - 1)]);
+        let p95 = Some(
+            values[((n as f64 * 0.95).ceil() as usize)
+                .saturating_sub(1)
+                .min(n - 1)],
+        );
+        let p99 = Some(
+            values[((n as f64 * 0.99).ceil() as usize)
+                .saturating_sub(1)
+                .min(n - 1)],
+        );
         Self {
             samples: n as u32,
             median,
@@ -124,16 +124,6 @@ impl BaselineStore {
             .and_then(|b| b.median)
     }
 
-    pub fn typical_jitter_ms(&self, game: &str, endpoint: Option<&str>) -> Option<f64> {
-        self.lookup_metric(game, endpoint, "jitter")
-            .and_then(|b| b.median)
-    }
-
-    pub fn typical_game_loss_pct(&self, game: &str, endpoint: Option<&str>) -> Option<f64> {
-        self.lookup_metric(game, endpoint, "game_loss")
-            .and_then(|b| b.median)
-    }
-
     pub fn lookup_metric(
         &self,
         game: &str,
@@ -199,9 +189,7 @@ impl BaselineStore {
         } else if delta.abs() < (typical * 0.15).max(5.0) {
             "Connection is performing normally.".into()
         } else if delta > 0.0 {
-            format!(
-                "Latency is significantly higher than usual (+{delta:.0} ms)."
-            )
+            format!("Latency is significantly higher than usual (+{delta:.0} ms).")
         } else {
             format!("Better than your typical {typical:.0} ms.")
         };
@@ -335,7 +323,9 @@ mod tests {
     #[test]
     fn does_not_conclude_without_samples() {
         let store = BaselineStore::default();
-        assert!(store.typical_game_latency_ms("Call of Duty", None).is_none());
+        assert!(store
+            .typical_game_latency_ms("Call of Duty", None)
+            .is_none());
         assert!(store
             .compare("Call of Duty", None, "game_latency", Some(40.0))
             .is_none());
@@ -358,7 +348,11 @@ mod tests {
         }
         let game = store.typical_game_latency_ms("Call of Duty", Some("203.0.113.10:3074"));
         let indep = store
-            .lookup_metric("Call of Duty", Some("203.0.113.10:3074"), "independent_latency")
+            .lookup_metric(
+                "Call of Duty",
+                Some("203.0.113.10:3074"),
+                "independent_latency",
+            )
             .and_then(|b| b.median);
         assert!(game.unwrap() > 25.0);
         assert!(indep.unwrap() < 25.0);

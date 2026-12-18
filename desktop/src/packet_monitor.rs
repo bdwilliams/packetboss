@@ -4,7 +4,10 @@ use std::{
     fs, io,
     net::Ipv4Addr,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
     thread,
     time::Duration,
 };
@@ -53,9 +56,11 @@ pub fn confirm_match(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)
     let result = (|| {
         capture_elevated(folder, MATCH_CHECK_SECONDS)?;
         let data = fs::read(folder.join("match.pcapng"))?;
-        let no_match = || io::Error::new(io::ErrorKind::NotFound, "No sustained two-way match flow.");
+        let no_match =
+            || io::Error::new(io::ErrorKind::NotFound, "No sustained two-way match flow.");
         let events = collect_packet_events(&data).ok_or_else(no_match)?;
-        let Some(flow) = strongest_flow_from_events(&events).filter(|flow| flow.port != PORT) else {
+        let Some(flow) = strongest_flow_from_events(&events).filter(|flow| flow.port != PORT)
+        else {
             return Err(no_match());
         };
         if !sustained_match_traffic(&events, &flow) && flow.incoming.min(flow.outgoing) < 8 {
@@ -70,9 +75,10 @@ pub fn confirm_match(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)
 
 fn sustained_match_traffic(events: &[PacketEvent], flow: &Flow) -> bool {
     let mut seconds = BTreeMap::<u64, (usize, usize)>::new();
-    for event in events.iter().filter(|event| {
-        event.address == flow.address && event.port == flow.port
-    }) {
+    for event in events
+        .iter()
+        .filter(|event| event.address == flow.address && event.port == flow.port)
+    {
         let counts = seconds.entry((event.time_ms / 1_000.0) as u64).or_default();
         if event.incoming {
             counts.0 += 1;
@@ -148,16 +154,24 @@ fn capture_lock() -> io::Result<fs::File> {
         .join("PacketBoss");
     fs::create_dir_all(&directory)?;
     let file = fs::OpenOptions::new()
-        .read(true).write(true).create(true).truncate(false)
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
         .open(directory.join("packet-monitor.lock"))?;
     file.lock()?;
     Ok(file)
 }
 
 fn owns_packet_filter(filters: &str) -> bool {
-    let rows: Vec<_> = filters.lines()
+    let rows: Vec<_> = filters
+        .lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>())
-        .filter(|parts| parts.first().is_some_and(|first| first.parse::<u32>().is_ok()))
+        .filter(|parts| {
+            parts
+                .first()
+                .is_some_and(|first| first.parse::<u32>().is_ok())
+        })
         .collect();
     matches!(rows.as_slice(), [row] if row.as_slice() == ["1", "PacketBoss-CoD", "UDP", "3074"])
 }
@@ -165,7 +179,8 @@ fn owns_packet_filter(filters: &str) -> bool {
 fn start_trace(folder: &Path, capacity_mb: &str) -> io::Result<()> {
     let status = pktmon(&["status"])?.to_ascii_lowercase();
     let idle = ["not running", "stopped", "not active", "none"]
-        .into_iter().any(|word| status.contains(word));
+        .into_iter()
+        .any(|word| status.contains(word));
     let mut filters = pktmon(&["filter", "list"])?;
     // The application-wide capture lock is held by the caller. An owned filter
     // with no live PacketBoss capture worker can be left behind by a prior exit.
@@ -176,10 +191,14 @@ fn start_trace(folder: &Path, capacity_mb: &str) -> io::Result<()> {
         pktmon(&["filter", "remove"])?;
         filters = pktmon(&["filter", "list"])?;
     } else if !idle {
-        return Err(io::Error::other("Another Packet Monitor capture is active."));
+        return Err(io::Error::other(
+            "Another Packet Monitor capture is active.",
+        ));
     }
     if filters.split_whitespace().collect::<Vec<_>>().join(" ") != "Packet Filters: None" {
-        return Err(io::Error::other("Packet Monitor already has filters configured."));
+        return Err(io::Error::other(
+            "Packet Monitor already has filters configured.",
+        ));
     }
     let trace = folder.join("match.etl");
     let trace = trace
@@ -407,11 +426,7 @@ fn collect_packet_events(data: &[u8]) -> Option<Vec<PacketEvent>> {
     Some(events)
 }
 
-pub fn median_reply_rtt(
-    events: &[PacketEvent],
-    server: Ipv4Addr,
-    port: u16,
-) -> Option<UdpRttEstimate> {
+fn median_reply_rtt(events: &[PacketEvent], server: Ipv4Addr, port: u16) -> Option<UdpRttEstimate> {
     let mut pending = VecDeque::new();
     let mut rtts = Vec::new();
     let mut ordered: Vec<_> = events
@@ -453,7 +468,11 @@ pub fn estimate_udp_rtt(data: &[u8], server: Ipv4Addr, port: u16) -> Option<UdpR
     median_reply_rtt(&events, server, port)
 }
 
-pub fn estimate_udp_rtt_file(path: &Path, server: Ipv4Addr, port: u16) -> io::Result<Option<UdpRttEstimate>> {
+pub fn estimate_udp_rtt_file(
+    path: &Path,
+    server: Ipv4Addr,
+    port: u16,
+) -> io::Result<Option<UdpRttEstimate>> {
     let data = fs::read(path)?;
     Ok(estimate_udp_rtt(&data, server, port))
 }
@@ -478,7 +497,9 @@ impl UdpRttSampler {
                     break;
                 }
                 if !elevated() {
-                    let _ = tx.send(Err("Administrator rights are required for UDP flow RTT.".into()));
+                    let _ = tx.send(Err(
+                        "Administrator rights are required for UDP flow RTT.".into()
+                    ));
                     continue;
                 }
                 let folder = std::env::temp_dir().join(format!(
@@ -489,7 +510,8 @@ impl UdpRttSampler {
                     fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
                     capture_elevated(&folder, Self::SAMPLE_SECONDS)
                         .map_err(|error| error.to_string())?;
-                    let data = fs::read(folder.join("match.pcapng")).map_err(|error| error.to_string())?;
+                    let data =
+                        fs::read(folder.join("match.pcapng")).map_err(|error| error.to_string())?;
                     estimate_udp_rtt(&data, server, port)
                         .ok_or_else(|| "No paired replies in the UDP capture.".into())
                 })();
@@ -556,7 +578,8 @@ fn match_confirmation_rejects_lobby_keepalives_and_one_second_bursts() {
         .flat_map(|second| [frame(second, 0, true), frame(second, 0, false)])
         .collect();
     let traffic = |seconds| {
-        (0..48).flat_map(|i| [frame(i % seconds, i, true), frame(i % seconds, i, false)])
+        (0..48)
+            .flat_map(|i| [frame(i % seconds, i, true), frame(i % seconds, i, false)])
             .collect::<Vec<_>>()
     };
     assert!(!sustained_match_traffic(&lobby, &flow));
@@ -589,7 +612,7 @@ fn dominant(flows: BTreeMap<(Ipv4Addr, u16), (usize, usize)>) -> Option<Flow> {
 #[test]
 fn pairs_outbound_and_inbound_udp_for_rtt() {
     let server = Ipv4Addr::new(203, 0, 113, 10);
-  let port = 40_001;
+    let port = 40_001;
     let events = [
         PacketEvent {
             time_ms: 10.0,
@@ -640,9 +663,13 @@ fn recovers_only_the_lone_packetboss_filter() {
  # Name Protocol Port
  1 PacketBoss-CoD UDP 3074";
     assert!(owns_packet_filter(filter));
-    assert!(!owns_packet_filter(&format!("{filter}
- 2 Other UDP 5000")));
+    assert!(!owns_packet_filter(&format!(
+        "{filter}
+ 2 Other UDP 5000"
+    )));
     assert!(!owns_packet_filter(&filter.replace("3074", "5000")));
-    assert!(!owns_packet_filter("Packet Filters:
- None"));
+    assert!(!owns_packet_filter(
+        "Packet Filters:
+ None"
+    ));
 }

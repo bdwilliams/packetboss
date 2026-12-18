@@ -1,7 +1,7 @@
+use crate::server::LatencyTarget;
 use crate::{
     format_duration, format_ms, glance, monitor, network_check_counts, path_probes, Dashboard,
 };
-use crate::server::LatencyTarget;
 use monitor::{Method, Timestamp};
 use serde::Serialize;
 
@@ -221,6 +221,18 @@ pub struct ChartPayload {
     pub server_rtt: Vec<[f64; 2]>,
     pub game_ping: Vec<[f64; 2]>,
     pub game_loss: Vec<[f64; 2]>,
+    /// Diagnosis incidents overlapping the window; x in seconds from window start.
+    pub incidents: Vec<ChartIncident>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ChartIncident {
+    pub start: f64,
+    /// None while the incident is still active.
+    pub end: Option<f64>,
+    pub label: String,
+    pub tone: String,
+    pub active: bool,
 }
 
 pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
@@ -240,7 +252,10 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
     #[cfg(not(windows))]
     let cod_session_phase = None;
     let recording_active = app.capture.is_some() || app.external.is_some();
-    let recording_secs = app.capture.as_ref().map(|c| (now - c.started).num_seconds());
+    let recording_secs = app
+        .capture
+        .as_ref()
+        .map(|c| (now - c.started).num_seconds());
     let recording = recording_secs.map(|secs| format!("RECORDING {}", format_duration(secs)));
     let network_monitoring = app.probe_engine.is_some() && !match_active && !app.saving.is_some();
     let health = live_health(app, now);
@@ -248,7 +263,7 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
 
     let game_reports = game_reports(app, now, match_active);
     let packetboss_checks = packetboss_checks(app, now, match_active);
-    let paths = path_rows(app, now, match_active);
+    let paths = path_rows(app, now);
     let chart = chart_payload(app, now, match_active);
     let (page, page_data) = super::pages::snapshot(app, now);
     #[cfg(windows)]
@@ -262,9 +277,15 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
         page,
         page_data,
         message: app.message.clone(),
-        status: if app.saving.is_some() { "SAVING SESSION" } else if app.probe_engine.is_none() {
+        status: if app.saving.is_some() {
+            "SAVING SESSION"
+        } else if app.probe_engine.is_none() {
             "SET UP MONITORING"
-        } else if match_active { "MATCH ACTIVE" } else { "WAITING FOR MATCH" },
+        } else if match_active {
+            "MATCH ACTIVE"
+        } else {
+            "WAITING FOR MATCH"
+        },
         detection,
         #[cfg(windows)]
         can_confirm: app.can_confirm_cod_match() || app.can_keep_cod_match(now),
@@ -344,9 +365,10 @@ pub fn snapshot(app: &Dashboard, now: Timestamp) -> LivePayload {
             } else if app.replays.config.video_enabled && !ffmpeg_installed {
                 "FFmpeg not installed — add FFmpeg to PATH, then restart PacketBoss".into()
             } else if app.replays.config.video_enabled {
-                health.last_error.clone().unwrap_or_else(|| {
-                    "Hardware encoder unavailable (need AMF/NVENC/QSV)".into()
-                })
+                health
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "Hardware encoder unavailable (need AMF/NVENC/QSV)".into())
             } else {
                 "Telemetry bookmarks on".into()
             };
@@ -420,7 +442,11 @@ fn live_health(app: &Dashboard, now: Timestamp) -> LiveHealth {
         }
     };
     let (link_label, link_ok) = if app.speedtest_request.is_some() {
-        ("Testing…".into(), false)
+        let label = match app.speedtest_progress_pct {
+            Some(pct) => format!("Testing… {pct}%"),
+            None => "Testing…".into(),
+        };
+        (label, false)
     } else if let Some(cap) = &app.link_capacity {
         (format!("{:.0} Mbps", cap.download_mbps), true)
     } else {
@@ -704,7 +730,7 @@ fn packetboss_checks(app: &Dashboard, now: Timestamp, match_active: bool) -> Pac
     }
 }
 
-pub(super) fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec<PathRow> {
+pub(super) fn path_rows(app: &Dashboard, now: Timestamp) -> Vec<PathRow> {
     let path = glance::path_snapshot(&app.probes, now, 15);
     let pings = path_probes::recent_path_pings(&app.probes, now);
     let counts = network_check_counts(&app.probes, now);
@@ -730,8 +756,6 @@ pub(super) fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> 
     }
     let (status, kind, result) = if app.candidate.is_some() {
         ("OK", "ok", app.game_server_status_detail(now))
-    } else if match_active {
-        ("WAITING", "waiting", app.game_server_status_detail(now))
     } else {
         ("WAITING", "waiting", app.game_server_status_detail(now))
     };
@@ -758,26 +782,25 @@ fn chart_payload(app: &Dashboard, now: Timestamp, match_active: bool) -> ChartPa
         let bucket = offset / bucket_seconds * bucket_seconds;
         buckets.entry(bucket).or_default().push(probe);
     }
-    let median_bucket =
-        |filter: fn(&&monitor::Probe) -> bool| -> Vec<[f64; 2]> {
-            buckets
-                .iter()
-                .filter_map(|(sec, rows)| {
-                    let values: Vec<f64> = rows
-                        .iter()
-                        .filter(|p| filter(p))
-                        .filter_map(|p| p.ms)
-                        .collect();
-                    if values.is_empty() {
-                        return None;
-                    }
-                    let mut values = values;
-                    values.sort_by(f64::total_cmp);
-                    let ms = values[values.len() / 2];
-                    Some([*sec as f64, ms])
-                })
-                .collect()
-        };
+    let median_bucket = |filter: fn(&&monitor::Probe) -> bool| -> Vec<[f64; 2]> {
+        buckets
+            .iter()
+            .filter_map(|(sec, rows)| {
+                let values: Vec<f64> = rows
+                    .iter()
+                    .filter(|p| filter(p))
+                    .filter_map(|p| p.ms)
+                    .collect();
+                if values.is_empty() {
+                    return None;
+                }
+                let mut values = values;
+                values.sort_by(f64::total_cmp);
+                let ms = values[values.len() / 2];
+                Some([*sec as f64, ms])
+            })
+            .collect()
+    };
     let router_rtt = median_bucket(|p| p.target == "Router");
     let public_rtt = median_bucket(|p| monitor::public(p));
     let target = app
@@ -788,12 +811,7 @@ fn chart_payload(app: &Dashboard, now: Timestamp, match_active: bool) -> ChartPa
         .server_probe_history
         .iter()
         .filter(|s| Some(s.target) == target && s.time >= start && s.ms.is_some())
-        .map(|s| {
-            [
-                (s.time - start).num_seconds() as f64,
-                s.ms.unwrap(),
-            ]
-        })
+        .map(|s| [(s.time - start).num_seconds() as f64, s.ms.unwrap()])
         .collect();
     let game_ping: Vec<[f64; 2]> = app
         .game_ping_history()
@@ -826,7 +844,25 @@ fn chart_payload(app: &Dashboard, now: Timestamp, match_active: bool) -> ChartPa
         server_rtt,
         game_ping,
         game_loss,
+        incidents: chart_incidents(app, start, now),
     }
+}
+
+fn chart_incidents(app: &Dashboard, start: Timestamp, now: Timestamp) -> Vec<ChartIncident> {
+    let offset = |t: Timestamp| ((t - start).num_milliseconds() as f64 / 1000.0).clamp(0.0, 180.0);
+    app.diagnosis
+        .history()
+        .iter()
+        .chain(app.diagnosis.active())
+        .filter(|incident| incident.ended.unwrap_or(now) >= start && !incident.manual_bookmark)
+        .map(|incident| ChartIncident {
+            start: offset(incident.started),
+            end: incident.ended.map(offset),
+            label: incident.classification.short_label().into(),
+            tone: incident.severity.tone().into(),
+            active: incident.active,
+        })
+        .collect()
 }
 
 /// How long a spike/loss banner stays on Live after the newest qualifying event.
@@ -838,7 +874,10 @@ fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<R
     }
     if let Some(incident) = app.diagnosis.banner_incident(now) {
         let time = incident.started.format("%I:%M:%S %p").to_string();
-        let time = time.trim_start_matches('0').trim_start_matches(' ').to_string();
+        let time = time
+            .trim_start_matches('0')
+            .trim_start_matches(' ')
+            .to_string();
         let duration = incident.duration_secs(now);
         let status = if incident.active {
             "Active"
@@ -887,7 +926,10 @@ fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<R
                 || event.summary.contains("Game-reported"))
     })?;
     let time = event.time.format("%I:%M:%S %p").to_string();
-    let time = time.trim_start_matches('0').trim_start_matches(' ').to_string();
+    let time = time
+        .trim_start_matches('0')
+        .trim_start_matches(' ')
+        .to_string();
     let body = if event.detail.is_empty() {
         format!("{time} · {}", event.summary)
     } else {
@@ -986,9 +1028,9 @@ fn baseline_compares(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec
 
 fn baseline_summary(app: &Dashboard, now: Timestamp, match_active: bool) -> Option<String> {
     let rows = baseline_compares(app, now, match_active);
-    rows.first().map(|row| row.summary.clone()).or_else(|| {
-        match_active.then(|| "Insufficient history to establish a baseline.".into())
-    })
+    rows.first()
+        .map(|row| row.summary.clone())
+        .or_else(|| match_active.then(|| "Insufficient history to establish a baseline.".into()))
 }
 
 fn reputation_payload(app: &Dashboard, match_active: bool) -> Option<ReputationPayload> {
@@ -1230,9 +1272,7 @@ fn server_probe_loss(app: &Dashboard, now: Timestamp) -> String {
         .server_probe_history
         .iter()
         .filter(|s| {
-            s.target == target
-                && (start..=now).contains(&s.time)
-                && s.method.counts_as_probe_miss()
+            s.target == target && (start..=now).contains(&s.time) && s.method.counts_as_probe_miss()
         })
         .collect();
     if attempts.is_empty() {

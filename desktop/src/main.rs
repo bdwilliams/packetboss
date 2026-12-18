@@ -3,35 +3,35 @@
 mod alerts;
 mod archive;
 mod case_package;
-mod updater;
 #[cfg(windows)]
 mod cod_overlay;
 mod debug_log;
-mod glance;
-mod games;
-mod intelligence;
-mod path_health;
-mod path_probes;
-mod web_ui;
 #[cfg(windows)]
 mod firewall;
+mod games;
+mod glance;
+mod intelligence;
 mod map;
 mod memory;
 mod monitor;
 #[cfg(windows)]
 mod packet_monitor;
-mod server;
+mod path_health;
+mod path_probes;
 mod router_wizard;
+mod server;
 mod session;
 #[cfg(windows)]
 mod startup;
+mod updater;
+mod web_ui;
 #[cfg(windows)]
 mod window_placement;
 
 use archive::Entry;
 use eframe::egui::{self, Color32};
 use monitor::{
-    Burst, Capture, Endpoint, Event, GameProfile, Method, Probe, ProbeEngine, Severity, Timestamp,
+    Burst, Capture, Endpoint, Event, GameProfile, Probe, ProbeEngine, Severity, Timestamp,
 };
 use server::{LatencyTarget, ProbeMethod};
 use std::{
@@ -275,8 +275,12 @@ struct Dashboard {
     game_ping_history: VecDeque<(Timestamp, f64)>,
     debug_logging: bool,
     #[cfg(windows)]
-    packet_monitor_request:
-        Option<mpsc::Receiver<(String, io::Result<(packet_monitor::Flow, Option<packet_monitor::UdpRttEstimate>)>)>>,
+    packet_monitor_request: Option<
+        mpsc::Receiver<(
+            String,
+            io::Result<(packet_monitor::Flow, Option<packet_monitor::UdpRttEstimate>)>,
+        )>,
+    >,
     #[cfg(windows)]
     packet_monitor_status: String,
     #[cfg(windows)]
@@ -307,8 +311,8 @@ struct Dashboard {
     update_request: Option<mpsc::Receiver<Result<String, String>>>,
     link_capacity: Option<intelligence::link_capacity::LinkCapacityBaseline>,
     speedtest_status: String,
-    speedtest_request:
-        Option<mpsc::Receiver<Result<intelligence::link_capacity::LinkCapacityBaseline, String>>>,
+    speedtest_progress_pct: Option<u8>,
+    speedtest_request: Option<mpsc::Receiver<intelligence::link_capacity::SpeedtestUpdate>>,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
     last_auto_poll: Instant,
     last_router_observation: Option<Timestamp>,
@@ -385,9 +389,7 @@ struct Dashboard {
     path_health_days: i64,
     pin: bool,
     pin_pending: bool,
-    reported: f32,
     clear: bool,
-    show_transport: Method,
     entries: Vec<Entry>,
     stamps: Vec<String>,
     query: String,
@@ -417,8 +419,6 @@ struct Dashboard {
     no_hostname: BTreeSet<Ipv4Addr>,
     hostname_request: Option<mpsc::Receiver<(Ipv4Addr, Option<String>)>>,
     auto_locate: bool,
-    glance_mode: bool,
-    glance_density: glance::GlanceDensity,
     live_session_details: bool,
     web_live: web_ui::LiveWebHost,
     spike_banner: Option<(Timestamp, String, Severity)>,
@@ -426,10 +426,7 @@ struct Dashboard {
     server_message: String,
     observed_since: BTreeMap<String, (Timestamp, Timestamp)>,
     map_period: map::Period,
-    map_heat: bool,
-    live_map_all: bool,
     live_map_points: Vec<map::Point>,
-    map_selected: Option<String>,
     map_lookup: Option<mpsc::Receiver<Vec<(Ipv4Addr, server::Location)>>>,
     map_message: String,
     server_memory: memory::ServerMemory,
@@ -508,12 +505,6 @@ impl Dashboard {
         #[cfg(windows)]
         let full_packet_capture_enabled =
             preference_enabled(workspace.as_deref(), "full-packet-capture");
-        let glance_mode = preference_enabled(workspace.as_deref(), "glance-mode");
-        let glance_density = workspace
-            .as_ref()
-            .and_then(|root| fs::read_to_string(root.join("work/packetboss-glance-density.txt")).ok())
-            .map(|text| glance::GlanceDensity::from_pref(text.trim()))
-            .unwrap_or_default();
         let pin = preference_enabled(workspace.as_deref(), "always-on-top");
         let router_enrichment = router_enrichment_enabled(workspace.as_deref());
         #[cfg(windows)]
@@ -525,8 +516,7 @@ impl Dashboard {
             })
             .is_some_and(|value| value.trim() == "true");
         let path_health_days = path_health::load_retention_days(workspace.as_deref());
-        let mut setup_complete =
-            preference_enabled_exact(workspace.as_deref(), "setup-complete");
+        let mut setup_complete = preference_enabled_exact(workspace.as_deref(), "setup-complete");
         // Existing installs that already have path probes configured skip the first-run wizard.
         if !setup_complete
             && probe_engine.is_some()
@@ -606,6 +596,7 @@ impl Dashboard {
             update_request: None,
             link_capacity: None,
             speedtest_status: String::new(),
+            speedtest_progress_pct: None,
             speedtest_request: None,
             auto_poll: None,
             last_auto_poll: Instant::now() - monitor::ROUTER_POLL_INTERVAL,
@@ -679,9 +670,7 @@ impl Dashboard {
             path_health_days,
             pin,
             pin_pending: true,
-            reported: 0.0,
             clear: false,
-            show_transport: Method::Icmp,
             entries: Vec::new(),
             stamps: Vec::new(),
             query: String::new(),
@@ -711,8 +700,6 @@ impl Dashboard {
             no_hostname: BTreeSet::new(),
             hostname_request: None,
             auto_locate,
-            glance_mode,
-            glance_density,
             live_session_details: false,
             web_live: web_ui::LiveWebHost::new(),
             spike_banner: None,
@@ -720,10 +707,7 @@ impl Dashboard {
             server_message: String::new(),
             observed_since: BTreeMap::new(),
             map_period: map::Period::All,
-            map_heat: false,
-            live_map_all: false,
             live_map_points: Vec::new(),
-            map_selected: None,
             map_lookup: None,
             map_message: String::new(),
             server_memory,
@@ -752,7 +736,8 @@ impl Dashboard {
                 if let Some(root) = workspace.as_deref() {
                     ctrl.clips = intelligence::replay::ReplayController::load_index(root);
                     // Video capture defaults off unless explicitly enabled.
-                    ctrl.config.video_enabled = preference_enabled_exact(Some(root), "video-capture");
+                    ctrl.config.video_enabled =
+                        preference_enabled_exact(Some(root), "video-capture");
                     ctrl.config.auto_record_incidents =
                         preference_enabled(Some(root), "auto-record-incidents");
                 }
@@ -769,10 +754,7 @@ impl Dashboard {
             }
         }
         debug_log::set_enabled(app.debug_logging);
-        debug_log::write(&format!(
-            "PacketBoss started · {}",
-            debug_log::build_id()
-        ));
+        debug_log::write(&format!("PacketBoss started · {}", debug_log::build_id()));
         app.reload();
         app
     }
@@ -832,7 +814,11 @@ impl Dashboard {
     }
 
     fn refresh(&mut self) {
-        if let Some(result) = self.path_test_request.as_ref().map(mpsc::Receiver::try_recv) {
+        if let Some(result) = self
+            .path_test_request
+            .as_ref()
+            .map(mpsc::Receiver::try_recv)
+        {
             match result {
                 Ok(status) => {
                     self.path_test_request = None;
@@ -840,8 +826,7 @@ impl Dashboard {
                         let mut parts = rest.split('|');
                         if let Some(first) = parts.next() {
                             self.path_isp_first = first.to_owned();
-                            self.path_isp_upstream =
-                                parts.next().unwrap_or_default().to_owned();
+                            self.path_isp_upstream = parts.next().unwrap_or_default().to_owned();
                             self.path_test_status = match self.path_isp_upstream.is_empty() {
                                 true => format!(
                                     "Suggested ISP first hop {first}. Review and save path targets."
@@ -884,36 +869,50 @@ impl Dashboard {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some(result) = self.speedtest_request.as_ref().map(mpsc::Receiver::try_recv) {
-            match result {
-                Ok(Ok(baseline)) => {
-                    self.speedtest_request = None;
-                    self.bandwidth
-                        .set_link_capacity_mbps(Some(baseline.capacity_mbps()));
-                    self.speedtest_status = baseline.summary();
-                    self.message = baseline.summary();
-                    if let Some(root) = &self.workspace {
-                        if let Err(error) =
-                            intelligence::link_capacity::save(root, &baseline)
-                        {
-                            self.message = format!(
-                                "{}; could not save baseline: {error}",
-                                baseline.summary()
-                            );
-                        }
+        if let Some(rx) = self.speedtest_request.take() {
+            let mut keep = true;
+            loop {
+                match rx.try_recv() {
+                    Ok(intelligence::link_capacity::SpeedtestUpdate::Progress { pct, status }) => {
+                        self.speedtest_progress_pct = Some(pct);
+                        self.speedtest_status = status;
                     }
-                    self.link_capacity = Some(baseline);
+                    Ok(intelligence::link_capacity::SpeedtestUpdate::Done(Ok(baseline))) => {
+                        keep = false;
+                        self.speedtest_progress_pct = None;
+                        self.bandwidth
+                            .set_link_capacity_mbps(Some(baseline.capacity_mbps()));
+                        self.speedtest_status = baseline.summary();
+                        self.message = baseline.summary();
+                        if let Some(root) = &self.workspace {
+                            if let Err(error) = intelligence::link_capacity::save(root, &baseline) {
+                                self.message = format!(
+                                    "{}; could not save baseline: {error}",
+                                    baseline.summary()
+                                );
+                            }
+                        }
+                        self.link_capacity = Some(baseline);
+                        break;
+                    }
+                    Ok(intelligence::link_capacity::SpeedtestUpdate::Done(Err(error))) => {
+                        keep = false;
+                        self.speedtest_progress_pct = None;
+                        self.speedtest_status = error.clone();
+                        self.message = error;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        keep = false;
+                        self.speedtest_progress_pct = None;
+                        self.speedtest_status = "Speedtest stopped unexpectedly.".into();
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
                 }
-                Ok(Err(error)) => {
-                    self.speedtest_request = None;
-                    self.speedtest_status = error.clone();
-                    self.message = error;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.speedtest_request = None;
-                    self.speedtest_status = "Speedtest stopped unexpectedly.".into();
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            if keep {
+                self.speedtest_request = Some(rx);
             }
         }
         if let Some(result) = self
@@ -998,17 +997,17 @@ impl Dashboard {
                     match result {
                         Ok(()) => {
                             if let Some((action, key)) = self.firewall_pending.take() {
-                                self.server_memory.set_blocked(
-                                    &key,
-                                    matches!(action, firewall::Action::Block),
-                                );
+                                self.server_memory
+                                    .set_blocked(&key, matches!(action, firewall::Action::Block));
                                 self.persist_server_memory();
                                 self.server_message = match action {
                                     firewall::Action::Block => {
                                         format!("Blocked and remembered {key}.")
                                     }
                                     firewall::Action::Unblock => {
-                                        format!("Unblocked {key}. Remembrance cleared of block flag.")
+                                        format!(
+                                            "Unblocked {key}. Remembrance cleared of block flag."
+                                        )
                                     }
                                 };
                             } else {
@@ -1052,7 +1051,11 @@ impl Dashboard {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some(result) = self.router_ping_request.as_ref().map(mpsc::Receiver::try_recv) {
+        if let Some(result) = self
+            .router_ping_request
+            .as_ref()
+            .map(mpsc::Receiver::try_recv)
+        {
             match result {
                 Ok(ping) => {
                     self.router_server_ping = Some(ping);
@@ -1138,7 +1141,9 @@ impl Dashboard {
                     };
                     self.reload();
                     if let Some(endpoint) = self.pending_restart.take().filter(|endpoint| {
-                        self.auto_detect && !self.close_after_save && self.auto_capture_allowed(endpoint)
+                        self.auto_detect
+                            && !self.close_after_save
+                            && self.auto_capture_allowed(endpoint)
                     }) {
                         let time = monitor::now();
                         self.begin_auto_session(
@@ -1208,10 +1213,7 @@ impl Dashboard {
                 }
             }
         }
-        if self.capture.is_some()
-            && self.router_enrichment
-            && !self.router_status.is_empty()
-        {
+        if self.capture.is_some() && self.router_enrichment && !self.router_status.is_empty() {
             if self.router_status == "Router connected" {
                 if let Some(polled) = router_polled {
                     self.router_verified(polled);
@@ -1243,9 +1245,7 @@ impl Dashboard {
                 .collect();
             let wants_endpoint = self.auto_session.is_none()
                 && self.candidate.is_none()
-                && (self.manual_cod_match
-                    || self.cod_hud_session
-                    || self.match_is_active(polled));
+                && (self.manual_cod_match || self.cod_hud_session || self.match_is_active(polled));
             if wants_endpoint {
                 let cod_match = |endpoint: &Endpoint| {
                     endpoint
@@ -1287,13 +1287,11 @@ impl Dashboard {
                         endpoint: endpoint.clone(),
                         last_active: polled,
                     });
-                    debug_log::write(
-                        &format!(
-                            "endpoint confirmed via {} · {}",
-                            self.endpoint_source,
-                            endpoint.key()
-                        ),
-                    );
+                    debug_log::write(&format!(
+                        "endpoint confirmed via {} · {}",
+                        self.endpoint_source,
+                        endpoint.key()
+                    ));
                     self.add_event(
                         "Game server confirmed".into(),
                         Severity::Info,
@@ -1533,9 +1531,7 @@ impl Dashboard {
             };
             self.add_event(kind.summary().to_owned(), severity, full_detail);
             if let Some(root) = &self.workspace {
-                if let Err(error) =
-                    path_health::append(root, &incident, self.path_health_days)
-                {
+                if let Err(error) = path_health::append(root, &incident, self.path_health_days) {
                     debug_log::write(&format!("path health journal · {error}"));
                 }
             }
@@ -1585,33 +1581,32 @@ impl Dashboard {
             self.replays.sync_capture(match_active, &root);
         }
         let input = intelligence::snapshot_input(self, time);
-        self.replays.push_sample(intelligence::replay::TelemetrySample {
-            t_mono_ms: 0,
-            wall: time,
-            game_latency_ms: input.game_latency_ms,
-            game_loss_pct: input.game_loss_pct,
-            server_latency_ms: input.server.latest_ms.or(input.server.median_ms),
-            server_loss_pct: input.server.loss_pct(),
-            router_latency_ms: input.router.latest_ms.or(input.router.median_ms),
-            public_latency_ms: input.public.latest_ms.or(input.public.median_ms),
-            jitter_ms: input.jitter_ms,
-            download_mbps: input.download_mbps,
-            upload_mbps: input.upload_mbps,
-            fps: input.system.fps,
-            frame_time_ms: input.system.frame_time_ms,
-            cpu_pct: input.system.cpu_pct,
-            gpu_pct: input.system.gpu_pct,
-            vram_pressure_pct: input.system.vram_pressure_pct,
-            ram_used_pct: input.system.ram_used_pct,
-            incident_id: self.diagnosis.active().map(|i| i.id.clone()),
-        });
+        self.replays
+            .push_sample(intelligence::replay::TelemetrySample {
+                t_mono_ms: 0,
+                wall: time,
+                game_latency_ms: input.game_latency_ms,
+                game_loss_pct: input.game_loss_pct,
+                server_latency_ms: input.server.latest_ms.or(input.server.median_ms),
+                server_loss_pct: input.server.loss_pct(),
+                router_latency_ms: input.router.latest_ms.or(input.router.median_ms),
+                public_latency_ms: input.public.latest_ms.or(input.public.median_ms),
+                jitter_ms: input.jitter_ms,
+                download_mbps: input.download_mbps,
+                upload_mbps: input.upload_mbps,
+                fps: input.system.fps,
+                frame_time_ms: input.system.frame_time_ms,
+                cpu_pct: input.system.cpu_pct,
+                gpu_pct: input.system.gpu_pct,
+                vram_pressure_pct: input.system.vram_pressure_pct,
+                ram_used_pct: input.system.ram_used_pct,
+                incident_id: self.diagnosis.active().map(|i| i.id.clone()),
+            });
         let incident = self.diagnosis.evaluate(&input).cloned();
         if let Some(incident) = incident.as_ref().filter(|i| i.active) {
             if let Some(root) = self.workspace.clone() {
-                if let Some(result) = self.replays.maybe_auto_clip(time, incident, &root) {
-                    if let Err(error) = result {
-                        self.message = format!("Replay bookmark failed: {error}");
-                    }
+                if let Some(Err(error)) = self.replays.maybe_auto_clip(time, incident, &root) {
+                    self.message = format!("Replay bookmark failed: {error}");
                 }
             }
         }
@@ -1688,10 +1683,12 @@ impl Dashboard {
                 i.classification,
                 intelligence::types::Classification::LocalNetwork
             )
-        }) || self
-            .diagnosis
-            .active()
-            .is_some_and(|i| matches!(i.classification, intelligence::types::Classification::LocalNetwork));
+        }) || self.diagnosis.active().is_some_and(|i| {
+            matches!(
+                i.classification,
+                intelligence::types::Classification::LocalNetwork
+            )
+        });
         let server_or_route = self.diagnosis.history().iter().any(|i| {
             matches!(
                 i.classification,
@@ -1916,16 +1913,12 @@ impl Dashboard {
         }
         let activity = self.watch.observe(time, &rows);
         let startup = self.started_at.elapsed() < Duration::from_secs(45);
-        let endpoint = self
-            .watch
-            .preferred(&activity)
-            .cloned()
-            .or_else(|| {
-                startup
-                    .then(|| session::established_match_endpoint(&rows))
-                    .flatten()
-                    .filter(|_| activity.len() <= 1)
-            });
+        let endpoint = self.watch.preferred(&activity).cloned().or_else(|| {
+            startup
+                .then(|| session::established_match_endpoint(&rows))
+                .flatten()
+                .filter(|_| activity.len() <= 1)
+        });
         if let Some(endpoint) = endpoint {
             if self.auto_suppressed.as_ref() == Some(&endpoint.key()) {
                 return;
@@ -2027,10 +2020,7 @@ impl Dashboard {
             return;
         }
         let now = monitor::now();
-        if !self.cod_hud_session
-            && !self.manual_cod_match
-            && !self.cod_telemetry_fresh(now)
-        {
+        if !self.cod_hud_session && !self.manual_cod_match && !self.cod_telemetry_fresh(now) {
             return;
         }
         let due = self
@@ -2091,7 +2081,10 @@ impl Dashboard {
             parts.push(ocr);
         }
         if parts.is_empty() {
-            format!("Watching {} traffic and telemetry.", self.tracked_game_label())
+            format!(
+                "Watching {} traffic and telemetry.",
+                self.tracked_game_label()
+            )
         } else {
             parts.join(" · ")
         }
@@ -2132,24 +2125,15 @@ impl Dashboard {
             return Some(status.to_owned());
         }
         // Fresh samples stay quiet on Live; stale collector with no recent HUD is noisy enough.
-        if self.cod_ocr_latest.newest_time().is_none_or(|time| {
-            (now - time).num_seconds() > 20
-        }) && (lower.contains("collector running") || lower.contains("starting windows ocr"))
+        if self
+            .cod_ocr_latest
+            .newest_time()
+            .is_none_or(|time| (now - time).num_seconds() > 20)
+            && (lower.contains("collector running") || lower.contains("starting windows ocr"))
         {
             return Some("OCR running · no telemetry yet".into());
         }
         None
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn server_identification_pending(&self) -> bool {
-        (self.capture.is_some() || self.external.is_some())
-            && self.candidate.is_none()
-            && (self.packet_monitor_request.is_some()
-                || self.cod_hud_session
-                || self.manual_cod_match
-                || self.cod_telemetry_fresh(monitor::now())
-                || self.match_is_active(monitor::now()))
     }
 
     pub(crate) fn game_server_status_detail(&self, now: Timestamp) -> String {
@@ -2172,9 +2156,7 @@ impl Dashboard {
             return "Packet Monitor…".into();
         }
         #[cfg(windows)]
-        if !self.packet_monitor_elevated
-            && self.profile_tracks_game_process()
-        {
+        if !self.packet_monitor_elevated && self.profile_tracks_game_process() {
             return "Needs admin".into();
         }
         if self.router_enrichment {
@@ -2259,16 +2241,11 @@ impl Dashboard {
                 .adapter()
                 .map(|game| game.name())
                 .unwrap_or_else(|| self.tracked_game_label());
-            self.pc_detection_status =
-                format!("{name} is open · no match endpoint confirmed");
+            self.pc_detection_status = format!("{name} is open · no match endpoint confirmed");
             return;
         }
         if self.pc_game_streak < 2
-            || !session::local_game_active(
-                &self.local_discovery,
-                self.game_profile,
-                self.game_port,
-            )
+            || !session::local_game_active(&self.local_discovery, self.game_profile, self.game_port)
             || !self.auto_capture_allowed_by_process()
         {
             return;
@@ -2737,9 +2714,12 @@ impl Dashboard {
         }
     }
 
-
     #[cfg(windows)]
-    pub(crate) fn request_firewall_change(&mut self, action: firewall::Action, target: LatencyTarget) {
+    pub(crate) fn request_firewall_change(
+        &mut self,
+        action: firewall::Action,
+        target: LatencyTarget,
+    ) {
         if self.firewall_result.is_some() {
             return;
         }
@@ -2789,10 +2769,8 @@ impl Dashboard {
                 }
                 #[cfg(not(windows))]
                 {
-                    self.server_memory.mark_bad(
-                        &key,
-                        "Marked blocked (firewall blocking is Windows-only).",
-                    );
+                    self.server_memory
+                        .mark_bad(&key, "Marked blocked (firewall blocking is Windows-only).");
                     self.persist_server_memory();
                     self.bad_server_alert_dismissed.insert(key.clone());
                     self.message = format!(
@@ -2858,40 +2836,23 @@ impl Dashboard {
             ));
             self.udp_rtt_status = "Sampling UDP flow RTT every 30 seconds…".into();
         }
-        while let Some(sampler) = &self.udp_rtt_sampler {
+        if let Some(sampler) = &self.udp_rtt_sampler {
             match sampler.updates.try_recv() {
                 Ok(Ok(estimate)) => {
                     self.udp_flow_rtt =
                         Some((monitor::now(), estimate.median_ms, estimate.samples));
                     self.udp_rtt_status =
                         format!("UDP flow RTT from {} paired replies", estimate.samples);
-                    break;
                 }
                 Ok(Err(error)) => {
                     self.udp_rtt_status = error;
-                    break;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.udp_rtt_sampler = None;
-                    break;
                 }
-                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-    }
-
-    fn router_path_median(&self, seconds: i64) -> Option<f64> {
-        let end = monitor::now();
-        median(
-            self.probes
-                .iter()
-                .filter(|probe| {
-                    probe.target == "Router"
-                        && probe.method == Method::Icmp
-                        && (end - probe.time).num_seconds() <= seconds
-                })
-                .filter_map(|probe| probe.ms),
-        )
     }
 
     pub(crate) fn server_latency_primary(&self, end: Timestamp) -> (String, &'static str) {
@@ -2915,9 +2876,10 @@ impl Dashboard {
                 return (format!("{ms:.0} ms"), "Game overlay (same reading)");
             }
             #[cfg(windows)]
-            if let Some((_time, ms, _)) = self.udp_flow_rtt.filter(|(time, _, _)| {
-                (end - *time).num_seconds() <= 45
-            }) {
+            if let Some((_time, ms, _)) = self
+                .udp_flow_rtt
+                .filter(|(time, _, _)| (end - *time).num_seconds() <= 45)
+            {
                 return (format!("{ms:.0} ms"), "UDP flow RTT (Packet Monitor)");
             }
             if let Some((address, Some(ms), time)) = self.router_server_ping {
@@ -2944,16 +2906,7 @@ impl Dashboard {
         if let Some((_, Some(ms), _, method)) = self.server_ping {
             return (format!("{ms:.0} ms"), method.label());
         }
-        (
-            "Waiting for server RTT".into(),
-            "Measuring from this PC",
-        )
-    }
-
-    fn server_latency_for_map(&self) -> (String, &'static str) {
-        let end = monitor::now();
-        let (value, source) = self.server_latency_primary(end);
-        (value, source)
+        ("Waiting for server RTT".into(), "Measuring from this PC")
     }
 
     fn request_location(&mut self, ip: Ipv4Addr) {
@@ -2978,8 +2931,6 @@ impl Dashboard {
             let _ = tx.send((ip, server::reverse_dns(ip)));
         });
     }
-
-
 
     fn match_is_active(&self, now: Timestamp) -> bool {
         if self.manual_cod_match {
@@ -3013,9 +2964,10 @@ impl Dashboard {
         if self.cod_running == Some(false) {
             return session::CodSessionPhase::Unknown;
         }
-        let recent_traffic = self.auto_session.as_ref().is_some_and(|session| {
-            (0..8).contains(&(now - session.last_active).num_seconds())
-        });
+        let recent_traffic = self
+            .auto_session
+            .as_ref()
+            .is_some_and(|session| (0..8).contains(&(now - session.last_active).num_seconds()));
         let strong_match = self.manual_cod_match
             || self.auto_session.is_some()
             || (self.cod_hud_session && !self.cod_match_quiet(now))
@@ -3117,7 +3069,8 @@ impl Dashboard {
                 self.add_event(
                     format!("{name} closed"),
                     Severity::Info,
-                    "Windows confirmed the game process exited. PacketBoss ended the recording.".into(),
+                    "Windows confirmed the game process exited. PacketBoss ended the recording."
+                        .into(),
                 );
                 self.finish();
             }
@@ -3260,7 +3213,8 @@ impl Dashboard {
             && self.session_supports_overlay_ocr()
             && (sample.latency.is_some() || sample.loss.is_some())
         {
-            self.cod_match_end.observe_hud(self.cod_hud.sustained(sample.time));
+            self.cod_match_end
+                .observe_hud(self.cod_hud.sustained(sample.time));
         }
         if let Some(capture) = &self.capture {
             self.cod_ocr_counts[0] += 1;
@@ -3329,7 +3283,6 @@ impl Dashboard {
         #[cfg(not(windows))]
         None
     }
-
 
     pub(crate) fn apply_path_targets(&mut self) -> Result<(), String> {
         let Some(root) = &self.workspace else {
@@ -3422,16 +3375,19 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn refresh_cod_match_end(&mut self, now: Timestamp) {
-        let Some(capture) = self.capture.as_ref() else { return };
+        let Some(capture) = self.capture.as_ref() else {
+            return;
+        };
         if !self.session_supports_overlay_ocr() || !self.cod_ocr_enabled {
             return;
         }
         let ocr_after_start = self
             .cod_ocr_phase
             .is_some_and(|(time, _)| time > capture.started);
-        let recent_traffic = self.auto_session.as_ref().is_some_and(|session| {
-            (0..8).contains(&(now - session.last_active).num_seconds())
-        });
+        let recent_traffic = self
+            .auto_session
+            .as_ref()
+            .is_some_and(|session| (0..8).contains(&(now - session.last_active).num_seconds()));
         // Require sustained lobby/post-match OCR so a one-frame lobby flicker cannot end the match.
         let held = ocr_after_start
             .then(|| self.cod_phase.held_exit_phase(now))
@@ -3448,8 +3404,11 @@ impl Dashboard {
             } else {
                 return;
             }
-        } else if !recent_traffic && self.cod_match_end.absence_seconds(now)
-            .is_some_and(|seconds| seconds >= session::COD_HUD_END_SECONDS)
+        } else if !recent_traffic
+            && self
+                .cod_match_end
+                .absence_seconds(now)
+                .is_some_and(|seconds| seconds >= session::COD_HUD_END_SECONDS)
         {
             ("Match ended · game open", "The HUD was absent in foreground game frames for 20 seconds, with no recent match traffic.")
         } else {
@@ -3505,7 +3464,10 @@ impl Dashboard {
                 },
             );
             if self.packet_monitor_elevated {
-                self.request_packet_confirmation(stamp, "Game HUD detected · checking for a server…");
+                self.request_packet_confirmation(
+                    stamp,
+                    "Game HUD detected · checking for a server…",
+                );
             }
         }
     }
@@ -3513,6 +3475,7 @@ impl Dashboard {
     /// Auto-join when in-match evidence appears. Live HUD ping/loss is enough even if
     /// lobby OCR briefly lies; CoD running alone still is not. Confirm stays manual.
     /// Empty joins without follow-up evidence are cleaned up by maybe_end_empty_auto_join.
+    #[cfg(windows)]
     fn maybe_auto_join_in_progress(&mut self, now: Timestamp) {
         if !self.auto_detect || !self.can_confirm_cod_match() {
             self.join_in_eligible_since = None;
@@ -3561,6 +3524,7 @@ impl Dashboard {
     }
 
     /// Socket / watch evidence of an in-progress match without relying on OCR.
+    #[cfg(windows)]
     fn mid_match_traffic_evidence(&mut self, now: Timestamp) -> bool {
         if self.candidate.is_some() || self.auto_session.is_some() {
             return true;
@@ -3574,6 +3538,7 @@ impl Dashboard {
     }
 
     /// Drop false auto-joins: Confirm-style sessions with no HUD, no server, no traffic.
+    #[cfg(windows)]
     fn maybe_end_empty_auto_join(&mut self, now: Timestamp) {
         if !self.manual_cod_match || self.cod_hud_session {
             return;
@@ -3582,9 +3547,10 @@ impl Dashboard {
         if (now - capture.started).num_seconds() < 15 {
             return;
         }
-        let recent_traffic = self.auto_session.as_ref().is_some_and(|session| {
-            (0..12).contains(&(now - session.last_active).num_seconds())
-        });
+        let recent_traffic = self
+            .auto_session
+            .as_ref()
+            .is_some_and(|session| (0..12).contains(&(now - session.last_active).num_seconds()));
         if recent_traffic || self.candidate.is_some() || self.cod_telemetry_fresh(now) {
             return;
         }
@@ -3610,7 +3576,9 @@ impl Dashboard {
             && self.cod_ocr_latest.latency(now).is_some()
             && self.cod_ocr_latest.loss(now).is_some();
         let interval = Duration::from_secs(if hud_visible { 15 } else { 32 });
-        if self.last_idle_packet_check.is_some_and(|last| last.elapsed() < interval)
+        if self
+            .last_idle_packet_check
+            .is_some_and(|last| last.elapsed() < interval)
             || self.capture.is_some()
             || !self.auto_detect
             || !self.packet_monitor_elevated
@@ -3647,8 +3615,11 @@ impl Dashboard {
                 let startup_check = stamp.is_empty();
                 if startup_check {
                     let now = monitor::now();
-                    if !self.auto_detect || self.capture.is_some() || self.external.is_some()
-                        || self.saving.is_some() || self.cod_running != Some(true)
+                    if !self.auto_detect
+                        || self.capture.is_some()
+                        || self.external.is_some()
+                        || self.saving.is_some()
+                        || self.cod_running != Some(true)
                         || self.cod_session_phase(now).blocks_match_start()
                         || !self.profile_tracks_game_process()
                     {
@@ -3658,7 +3629,8 @@ impl Dashboard {
                     let (flow, _) = match &result {
                         Ok(result) => result,
                         Err(error) => {
-                            self.packet_monitor_status = if error.kind() == io::ErrorKind::NotFound {
+                            self.packet_monitor_status = if error.kind() == io::ErrorKind::NotFound
+                            {
                                 "No match confirmed by the traffic check.".into()
                             } else {
                                 format!("Packet Monitor: {error}")
@@ -3666,7 +3638,8 @@ impl Dashboard {
                             return;
                         }
                     };
-                    if self.auto_suppressed.as_deref() == Some(format!("{}:{}", flow.address, flow.port).as_str())
+                    if self.auto_suppressed.as_deref()
+                        == Some(format!("{}:{}", flow.address, flow.port).as_str())
                     {
                         self.packet_monitor_status = "No sustained match flow found.".into();
                         return;
@@ -3754,8 +3727,7 @@ impl Dashboard {
                             flow.address, flow.port
                         ));
                         if let Some(estimate) = rtt {
-                            self.udp_flow_rtt =
-                                Some((time, estimate.median_ms, estimate.samples));
+                            self.udp_flow_rtt = Some((time, estimate.median_ms, estimate.samples));
                         }
                         self.packet_monitor_status = format!(
                             "Capture: {}:{} · {} incoming / {} outgoing UDP packets{}",
@@ -3775,7 +3747,13 @@ impl Dashboard {
                             format!(
                                 "{} in {} seconds. Previous endpoint: {previous}.",
                                 self.packet_monitor_status,
-                                if startup_check || (self.cod_hud_session && self.packet_monitor_elevated) { packet_monitor::MATCH_CHECK_SECONDS } else { 20 }
+                                if startup_check
+                                    || (self.cod_hud_session && self.packet_monitor_elevated)
+                                {
+                                    packet_monitor::MATCH_CHECK_SECONDS
+                                } else {
+                                    20
+                                }
                             ),
                         );
                     }
@@ -3818,8 +3796,10 @@ impl Dashboard {
 
     #[cfg(windows)]
     fn can_check_match_server(&self) -> bool {
-        self.session_uses_packet_monitor() && self.capture.is_some()
-            && self.packet_monitor_request.is_none() && self.full_packet_capture.is_none()
+        self.session_uses_packet_monitor()
+            && self.capture.is_some()
+            && self.packet_monitor_request.is_none()
+            && self.full_packet_capture.is_none()
     }
 
     #[cfg(windows)]
@@ -3827,7 +3807,8 @@ impl Dashboard {
         if self.can_check_match_server() {
             if let Some(capture) = &self.capture {
                 self.request_packet_confirmation(
-                    capture.stamp.clone(), "Waiting for a match traffic sample…",
+                    capture.stamp.clone(),
+                    "Waiting for a match traffic sample…",
                 );
             }
         }
@@ -3968,7 +3949,6 @@ impl eframe::App for Dashboard {
         self.web_live.sync(self, monitor::now());
     }
 }
-
 
 fn passive_traffic(observations: &[Endpoint], target: Option<&Endpoint>, end: Timestamp) -> String {
     let Some(target) = target else {
@@ -4112,14 +4092,23 @@ fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
 }
 
 fn session_time_ago(entry: &Entry) -> String {
-    let time = entry.title.rsplit_once(" capture - ")
+    let time = entry
+        .title
+        .rsplit_once(" capture - ")
         .and_then(|(_, date)| Timestamp::parse_from_str(date, "%Y-%m-%d %H:%M %:z").ok())
-        .or_else(|| entry.stamp.as_deref().and_then(|stamp| {
-            let local = chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d_%H%M%S-%3f").ok()?;
-            chrono::TimeZone::from_local_datetime(&chrono::Local, &local).earliest().map(|time| time.fixed_offset())
-        }))
+        .or_else(|| {
+            entry.stamp.as_deref().and_then(|stamp| {
+                let local =
+                    chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d_%H%M%S-%3f").ok()?;
+                chrono::TimeZone::from_local_datetime(&chrono::Local, &local)
+                    .earliest()
+                    .map(|time| time.fixed_offset())
+            })
+        })
         .or_else(|| entry.events.first().map(|event| event.time));
-    let Some(time) = time else { return entry.title.clone() };
+    let Some(time) = time else {
+        return entry.title.clone();
+    };
     let seconds = (monitor::now() - time).num_seconds().max(0);
     match seconds {
         0..=59 => "Just now".into(),
@@ -4155,10 +4144,7 @@ pub(crate) fn session_has_replay(app: &Dashboard, entry: &Entry) -> bool {
 }
 
 fn parse_required_ipv4(value: &str, label: &str) -> Result<Ipv4Addr, String> {
-    value
-        .trim()
-        .parse()
-        .map_err(|_| format!("Invalid {label}"))
+    value.trim().parse().map_err(|_| format!("Invalid {label}"))
 }
 
 fn parse_optional_ipv4(value: &str, label: &str) -> Result<Option<Ipv4Addr>, String> {
@@ -4201,4 +4187,3 @@ fn session_outcome(entry: &Entry) -> (&'static str, Color32) {
         _ => ("Outcome unreported", MUTED),
     }
 }
-

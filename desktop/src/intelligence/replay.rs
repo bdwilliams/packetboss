@@ -47,15 +47,6 @@ impl OverlayPreset {
             Self::Full => "full",
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Minimal => "Minimal",
-            Self::Network => "Network",
-            Self::System => "System",
-            Self::Full => "Full diagnostics",
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -134,9 +125,7 @@ impl TelemetryRing {
     }
 
     pub fn push(&mut self, mut sample: TelemetrySample) {
-        let origin = *self
-            .mono_origin
-            .get_or_insert_with(std::time::Instant::now);
+        let origin = *self.mono_origin.get_or_insert_with(std::time::Instant::now);
         sample.t_mono_ms = origin.elapsed().as_millis() as u64;
         self.samples.push_back(sample);
         let cutoff = self
@@ -144,16 +133,17 @@ impl TelemetryRing {
             .back()
             .map(|s| s.t_mono_ms.saturating_sub(self.capacity_ms))
             .unwrap_or(0);
-        while self
-            .samples
-            .front()
-            .is_some_and(|s| s.t_mono_ms < cutoff)
-        {
+        while self.samples.front().is_some_and(|s| s.t_mono_ms < cutoff) {
             self.samples.pop_front();
         }
     }
 
-    pub fn slice_around(&self, center_mono_ms: u64, pre: Duration, post: Duration) -> Vec<TelemetrySample> {
+    pub fn slice_around(
+        &self,
+        center_mono_ms: u64,
+        pre: Duration,
+        post: Duration,
+    ) -> Vec<TelemetrySample> {
         let start = center_mono_ms.saturating_sub(pre.as_millis() as u64);
         let end = center_mono_ms.saturating_add(post.as_millis() as u64);
         self.samples
@@ -167,6 +157,7 @@ impl TelemetryRing {
         self.samples.back().map(|s| s.t_mono_ms)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.samples.len()
     }
@@ -236,14 +227,12 @@ impl CaptureBackend for NullCaptureBackend {
 
     fn start_rolling(&mut self, _settings: &VideoSettings) -> Result<(), String> {
         self.health.rolling = false;
-        self.health.last_error = Some(
-            if super::ffmpeg_capture::find_ffmpeg().is_none() {
-                "FFmpeg is not installed (or not on PATH). Install FFmpeg, then restart PacketBoss."
-                    .into()
-            } else {
-                "Gameplay capture backend unavailable.".into()
-            },
-        );
+        self.health.last_error = Some(if super::ffmpeg_capture::find_ffmpeg().is_none() {
+            "FFmpeg is not installed (or not on PATH). Install FFmpeg, then restart PacketBoss."
+                .into()
+        } else {
+            "Gameplay capture backend unavailable.".into()
+        });
         Err(self.health.last_error.clone().unwrap())
     }
 
@@ -282,7 +271,6 @@ pub struct ReplayController {
     /// Manual test run outside a live match (Settings/Live "Test capture").
     pub test_capture: bool,
     capture: Box<dyn CaptureBackend>,
-    hotkey_armed: bool,
 }
 
 impl Default for ReplayController {
@@ -297,7 +285,6 @@ impl Default for ReplayController {
             user_paused_capture: false,
             test_capture: false,
             capture: Box::new(NullCaptureBackend::default()),
-            hotkey_armed: true,
         }
     }
 }
@@ -315,14 +302,12 @@ impl ReplayController {
             config,
             ring,
             capture,
-            hotkey_armed: true,
             ..Self::default()
         }
     }
 
     pub fn ensure_backend(&mut self) {
-        if self.capture.name() == "null"
-            && super::ffmpeg_capture::FfmpegCaptureBackend::available()
+        if self.capture.name() == "null" && super::ffmpeg_capture::FfmpegCaptureBackend::available()
         {
             self.capture = Box::new(super::ffmpeg_capture::FfmpegCaptureBackend::default());
         }
@@ -480,7 +465,8 @@ impl ReplayController {
             .ring
             .slice_around(mono, self.config.pre_event, Duration::from_secs(0));
         // Post-event samples continue via pending_post_until; start with pre buffer.
-        self.pending_post_until = Some(now + chrono::Duration::from_std(self.config.post_event).unwrap_or_default());
+        self.pending_post_until =
+            Some(now + chrono::Duration::from_std(self.config.post_event).unwrap_or_default());
 
         let id = format!("replay-{}", now.format("%Y%m%d-%H%M%S-%3f"));
         let dir = workspace
@@ -526,11 +512,10 @@ impl ReplayController {
         let _ = self.save_index(workspace);
 
         if self.config.video_enabled && self.capture.health().rolling {
-            if let Ok(path) = self.capture.save_clip(
-                self.config.pre_event,
-                Duration::from_secs(0),
-                &dir,
-            ) {
+            if let Ok(path) =
+                self.capture
+                    .save_clip(self.config.pre_event, Duration::from_secs(0), &dir)
+            {
                 let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                 if bytes > 0 {
                     meta.has_video = true;
@@ -592,10 +577,6 @@ impl ReplayController {
         }
         self.last_auto_clip = Some(now);
         Some(self.bookmark(now, incident, workspace))
-    }
-
-    pub fn find_clip(&self, id: &str) -> Option<&ReplayClipMeta> {
-        self.clips.iter().find(|c| c.id == id)
     }
 
     pub fn clips_for_session(&self, stamp: &str) -> Vec<&ReplayClipMeta> {
@@ -675,17 +656,13 @@ mod tests {
     fn null_backend_does_not_fabricate_video() {
         let mut backend = NullCaptureBackend::default();
         assert!(!backend.encoder_available());
-        assert!(backend
-            .start_rolling(&VideoSettings::default())
-            .is_err());
+        assert!(backend.start_rolling(&VideoSettings::default()).is_err());
     }
 
     #[test]
     fn bookmark_writes_telemetry_without_video() {
-        let dir = std::env::temp_dir().join(format!(
-            "packetboss-replay-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("packetboss-replay-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut ctrl = ReplayController::new(ReplayConfig::default());
@@ -736,20 +713,22 @@ mod tests {
         };
         let bundle = ctrl.bookmark(stamp(), &incident, &dir).unwrap();
         assert!(!bundle.meta.has_video);
-        assert!(PathBuf::from(&bundle.meta.path).join("telemetry.json").is_file());
+        assert!(PathBuf::from(&bundle.meta.path)
+            .join("telemetry.json")
+            .is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn auto_clip_fires_on_warning_when_enabled() {
-        let dir = std::env::temp_dir().join(format!(
-            "packetboss-replay-auto-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("packetboss-replay-auto-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut cfg = ReplayConfig::default();
-        cfg.auto_record_warnings = true;
+        let cfg = ReplayConfig {
+            auto_record_warnings: true,
+            ..ReplayConfig::default()
+        };
         let mut ctrl = ReplayController::new(cfg);
         let incident = Incident {
             id: "inc-warn".into(),

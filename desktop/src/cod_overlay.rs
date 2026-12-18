@@ -154,20 +154,26 @@ fn parse_vram_token(raw: &str) -> (Option<f64>, Option<f64>) {
     }
     let lower = text.to_ascii_lowercase();
     if let Some(num) = lower.strip_suffix('%') {
-        let pct = num.replace(',', ".").parse::<f64>().ok()
+        let pct = num
+            .replace(',', ".")
+            .parse::<f64>()
+            .ok()
             .filter(|v| (0.0..=100.0).contains(v));
         return (pct, None);
     }
-    if let Some(num) = lower
-        .strip_suffix("gb")
-        .or_else(|| lower.strip_suffix('g'))
-    {
-        let gb = num.replace(',', ".").parse::<f64>().ok()
+    if let Some(num) = lower.strip_suffix("gb").or_else(|| lower.strip_suffix('g')) {
+        let gb = num
+            .replace(',', ".")
+            .parse::<f64>()
+            .ok()
             .filter(|v| (0.0..=64.0).contains(v));
         return (None, gb.map(|v| v * 1024.0));
     }
     // Bare number → treat as percent (older/partial OCR).
-    let pct = text.replace(',', ".").parse::<f64>().ok()
+    let pct = text
+        .replace(',', ".")
+        .parse::<f64>()
+        .ok()
         .filter(|v| (0.0..=100.0).contains(v));
     (pct, None)
 }

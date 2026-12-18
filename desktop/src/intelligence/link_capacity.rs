@@ -64,16 +64,37 @@ fn storage_path(workspace: &Path) -> PathBuf {
     workspace.join("work/packetboss-link-capacity.json")
 }
 
-/// Blocking download (+ optional upload) speed sample. Call from a worker thread.
-pub fn run_speedtest() -> Result<LinkCapacityBaseline, String> {
-    let download_bps = measure_download(DOWNLOAD_BYTES)?;
+#[derive(Clone, Debug)]
+pub enum SpeedtestUpdate {
+    Progress { pct: u8, status: String },
+    Done(Result<LinkCapacityBaseline, String>),
+}
+
+/// Blocking download (+ optional upload) speed sample with stage progress updates.
+pub fn run_speedtest_with_progress(tx: &std::sync::mpsc::Sender<SpeedtestUpdate>) {
+    let _ = tx.send(SpeedtestUpdate::Progress {
+        pct: 15,
+        status: "Testing download (20 MB)…".into(),
+    });
+    let download_bps = match measure_download(DOWNLOAD_BYTES) {
+        Ok(bps) => bps,
+        Err(err) => {
+            let _ = tx.send(SpeedtestUpdate::Done(Err(err)));
+            return;
+        }
+    };
     let download_mbps = bytes_per_sec_to_mbps(download_bps);
     if download_mbps < 0.5 {
-        return Err(format!(
+        let _ = tx.send(SpeedtestUpdate::Done(Err(format!(
             "Speedtest download looked broken ({download_mbps:.2} Mbps). Check internet and try again."
-        ));
+        ))));
+        return;
     }
 
+    let _ = tx.send(SpeedtestUpdate::Progress {
+        pct: 65,
+        status: format!("Download {download_mbps:.0} Mbps · testing upload (8 MB)…"),
+    });
     let upload_mbps = measure_upload(UPLOAD_BYTES)
         .ok()
         .map(bytes_per_sec_to_mbps)
@@ -84,17 +105,23 @@ pub fn run_speedtest() -> Result<LinkCapacityBaseline, String> {
         .unwrap_or_default()
         .as_secs() as i64;
 
-    Ok(LinkCapacityBaseline {
+    let _ = tx.send(SpeedtestUpdate::Done(Ok(LinkCapacityBaseline {
         download_mbps,
         upload_mbps,
         measured_at,
         source: "cloudflare".into(),
-    })
+    })));
 }
 
 fn measure_download(bytes: u64) -> Result<f64, String> {
     let url = format!("{DOWNLOAD_URL}?bytes={bytes}");
-    let output = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd
         .args([
             "-fsSL",
             "--max-time",

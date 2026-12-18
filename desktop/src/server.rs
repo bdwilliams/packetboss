@@ -113,7 +113,7 @@ pub fn latency_grade(mut replies: Vec<f64>) -> Option<(&'static str, f64, usize)
     }
     replies.sort_by(f64::total_cmp);
     let middle = replies.len() / 2;
-    let median = if replies.len() % 2 == 0 {
+    let median = if replies.len().is_multiple_of(2) {
         (replies[middle - 1] + replies[middle]) / 2.0
     } else {
         replies[middle]

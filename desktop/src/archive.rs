@@ -359,7 +359,10 @@ pub fn update_legacy_dashboard(root: &Path) -> Option<String> {
     // Optional legacy HTML builder. If Node is missing (common after Codex runtime
     // moves), stay quiet — the native Live UI already has the session.
     let node = resolve_node(root)?;
-    let output = monitor::quiet(&node).current_dir(root).arg(&builder).output();
+    let output = monitor::quiet(&node)
+        .current_dir(root)
+        .arg(&builder)
+        .output();
     Some(match output {
         Ok(output) if output.status.success() => "HTML dashboard updated.".into(),
         Ok(output) => {
@@ -421,7 +424,10 @@ pub fn compare_same_server(entries: &[Entry], endpoint: &str) -> SameServerCompa
     let mut clears = 0usize;
     let mut unknown = 0usize;
     let mut total_loss_events = 0usize;
-    for entry in entries.iter().filter(|entry| entry.endpoint.as_deref() == Some(endpoint)) {
+    for entry in entries
+        .iter()
+        .filter(|entry| entry.endpoint.as_deref() == Some(endpoint))
+    {
         let outcome = match entry.outcome.as_deref() {
             Some("spike") => {
                 spikes += 1;
@@ -526,7 +532,9 @@ pub fn isp_report_markdown(entries: &[Entry]) -> String {
             .collect();
         if timeline.is_empty() {
             text.push_str("### Notable moments\n\n");
-            text.push_str("No game-reported loss or probe-loss events were recorded in this session.\n\n");
+            text.push_str(
+                "No game-reported loss or probe-loss events were recorded in this session.\n\n",
+            );
         } else {
             text.push_str("### Notable moments (game vs path)\n\n");
             for event in timeline {
@@ -643,7 +651,10 @@ fn timeline_event_kind(event: &Event) -> &'static str {
 }
 
 /// Downsampled in-game OCR samples for the session scrubber (loss spikes preferred).
-pub fn capture_game_telemetry(root: &Path, stamp: &str) -> Vec<(Timestamp, Option<f64>, Option<f64>)> {
+pub fn capture_game_telemetry(
+    root: &Path,
+    stamp: &str,
+) -> Vec<(Timestamp, Option<f64>, Option<f64>)> {
     let path = root
         .join("outputs")
         .join(format!("PacketBoss Call of Duty Telemetry - {stamp}.csv"));
@@ -942,7 +953,10 @@ mod tests {
         };
         let review = session_review(&entry);
         assert_eq!(review["duration"], "9m 13s");
-        assert_eq!(review["headline"], "Path probe bursts; game HUD stayed clean");
+        assert_eq!(
+            review["headline"],
+            "Path probe bursts; game HUD stayed clean"
+        );
         assert_eq!(review["probe_loss_events"], 1);
         assert_eq!(review["ended"], "Match ended");
         assert_eq!(review["timeline"][1]["offset_secs"], 300);

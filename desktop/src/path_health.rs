@@ -103,7 +103,7 @@ pub fn load(workspace: &Path) -> Vec<Incident> {
     };
     BufReader::new(file)
         .lines()
-        .filter_map(|line| line.ok())
+        .map_while(Result::ok)
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str(&line).ok())
         .collect()
@@ -251,7 +251,10 @@ pub fn isp_report_markdown(
         &incidents,
         retention_days,
         window_label(window, retention_days),
-        cadence.get("headline").and_then(Value::as_str).unwrap_or("—"),
+        cadence
+            .get("headline")
+            .and_then(Value::as_str)
+            .unwrap_or("—"),
         cadence
             .get("median_gap_label")
             .and_then(Value::as_str)
@@ -432,7 +435,10 @@ fn cadence_label(median_gap: Option<i64>, count: usize) -> String {
     }
     match median_gap {
         Some(seconds) if seconds > 0 => {
-            format!("About every {} between incidents.", duration_label(Some(seconds)).unwrap_or_else(|| format!("{seconds}s")))
+            format!(
+                "About every {} between incidents.",
+                duration_label(Some(seconds)).unwrap_or_else(|| format!("{seconds}s"))
+            )
         }
         _ => format!("{count} path incidents in this window."),
     }

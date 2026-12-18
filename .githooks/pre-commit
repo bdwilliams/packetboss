@@ -1,0 +1,22 @@
+#!/bin/sh
+# Lint gate for PacketBoss. Enable once per clone:
+#   git config core.hooksPath .githooks
+# Bypass in an emergency with: git commit --no-verify
+
+if ! git diff --cached --name-only | grep -q '^desktop/'; then
+    exit 0
+fi
+
+manifest="$(git rev-parse --show-toplevel)/desktop/Cargo.toml"
+
+echo "pre-commit: cargo fmt --check"
+if ! cargo fmt --manifest-path "$manifest" -- --check; then
+    echo "pre-commit: run 'cargo fmt --manifest-path desktop/Cargo.toml' and re-stage." >&2
+    exit 1
+fi
+
+echo "pre-commit: cargo clippy -D warnings"
+if ! cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D warnings; then
+    echo "pre-commit: fix clippy findings before committing." >&2
+    exit 1
+fi
