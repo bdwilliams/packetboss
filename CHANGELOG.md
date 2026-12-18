@@ -4,6 +4,7 @@
 
 - Remember an approved administrator launch in a Windows task, so later opens start elevated without another prompt.
 - Compact Live layout for short windows: tighter cards and path rows, drop the path-table heading, and hide Server history until it has enough matches.
+- Redesign Live around `design/live-experience.jpg`: session status bar, 2-column hero diagnosis card, 4-up KPI cards with inline sparklines, 5-lane synchronized Experience Timeline, 5-up subsystem health cards, Network Path + Experience Summary row, and a slim footer status bar.
 - Live puts the path table and the 3-minute chart side by side (stacked on narrow windows), moves the status chips into the session header, and keeps the diagnosis banner to one line on short windows (hover for full text).
 - Bring back a Live “last 3 minutes” chart under the path table: real-time game-reported ping alongside server, router, and public probe RTT, with an auto-scaling axis.
 - PacketBoss Checks no longer copies the game’s OCR ping when the server ignores direct probes; it shows “—” and says no independent RTT is available.
