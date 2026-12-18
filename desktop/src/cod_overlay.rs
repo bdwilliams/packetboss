@@ -136,12 +136,22 @@ impl Reading {
                 .filter(|value| (0.0..=max).contains(value))
         };
         let (vram_pct, vram_used_mb) = parse_vram_token(vram);
+        let loss = number(loss, 100.0).filter(|value| {
+            // Unlabeled top-row OCR fallback can pick up "VRAM USAGE 36%" as packet loss.
+            !(vram_pct.is_some_and(|vram| (value - vram).abs() < 0.01 && *value >= 20.0))
+        });
+        let fps = number(fps, 1000.0)
+            // CoD never shows sub-20 FPS in menus or matches; lower OCR reads are other HUD fields.
+            .filter(|value| *value >= 20.0)
+            // Reject when OCR grabbed the adjacent VRAM % as FPS.
+            .filter(|value| {
+                !vram_pct.is_some_and(|vram| (value - vram).abs() < 0.01 && *value < 60.0)
+            });
         Some(Self::Sample(Sample {
             time,
             latency: number(latency, 9999.0),
-            loss: number(loss, 100.0),
-            // CoD never shows sub-20 FPS in menus or matches; lower OCR reads are other HUD fields.
-            fps: number(fps, 1000.0).filter(|value| *value >= 20.0),
+            loss,
+            fps,
             vram_pct,
             vram_used_mb,
         }))
