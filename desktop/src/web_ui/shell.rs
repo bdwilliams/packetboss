@@ -261,6 +261,7 @@ fn html_response(body: &'static str) -> Response<std::borrow::Cow<'static, [u8]>
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
         .header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; media-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'",
@@ -276,6 +277,7 @@ fn bytes_response(
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", content_type)
+        .header("Cache-Control", "no-store")
         .body(std::borrow::Cow::Borrowed(body))
         .unwrap_or_else(|_| empty_404())
 }

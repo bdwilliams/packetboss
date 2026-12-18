@@ -219,6 +219,7 @@ pub struct ChartPayload {
     pub router_rtt: Vec<[f64; 2]>,
     pub public_rtt: Vec<[f64; 2]>,
     pub server_rtt: Vec<[f64; 2]>,
+    pub game_ping: Vec<[f64; 2]>,
     pub game_loss: Vec<[f64; 2]>,
 }
 
@@ -688,9 +689,15 @@ fn packetboss_checks(app: &Dashboard, now: Timestamp, match_active: bool) -> Pac
         .find(|s| (0..=20).contains(&(now - s.time).num_seconds()))
         .map(|s| seconds_ago(now, s.time))
         .unwrap_or_else(|| "—".into());
+    let primary = probe_latency_display(app, now);
+    let subtitle = match probe_latency_source(app, now) {
+        _ if primary == "—" => "Server ignores direct probes · no independent RTT".to_string(),
+        Some(source) => format!("{source} · {probe_ago}"),
+        None => format!("Direct server probe · {probe_ago}"),
+    };
     PacketbossChecks {
-        subtitle: format!("Direct server probe · {probe_ago}"),
-        primary: probe_latency_display(app, now),
+        subtitle,
+        primary,
         primary_label: "Probe latency (RTT)".into(),
         secondary: server_probe_loss(app, now),
         secondary_label: "Probe loss".into(),
@@ -739,7 +746,7 @@ pub(super) fn path_rows(app: &Dashboard, now: Timestamp, match_active: bool) -> 
 
 fn chart_payload(app: &Dashboard, now: Timestamp, match_active: bool) -> ChartPayload {
     let start = now - chrono::Duration::seconds(180);
-    let bucket_seconds = 15_i64;
+    let bucket_seconds = 5_i64;
     let mut buckets: std::collections::BTreeMap<i64, Vec<&monitor::Probe>> =
         std::collections::BTreeMap::new();
     for probe in app
@@ -788,6 +795,12 @@ fn chart_payload(app: &Dashboard, now: Timestamp, match_active: bool) -> ChartPa
             ]
         })
         .collect();
+    let game_ping: Vec<[f64; 2]> = app
+        .game_ping_history()
+        .iter()
+        .filter(|(t, _)| *t >= start && *t <= now)
+        .map(|(t, ms)| [(*t - start).num_milliseconds() as f64 / 1000.0, *ms])
+        .collect();
     let game_loss: Vec<[f64; 2]> = app
         .notes
         .iter()
@@ -811,6 +824,7 @@ fn chart_payload(app: &Dashboard, now: Timestamp, match_active: bool) -> ChartPa
         router_rtt,
         public_rtt,
         server_rtt,
+        game_ping,
         game_loss,
     }
 }
@@ -1187,14 +1201,20 @@ fn probe_latency_display(app: &Dashboard, now: Timestamp) -> String {
     match sample.and_then(|s| s.ms) {
         Some(ms) => format!("{ms:.0} ms"),
         None => {
-            let (text, _) = app.server_latency_primary(now);
-            if text.ends_with(" ms") && text.len() <= 12 {
+            let (text, source) = app.server_latency_primary(now);
+            // Never echo Game Reports here; this card is independent measurement only.
+            if text.ends_with(" ms") && text.len() <= 12 && !source.starts_with("Game overlay") {
                 text
             } else {
                 "—".into()
             }
         }
     }
+}
+
+fn probe_latency_source(app: &Dashboard, now: Timestamp) -> Option<&'static str> {
+    let (text, source) = app.server_latency_primary(now);
+    (text.ends_with(" ms") && !source.starts_with("Game overlay")).then_some(source)
 }
 
 fn server_probe_loss(app: &Dashboard, now: Timestamp) -> String {

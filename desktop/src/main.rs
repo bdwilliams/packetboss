@@ -128,6 +128,31 @@ fn main() -> eframe::Result {
     )
 }
 
+fn place_secondary_viewport(ctx: &egui::Context) {
+    #[cfg(windows)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let Some(place) = window_placement::secondary_inner() else {
+                return;
+            };
+            let ppp = ctx.pixels_per_point().max(1.0);
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                place.x as f32 / ppp,
+                place.y as f32 / ppp,
+            )));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                place.width as f32 / ppp,
+                place.height as f32 / ppp,
+            )));
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ctx;
+    }
+}
+
 fn window_title() -> String {
     #[cfg(windows)]
     {
@@ -246,6 +271,8 @@ struct Dashboard {
     endpoint_source: String,
     endpoint_override: Option<Endpoint>,
     match_ping_ms: VecDeque<f64>,
+    /// Timestamped game-reported ping for the Live chart (last few minutes).
+    game_ping_history: VecDeque<(Timestamp, f64)>,
     debug_logging: bool,
     #[cfg(windows)]
     packet_monitor_request:
@@ -542,6 +569,7 @@ impl Dashboard {
             endpoint_source: String::new(),
             endpoint_override: None,
             match_ping_ms: VecDeque::new(),
+            game_ping_history: VecDeque::new(),
             debug_logging,
             #[cfg(windows)]
             packet_monitor_request: None,
@@ -2182,6 +2210,26 @@ impl Dashboard {
         }
     }
 
+    pub(crate) fn game_ping_history(&self) -> &VecDeque<(Timestamp, f64)> {
+        &self.game_ping_history
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn record_game_ping_sample(&mut self, time: Timestamp, ms: f64) {
+        if !(0.0..=9_999.0).contains(&ms) {
+            return;
+        }
+        self.game_ping_history.push_back((time, ms));
+        let cutoff = time - chrono::Duration::seconds(200);
+        while self
+            .game_ping_history
+            .front()
+            .is_some_and(|(t, _)| *t < cutoff)
+        {
+            self.game_ping_history.pop_front();
+        }
+    }
+
     #[cfg(windows)]
     fn request_packet_confirmation(&mut self, stamp: String, status: &str) {
         let folder = std::env::temp_dir().join(format!(
@@ -3188,10 +3236,14 @@ impl Dashboard {
     #[cfg(windows)]
     fn record_cod_overlay(&mut self, sample: cod_overlay::Sample) {
         self.cod_ocr_latest.update(sample);
-        if let Some(ms) = sample.latency.filter(|_| {
-            self.capture.is_some() && self.cod_pre_match_phase(sample.time).is_none()
-        }) {
-            self.record_match_ping(ms);
+        if let Some(ms) = sample
+            .latency
+            .filter(|_| self.cod_pre_match_phase(sample.time).is_none())
+        {
+            self.record_game_ping_sample(sample.time, ms);
+            if self.capture.is_some() {
+                self.record_match_ping(ms);
+            }
         }
         // Accumulate HUD sustain from ping/loss. During join-in, either metric is
         // enough so a partial OCR read can still arm auto-start without admin PM.
@@ -3848,6 +3900,7 @@ impl eframe::App for Dashboard {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        place_secondary_viewport(ctx);
         if self.pin_pending {
             self.pin_pending = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pin {

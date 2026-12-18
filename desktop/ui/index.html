@@ -8,7 +8,7 @@
 </head>
 <body>
   <div class="app">
-    <aside class="sidebar" id="sidebar">
+    <header class="topbar">
       <div class="brand">
         <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
           <rect x="0" y="14" width="7" height="11" rx="2" fill="currentColor" />
@@ -17,7 +17,7 @@
         </svg>
         <span class="brand-name">PacketBoss</span>
       </div>
-      <nav class="nav" id="sidebar-nav">
+      <nav class="nav" id="sidebar-nav" aria-label="Sections">
         <button type="button" class="nav-item active" data-nav="live" aria-label="Live" title="Live">
           <svg class="nav-icon" viewBox="0 0 18 18" aria-hidden="true">
             <path d="M2 10 L6 10 L7.5 4 L10.5 12 L12 7 L16 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
@@ -46,49 +46,19 @@
           <span class="nav-label">Settings</span>
         </button>
       </nav>
-      <button type="button" class="sidebar-toggle" id="sidebar-toggle" title="Expand sidebar" aria-label="Expand sidebar" aria-controls="sidebar-nav" aria-expanded="false">
-        <svg viewBox="0 0 18 18" aria-hidden="true">
-          <path d="M11 4 L6 9 L11 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-        <span class="nav-label">Collapse sidebar</span>
-      </button>
-    </aside>
+      <div class="topbar-actions" id="topbar-actions">
+        <button type="button" class="btn primary" id="btn-confirm" hidden>I’m in a match</button>
+        <button type="button" class="btn outline" id="btn-finish" hidden>Finish session</button>
+        <button type="button" class="btn outline" id="btn-save-replay" title="Save replay bookmark">Save Replay</button>
+        <button type="button" class="btn outline" id="btn-details">Session details</button>
+      </div>
+    </header>
     <main class="main">
       <div class="app-message" id="app-message" role="status" hidden>
         <p class="app-message-text" id="app-message-text"></p>
         <button type="button" class="app-message-dismiss" id="btn-dismiss-message" title="Dismiss" aria-label="Dismiss message">×</button>
       </div>
       <div class="live-content" id="web-live">
-      <header class="page-header">
-        <div class="header-left">
-          <h1>LIVE SESSION</h1>
-          <div class="status-row">
-            <span class="status-pill" id="status-pill">
-              <span class="status-dot" id="status-dot"></span>
-              <span id="status-label">STANDBY</span>
-            </span>
-            <span class="monitoring-pill" id="monitoring-pill" hidden>
-              <span class="monitoring-dot" aria-hidden="true"></span>
-              <span id="monitoring-label">NETWORK MONITORING ACTIVE</span>
-            </span>
-            <span class="recording" id="recording" hidden></span>
-            <span class="capture-pill" id="capture-pill" hidden>
-              <span class="capture-dot" aria-hidden="true"></span>
-              <span id="capture-label">FFMPEG CAPTURE</span>
-              <button type="button" class="capture-stop" id="btn-stop-capture" hidden>Stop</button>
-              <button type="button" class="capture-stop" id="btn-resume-capture" hidden>Resume</button>
-            </span>
-          </div>
-        </div>
-        <div class="header-actions">
-          <button type="button" class="btn outline" id="btn-save-replay" title="Save replay bookmark">Save Replay</button>
-          <button type="button" class="btn outline" id="btn-test-capture" hidden title="Start an FFmpeg capture test without a match">Test capture</button>
-          <span class="hotkey-hint" id="hotkey-hint" hidden></span>
-          <button type="button" class="btn outline" id="btn-details">Full session details</button>
-          <button type="button" class="btn primary" id="btn-confirm" hidden>I’m in a match</button>
-          <button type="button" class="btn outline" id="btn-finish" hidden>Finish session</button>
-        </div>
-      </header>
       <div class="dashboard-alerts" id="dashboard-alerts">
         <div class="standby-banner" id="standby-banner" hidden>
           <span class="standby-kicker">STANDBY</span>
@@ -105,15 +75,21 @@
             <button type="button" class="btn outline" data-bad-cmd="dismiss">Dismiss</button>
           </div>
         </div>
-        <button type="button" class="event-banner is-idle" id="event-banner">
-          <span class="event-kicker" id="event-kicker">STATUS</span>
-          <span class="event-sep" aria-hidden="true">|</span>
-          <span class="event-badge" id="event-badge">CLEAR</span>
-          <p class="event-body" id="event-body">No active diagnosis</p>
+        <button type="button" class="event-banner hero-diagnosis is-idle" id="event-banner">
+          <div class="hero-diag-left">
+            <span class="event-kicker" id="event-kicker">STATUS</span>
+            <span class="event-badge" id="event-badge">CLEAR</span>
+          </div>
+          <div class="hero-diag-right">
+            <div class="hero-diag-meta">
+              <span class="hero-diag-cause" id="event-cause">No active diagnosis</span>
+              <span class="hero-diag-conf" id="event-conf" hidden></span>
+            </div>
+            <p class="event-body" id="event-body">Monitoring network and system health</p>
+          </div>
         </button>
         <div class="event-evidence" id="event-evidence" hidden></div>
       </div>
-      <div class="health-row" id="health-row" aria-label="System status"></div>
       <p class="detection-status" id="detection-status" hidden></p>
 
       <section class="setup-wizard" id="path-setup" hidden>
@@ -161,92 +137,181 @@
         <p class="setup-status" id="setup-status" role="status" hidden></p>
       </section>
 
-      <section class="system-health" id="system-health" aria-label="System health" hidden>
-        <div class="system-health-item" data-metric="fps">
-          <span class="system-health-label">FPS</span>
-          <span class="system-health-value" id="sys-fps">—</span>
+      <div class="live-stage" id="live-stage">
+      <!-- 4-up KPI Row with inline sparklines -->
+      <section class="kpi-grid" id="live-metrics" aria-label="Key metrics">
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <div class="kpi-value" id="sys-fps">—</div>
+            <div class="kpi-label">FPS · Current</div>
+          </div>
+          <canvas class="kpi-spark" id="spark-fps" width="120" height="32" aria-hidden="true"></canvas>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <div class="kpi-value" id="sys-frame-time">—</div>
+            <div class="kpi-label">Frame Time</div>
+          </div>
+          <canvas class="kpi-spark" id="spark-ft" width="120" height="32" aria-hidden="true"></canvas>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <div class="kpi-value" id="game-latency">—</div>
+            <div class="kpi-meta-inline">
+              <span class="kpi-label" id="game-latency-label">Game Latency</span>
+              <span class="metric-avg" id="game-latency-avg" hidden></span>
+              <span class="metric-baseline" id="game-latency-baseline" hidden></span>
+            </div>
+          </div>
+          <canvas class="kpi-spark" id="spark-ping" width="120" height="32" aria-hidden="true"></canvas>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <div class="kpi-value" id="game-loss">—</div>
+            <div class="kpi-meta-inline">
+              <span class="kpi-label" id="game-loss-label">Packet Loss</span>
+              <span class="metric-baseline" id="game-loss-baseline" hidden></span>
+            </div>
+          </div>
+          <canvas class="kpi-spark" id="spark-loss" width="120" height="32" aria-hidden="true"></canvas>
+        </article>
+      </section>
+
+      <!-- Experience Timeline (stacked multi-lane synchronized chart) -->
+      <section class="card timeline-card" id="chart-section" hidden>
+        <div class="timeline-head">
+          <div>
+            <h2 class="timeline-title" id="chart-title">Experience Timeline</h2>
+            <p class="timeline-sub">Synchronized frame time, GPU/CPU, game latency, and packet loss · last 3 minutes</p>
+          </div>
+          <div class="timeline-pills" aria-hidden="true">
+            <span class="timeline-pill active">3m live</span>
+          </div>
         </div>
-        <div class="system-health-item" data-metric="frame_time">
-          <span class="system-health-label">FRAME TIME</span>
-          <span class="system-health-value" id="sys-frame-time">—</span>
+        <div class="chart-canvas-wrap timeline-wrap">
+          <canvas id="chart" width="900" height="240" role="img" aria-label="Experience timeline chart"></canvas>
         </div>
-        <div class="system-health-item" data-metric="cpu">
-          <span class="system-health-label">CPU</span>
-          <span class="system-health-value" id="sys-cpu">—</span>
-        </div>
-        <div class="system-health-item" data-metric="gpu">
-          <span class="system-health-label">GPU</span>
-          <span class="system-health-value" id="sys-gpu">—</span>
-        </div>
-        <div class="system-health-item" data-metric="vram">
-          <span class="system-health-label">VRAM</span>
-          <span class="system-health-value" id="sys-vram">—</span>
-        </div>
-        <div class="system-health-item" data-metric="ram">
-          <span class="system-health-label">RAM</span>
-          <span class="system-health-value" id="sys-ram">—</span>
-        </div>
-        <div class="system-health-item" data-metric="ssd">
-          <span class="system-health-label">SSD</span>
-          <span class="system-health-value" id="sys-ssd">—</span>
-        </div>
+      </section>
+
+      <!-- 5-up Subsystem Health Cards -->
+      <section class="subsystem-grid" id="system-health" aria-label="Subsystem health">
+        <article class="sub-card" id="sub-gpu">
+          <div class="sub-head">
+            <span class="sub-name">GPU</span>
+            <span class="sub-badge" id="badge-gpu">—</span>
+          </div>
+          <div class="sub-metrics">
+            <div class="sub-m"><strong id="sys-gpu">—</strong><span>Utilization</span></div>
+            <div class="sub-m"><strong id="sys-vram">—</strong><span>VRAM</span></div>
+          </div>
+          <div class="sub-bar"><i id="bar-gpu" style="width:0%"></i></div>
+        </article>
+        <article class="sub-card" id="sub-cpu">
+          <div class="sub-head">
+            <span class="sub-name">CPU</span>
+            <span class="sub-badge" id="badge-cpu">—</span>
+          </div>
+          <div class="sub-metrics">
+            <div class="sub-m"><strong id="sys-cpu">—</strong><span>Utilization</span></div>
+          </div>
+          <div class="sub-bar"><i id="bar-cpu" style="width:0%"></i></div>
+        </article>
+        <article class="sub-card" id="sub-ram">
+          <div class="sub-head">
+            <span class="sub-name">Memory</span>
+            <span class="sub-badge" id="badge-ram">—</span>
+          </div>
+          <div class="sub-metrics">
+            <div class="sub-m"><strong id="sys-ram">—</strong><span>RAM Used</span></div>
+          </div>
+          <div class="sub-bar"><i id="bar-ram" style="width:0%"></i></div>
+        </article>
+        <article class="sub-card" id="sub-ssd">
+          <div class="sub-head">
+            <span class="sub-name">Storage</span>
+            <span class="sub-badge" id="badge-ssd">—</span>
+          </div>
+          <div class="sub-metrics">
+            <div class="sub-m"><strong id="sys-ssd">—</strong><span>Disk Active</span></div>
+          </div>
+          <div class="sub-bar"><i id="bar-ssd" style="width:0%"></i></div>
+        </article>
+        <article class="sub-card" id="sub-net">
+          <div class="sub-head">
+            <span class="sub-name">Network</span>
+            <span class="sub-badge" id="badge-net">—</span>
+          </div>
+          <div class="sub-metrics">
+            <div class="sub-m"><strong id="check-primary">—</strong><span id="check-primary-label">Probe RTT</span></div>
+            <div class="sub-m"><strong id="check-secondary">—</strong><span id="check-secondary-label">Probe Loss</span></div>
+          </div>
+          <div class="sub-bar"><i id="bar-net" style="width:0%"></i></div>
+        </article>
       </section>
       <p class="system-health-detail" id="system-health-detail" hidden></p>
 
-      <div class="live-stage">
-      <section class="metric-grid" id="live-metrics">
-        <article class="card">
-          <h2 class="card-title">GAME REPORTS</h2>
-          <p class="card-sub" id="game-sub"></p>
-          <div class="metric-pair">
-            <div class="metric">
-              <div class="metric-value" id="game-latency">—</div>
-              <div class="metric-meta">
-                <div class="metric-label" id="game-latency-label">Ping</div>
-                <div class="metric-avg" id="game-latency-avg" hidden></div>
-                <div class="metric-baseline" id="game-latency-baseline" hidden></div>
-              </div>
-            </div>
-            <div class="metric">
-              <div class="metric-value" id="game-loss">—</div>
-              <div class="metric-label" id="game-loss-label">Packet loss</div>
-              <div class="metric-baseline" id="game-loss-baseline" hidden></div>
-            </div>
+      <!-- Bottom 2-column Row: Network Path + Session/Probe Summary -->
+      <div class="bottom-two-col">
+        <section class="card path-section" id="path-section">
+          <div class="panel-head">
+            <h2 class="panel-title">Network Path</h2>
+            <span class="panel-sub" id="checks-sub">Independent probes</span>
           </div>
-        </article>
-        <article class="card">
-          <h2 class="card-title">PACKETBOSS CHECKS</h2>
-          <p class="card-sub" id="checks-sub"></p>
-          <div class="metric-pair">
-            <div class="metric">
-              <div class="metric-value" id="check-primary">—</div>
-              <div class="metric-label" id="check-primary-label">Public latency</div>
-            </div>
-            <div class="metric">
-              <div class="metric-value" id="check-secondary">—</div>
-              <div class="metric-label" id="check-secondary-label">Probe loss</div>
-            </div>
+          <div class="table-wrap">
+            <table class="path-table">
+              <thead>
+                <tr>
+                  <th>PATH</th>
+                  <th>STATUS</th>
+                  <th>RESULT</th>
+                </tr>
+              </thead>
+              <tbody id="path-rows"></tbody>
+            </table>
           </div>
-        </article>
-      </section>
+        </section>
 
-      <section class="section path-section" id="path-section">
-        <h2 class="section-title">WHERE THE SIGNAL CHANGES</h2>
-        <p class="section-sub">Independent checks; clues are not a diagnosis.</p>
-        <div class="table-wrap">
-          <table class="path-table">
-            <thead>
-              <tr>
-                <th>PATH</th>
-                <th>STATUS</th>
-                <th>RESULT</th>
-              </tr>
-            </thead>
-            <tbody id="path-rows"></tbody>
-          </table>
-        </div>
-      </section>
+        <section class="card summary-section" id="summary-section">
+          <div class="panel-head">
+            <h2 class="panel-title">Experience Summary</h2>
+            <span class="panel-sub">This Session</span>
+          </div>
+          <div class="summary-rows">
+            <div class="summary-row">
+              <span class="summary-dot ok" id="sum-perf-dot"></span>
+              <span class="summary-name">Game Performance</span>
+              <span class="summary-val" id="sum-perf-val">Waiting for telemetry</span>
+            </div>
+            <div class="summary-row">
+              <span class="summary-dot ok" id="sum-net-dot"></span>
+              <span class="summary-name">Network Stability</span>
+              <span class="summary-val" id="sum-net-val">Monitoring path</span>
+            </div>
+            <div class="summary-row">
+              <span class="summary-dot ok" id="sum-sys-dot"></span>
+              <span class="summary-name">System Resources</span>
+              <span class="summary-val" id="sum-sys-val">Within normal ranges</span>
+            </div>
+            <div class="summary-row">
+              <span class="summary-dot ok" id="sum-probe-dot"></span>
+              <span class="summary-name">Independent Probe</span>
+              <span class="summary-val" id="sum-probe-val">—</span>
+            </div>
+          </div>
+        </section>
       </div>
+      </div>
+
+      <!-- Slim Footer Status Bar -->
+      <footer class="live-footer" id="live-footer">
+        <div class="live-footer-left">
+          <span class="live-footer-dot"></span>
+          <span class="live-footer-status" id="footer-status">Monitoring Live</span>
+          <span class="live-footer-sep">|</span>
+          <div class="health-row footer-health-row" id="health-row" aria-label="System status"></div>
+        </div>
+        <div class="live-footer-right" id="footer-updated">Last Update: —</div>
+      </footer>
 
       <div class="intel-row" id="intel-row" hidden>
         <div class="intel-card" id="reputation-card" hidden>
@@ -277,19 +342,6 @@
           </table>
         </div>
       </details>
-
-      <section class="section chart-section" id="chart-section" hidden>
-        <h2 class="section-title" id="chart-title">NETWORK READINESS · LAST 3 MINUTES</h2>
-        <div class="chart-canvas-wrap">
-          <canvas id="chart" width="800" height="160" role="img" aria-label="Last three minutes chart"></canvas>
-        </div>
-        <div class="legend">
-          <span class="waiting-only"><i class="swatch router"></i> Router RTT (ms)</span>
-          <span class="waiting-only"><i class="swatch public"></i> Public RTT (ms)</span>
-          <span class="match-only" id="legend-server"><i class="swatch server"></i> Server RTT (ms)</span>
-          <span class="match-only" id="legend-loss"><i class="swatch loss"></i> Game loss (%)</span>
-        </div>
-      </section>
       </div>
       <section class="web-pane" id="web-pane" hidden></section>
     </main>

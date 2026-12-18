@@ -1,7 +1,5 @@
 const LIVE_URL = "api/live";
 const pollMs = 1000;
-const SIDEBAR_KEY = "packetboss-nav-collapsed";
-
 const PAGE_TITLES = {
   live: "Live",
   sessions: "Sessions",
@@ -226,7 +224,7 @@ function applyPathSetup(setup) {
       if (el) el.hidden = false;
     }
     const chart = $("chart-section");
-    if (chart) chart.hidden = true;
+    if (chart) chart.hidden = false;
     return;
   }
   panel.hidden = false;
@@ -350,20 +348,143 @@ function resizeChartCanvas() {
   return true;
 }
 
+const liveHistory = {
+  fps: [],
+  ft: [],
+  gpu: [],
+  cpu: [],
+  ping: [],
+  loss: [],
+};
+
+function parseNum(str) {
+  if (typeof str === "number" && Number.isFinite(str)) return str;
+  if (typeof str !== "string") return null;
+  const m = str.match(/-?\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : null;
+}
+
+function pushHistory(arr, val) {
+  arr.push(val);
+  if (arr.length > 180) arr.shift();
+}
+
+function drawSparkline(id, values, color, minMax) {
+  const canvas = $(id);
+  if (!canvas) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = canvas.clientWidth || 120;
+  const h = canvas.clientHeight || 32;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const slice = values.slice(-45);
+  const valid = slice.filter((v) => v != null && Number.isFinite(v));
+  if (valid.length < 2) {
+    ctx.strokeStyle = "rgba(98, 113, 121, 0.35)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(2, h - 6);
+    ctx.lineTo(w - 2, h - 6);
+    ctx.stroke();
+    return;
+  }
+  let lo = minMax ? minMax[0] : Math.min(...valid);
+  let hi = minMax ? minMax[1] : Math.max(...valid);
+  if (hi - lo < 1) {
+    lo = Math.max(0, lo - 1);
+    hi = lo + 2;
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  let started = false;
+  for (let i = 0; i < slice.length; i++) {
+    const v = slice[i];
+    if (v == null || !Number.isFinite(v)) {
+      started = false;
+      continue;
+    }
+    const x = (i / Math.max(1, slice.length - 1)) * (w - 4) + 2;
+    const y = h - 4 - ((Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo)) * (h - 8);
+    if (!started) {
+      ctx.moveTo(x, y);
+      started = true;
+    } else {
+      ctx.lineTo(x, y);
+    }
+  }
+  ctx.stroke();
+}
+
 function redrawChart() {
   drawChart($("chart"), chartView.chart, chartView.match);
 }
 
 const CHART_FONT = '11px "Barlow Semi Condensed", "Segoe UI", system-ui, sans-serif';
 const CHART_COLORS = {
-  bg: "#161d21",
-  grid: "#252f35",
-  axis: "#627179",
-  router: "#6b8cff",
+  bg: "#12181c",
+  grid: "#222c32",
+  axis: "#7a8a93",
+  label: "#b5c2c9",
+  ft: "#c084fc",
+  gpu: "#f59e0b",
+  cpu: "#38bdf8",
+  ping: "#14d890",
   public: "#e8ac0f",
-  server: "#14d890",
-  loss: "#e8ac0f",
+  loss: "#f87171",
 };
+
+function drawLaneSeries(ctx, pts, x0, y0, pw, ph, maxVal, color, width, dashed) {
+  if (!pts || !pts.length) return;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width || 2;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  if (dashed) ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  let started = false;
+  for (let i = 0; i < pts.length; i++) {
+    const [xFrac, yVal] = pts[i];
+    if (yVal == null || !Number.isFinite(yVal)) {
+      started = false;
+      continue;
+    }
+    const xPos = x0 + Math.max(0, Math.min(1, xFrac)) * pw;
+    const yPos = y0 + (1 - Math.min(yVal, maxVal) / maxVal) * ph;
+    if (!started) {
+      ctx.moveTo(xPos, yPos);
+      started = true;
+    } else {
+      ctx.lineTo(xPos, yPos);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function histToFrac(arr) {
+  const n = arr.length;
+  if (!n) return [];
+  const offset = Math.max(0, 180 - n);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    out.push([(offset + i) / 179, arr[i]]);
+  }
+  return out;
+}
+
+function chartPtsToFrac(pts) {
+  if (!pts || !pts.length) return [];
+  return pts.map(([x, y]) => [x / 180, y]);
+}
 
 function drawChart(canvas, chart, match) {
   if (!canvas || !chart) return;
@@ -371,75 +492,89 @@ function drawChart(canvas, chart, match) {
   const w = canvas.clientWidth || canvas.width;
   const h = canvas.clientHeight || canvas.height;
   if (w < 2 || h < 2) return;
-  const pad = { l: match ? 40 : 36, r: match ? 42 : 12, t: 12, b: 28 };
+  const pad = { l: 108, r: 14, t: 10, b: 22 };
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = CHART_COLORS.bg;
   ctx.fillRect(0, 0, w, h);
 
-  const series = [
-    { pts: chart.router_rtt, color: CHART_COLORS.router, max: 60 },
-    { pts: chart.public_rtt, color: CHART_COLORS.public, max: 60 },
-  ];
-  if (match) {
-    series.push({ pts: chart.server_rtt, color: CHART_COLORS.server, max: 60 });
-    series.push({ pts: chart.game_loss, color: CHART_COLORS.loss, max: 5, right: true });
-  }
-
   const plotW = w - pad.l - pad.r;
   const plotH = h - pad.t - pad.b;
-  const xmax = 180;
-  ctx.strokeStyle = CHART_COLORS.grid;
-  ctx.lineWidth = 1;
-  for (let g = 0; g <= 6; g++) {
-    const y = pad.t + (plotH * g) / 6;
-    ctx.beginPath();
-    ctx.moveTo(pad.l, y);
-    ctx.lineTo(w - pad.r, y);
-    ctx.stroke();
-  }
 
-  ctx.fillStyle = CHART_COLORS.axis;
+  const pingSeries = match && chart.game_ping && chart.game_ping.length
+    ? chartPtsToFrac(chart.game_ping)
+    : histToFrac(liveHistory.ping);
+  const pubSeries = chartPtsToFrac(chart.public_rtt);
+  const lossSeries = match && chart.game_loss && chart.game_loss.length
+    ? chartPtsToFrac(chart.game_loss)
+    : histToFrac(liveHistory.loss);
+
+  let pingPeak = 60;
+  for (const [, v] of pingSeries) if (v > pingPeak) pingPeak = v;
+  for (const [, v] of pubSeries) if (v > pingPeak) pingPeak = v;
+  const pingMax = Math.max(60, Math.ceil((pingPeak * 1.15) / 20) * 20);
+
+  let ftPeak = 40;
+  for (const v of liveHistory.ft) if (v != null && v > ftPeak) ftPeak = v;
+  const ftMax = Math.max(40, Math.ceil((ftPeak * 1.15) / 20) * 20);
+
+  const lanes = [
+    { name: "Frame Time", unit: "(ms)", max: ftMax, color: CHART_COLORS.ft, pts: histToFrac(liveHistory.ft) },
+    { name: "GPU Usage", unit: "(%)", max: 100, color: CHART_COLORS.gpu, pts: histToFrac(liveHistory.gpu) },
+    { name: "CPU Usage", unit: "(%)", max: 100, color: CHART_COLORS.cpu, pts: histToFrac(liveHistory.cpu) },
+    { name: "Game Latency", unit: "(ms)", max: pingMax, color: CHART_COLORS.ping, pts: pingSeries, ref: pubSeries, refColor: CHART_COLORS.public },
+    { name: "Packet Loss", unit: "(%)", max: 5, color: CHART_COLORS.loss, pts: lossSeries },
+  ];
+
+  const laneGap = 8;
+  const laneH = (plotH - laneGap * (lanes.length - 1)) / lanes.length;
+
   ctx.font = CHART_FONT;
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
-  for (let g = 0; g <= 6; g++) {
-    const y = pad.t + (plotH * g) / 6;
-    const val = 60 - (60 * g) / 6;
-    ctx.fillText(String(val), pad.l - 6, y);
-  }
-  if (match) {
-    ctx.textAlign = "left";
-    for (let g = 0; g <= 5; g++) {
-      const y = pad.t + (plotH * g) / 5;
-      const val = (5 - (5 * g) / 5).toFixed(1);
-      ctx.fillText(val, w - pad.r + 6, y);
-    }
-  }
+  for (let i = 0; i < lanes.length; i++) {
+    const lane = lanes[i];
+    const y0 = pad.t + i * (laneH + laneGap);
+    const yMid = y0 + laneH * 0.5;
+    const yBot = y0 + laneH;
 
-  for (const s of series) {
-    if (!s.pts || !s.pts.length) continue;
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = 2.25;
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
+    // Subtle horizontal grid lines
+    ctx.strokeStyle = CHART_COLORS.grid;
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let i = 0; i < s.pts.length; i++) {
-      const [x, yVal] = s.pts[i];
-      const xPos = pad.l + (x / xmax) * plotW;
-      const yMax = s.max;
-      const yPos = pad.t + (1 - yVal / yMax) * plotH;
-      if (i === 0) ctx.moveTo(xPos, yPos);
-      else ctx.lineTo(xPos, yPos);
-    }
+    ctx.moveTo(pad.l, y0);
+    ctx.lineTo(w - pad.r, y0);
+    ctx.moveTo(pad.l, yBot);
+    ctx.lineTo(w - pad.r, yBot);
     ctx.stroke();
+
+    // Left lane label
+    ctx.fillStyle = CHART_COLORS.label;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(lane.name, 8, yMid - 5);
+    ctx.fillStyle = CHART_COLORS.axis;
+    ctx.fillText(lane.unit, 8, yMid + 7);
+
+    // Min / max axis ticks
+    ctx.textAlign = "right";
+    ctx.textBaseline = "top";
+    ctx.fillText(String(lane.max), pad.l - 8, y0);
+    ctx.textBaseline = "bottom";
+    ctx.fillText("0", pad.l - 8, yBot);
+
+    if (lane.ref && lane.ref.length) {
+      drawLaneSeries(ctx, lane.ref, pad.l, y0 + 2, plotW, laneH - 4, lane.max, lane.refColor, 1.3, true);
+    }
+    drawLaneSeries(ctx, lane.pts, pad.l, y0 + 2, plotW, laneH - 4, lane.max, lane.color, 2, false);
   }
 
+  // Shared bottom time axis
   ctx.fillStyle = CHART_COLORS.axis;
-  ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
-  ctx.fillText("0s", pad.l, h - 8);
+  ctx.textAlign = "left";
+  ctx.fillText("-3m", pad.l, h - 5);
+  ctx.textAlign = "center";
+  ctx.fillText("-1m30s", pad.l + plotW * 0.5, h - 5);
   ctx.textAlign = "right";
-  ctx.fillText("3m", w - pad.r, h - 8);
+  ctx.fillText("now", w - pad.r, h - 5);
 }
 
 function applyPayload(data) {
@@ -458,6 +593,8 @@ function applyPayload(data) {
   const live = page === "live";
   $("web-live").hidden = !live;
   $("web-pane").hidden = live;
+  const topActions = $("topbar-actions");
+  if (topActions) topActions.hidden = page !== "live" && page !== "details";
   setActiveNav(page);
   setText("app-message-text", data.message || "");
   const appMessage = $("app-message");
@@ -551,9 +688,7 @@ function applyPayload(data) {
 
   const details = $("btn-details");
   if (details) {
-    const detailsLabel = data.details_open
-      ? "Hide session details"
-      : "Full session details";
+    const detailsLabel = data.details_open ? "Hide details" : "Session details";
     if (details.dataset.busy !== "1") {
       details.textContent = detailsLabel;
       details.dataset.idleLabel = detailsLabel;
@@ -621,9 +756,17 @@ function applyPayload(data) {
       setText("event-kicker", ev.active === false ? "RECOVERED" : "DIAGNOSIS");
       setText("event-badge", ev.headline || "GAME IMPACT");
       const duration =
-        ev.duration_secs != null ? ` · Duration ${ev.duration_secs}s` : "";
-      const classLabel = ev.classification ? ` · ${ev.classification}` : "";
-      const body = `${ev.summary || ev.body || ""}${classLabel}${duration}`;
+        ev.duration_secs != null ? ` · ${ev.duration_secs}s` : "";
+      const causeText = ev.classification
+        ? `Likely Cause: ${ev.classification}${duration}`
+        : (ev.headline || "Active incident");
+      setText("event-cause", causeText);
+      const confEl = $("event-conf");
+      if (confEl) {
+        confEl.hidden = !ev.confidence;
+        confEl.textContent = ev.confidence ? `${ev.confidence} Confidence` : "";
+      }
+      const body = ev.summary || ev.body || "";
       setText("event-body", body);
       $("event-body").title = body;
       eventBanner.dataset.incidentId = ev.incident_id || "";
@@ -638,6 +781,9 @@ function applyPayload(data) {
       eventBanner.classList.add("is-standby");
       setText("event-kicker", "STANDBY");
       setText("event-badge", data.recording_active ? "RECORDING" : "WAITING");
+      setText("event-cause", data.recording_active ? "Recording active" : "Waiting for match");
+      const confEl = $("event-conf");
+      if (confEl) confEl.hidden = true;
       const body = detection
         || (data.recording_active
           ? "Recording started · waiting for in-game telemetry before labeling this a match"
@@ -655,6 +801,9 @@ function applyPayload(data) {
       eventBanner.classList.add("is-idle");
       setText("event-kicker", "STATUS");
       setText("event-badge", match ? "CLEAR" : "MONITORING");
+      setText("event-cause", match ? "All systems clear" : "Monitoring Live");
+      const confEl = $("event-conf");
+      if (confEl) confEl.hidden = true;
       const body = (!match && detection)
         || (match
           ? "No active diagnosis"
@@ -673,8 +822,94 @@ function applyPayload(data) {
     }
   }
 
+  // Push rolling 1 Hz history for sparklines + Experience Timeline lanes
+  const sys = data.system_health || {};
+  pushHistory(liveHistory.fps, parseNum(sys.fps));
+  pushHistory(liveHistory.ft, parseNum(sys.frame_time));
+  pushHistory(liveHistory.gpu, parseNum(sys.gpu));
+  pushHistory(liveHistory.cpu, parseNum(sys.cpu));
+  pushHistory(liveHistory.ping, parseNum(gr.primary));
+  pushHistory(liveHistory.loss, parseNum(gr.loss));
+
+  drawSparkline("spark-fps", liveHistory.fps, "#14d890");
+  drawSparkline("spark-ft", liveHistory.ft, "#c084fc");
+  drawSparkline("spark-ping", liveHistory.ping, "#14d890");
+  drawSparkline("spark-loss", liveHistory.loss, "#f87171", [0, 5]);
+
+  // Session bar independent probe pill
+  const probeSummary = pc.primary && pc.primary !== "—"
+    ? `${pc.primary} · ${pc.secondary || "0%"}`
+    : "No independent RTT";
+  setText("checks-pill-val", probeSummary);
+
+  // Experience Summary rows
+  const tones = sys.tones || {};
+  const setSum = (id, dotId, text, tone) => {
+    setText(id, text);
+    const dot = $(dotId);
+    if (dot) {
+      dot.classList.remove("ok", "warn", "bad");
+      dot.classList.add(tone === "red" ? "bad" : tone === "amber" ? "warn" : "ok");
+    }
+  };
+  setSum(
+    "sum-perf-val",
+    "sum-perf-dot",
+    sys.fps && sys.fps !== "—" ? `${sys.fps} FPS · ${sys.frame_time || "—"}` : "Waiting for telemetry",
+    tones.frame_time === "red" || tones.fps === "red" ? "red" : tones.frame_time === "amber" ? "amber" : "green"
+  );
+  const lossVal = parseNum(gr.loss);
+  setSum(
+    "sum-net-val",
+    "sum-net-dot",
+    lossVal != null ? `${lossVal > 0 ? `${gr.loss} packet loss` : "Stable (0% loss)"}` : (pc.primary && pc.primary !== "—" ? `Public ${pc.primary}` : "Monitoring path"),
+    lossVal != null && lossVal >= 2 ? "red" : lossVal != null && lossVal > 0 ? "amber" : "green"
+  );
+  const sysStressed = ["cpu", "gpu", "ram", "ssd"].some((k) => tones[k] === "red" || tones[k] === "amber");
+  setSum(
+    "sum-sys-val",
+    "sum-sys-dot",
+    sysStressed ? (sys.detail || "Resource pressure detected") : "Within normal ranges",
+    ["cpu", "gpu", "ram", "ssd"].some((k) => tones[k] === "red") ? "red" : sysStressed ? "amber" : "green"
+  );
+  setSum(
+    "sum-probe-val",
+    "sum-probe-dot",
+    pc.primary && pc.primary !== "—" ? `${pc.primary} (${pc.subtitle || "probe"})` : (pc.subtitle || "No independent RTT"),
+    "green"
+  );
+
+  // Network subsystem card badge + bar
+  const netBadge = $("badge-net");
+  const netBar = $("bar-net");
+  const probeLoss = parseNum(pc.secondary) || 0;
+  const netTone = probeLoss >= 5 ? "red" : probeLoss > 0 ? "amber" : "green";
+  if (netBadge) {
+    netBadge.textContent = netTone === "red" ? "Loss" : netTone === "amber" ? "Watch" : "Healthy";
+    netBadge.className = `sub-badge tone-${netTone}`;
+  }
+  if (netBar) {
+    const rttNum = parseNum(pc.primary);
+    netBar.style.width = `${rttNum != null ? Math.min(100, Math.max(12, Math.round((rttNum / 100) * 100))) : 15}%`;
+    netBar.className = `tone-${netTone}`;
+  }
+
+  // Footer live timestamp
+  const nowStr = new Date().toLocaleTimeString([], { hour12: false });
+  setText("footer-updated", `Last Update: ${nowStr}`);
+  setText("footer-status", match ? "Match Active" : "Monitoring Live");
+
   const chartSection = $("chart-section");
-  if (chartSection) chartSection.hidden = true;
+  if (chartSection) {
+    chartSection.hidden = Boolean(data.path_setup);
+    if (!chartSection.hidden) {
+      chartView.chart = data.chart || null;
+      chartView.match = match;
+      setText("chart-title", "Experience Timeline");
+      resizeChartCanvas();
+      redrawChart();
+    }
+  }
 }
 
 function refreshChartLayout() {
@@ -692,39 +927,6 @@ function initChartLayout() {
   refreshChartLayout();
 }
 
-function setSidebarCollapsed(collapsed) {
-  const app = document.querySelector(".app");
-  const toggle = $("sidebar-toggle");
-  if (!app) return;
-  app.classList.toggle("sidebar-collapsed", collapsed);
-  if (toggle) {
-    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    toggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
-    toggle.setAttribute("aria-label", toggle.title);
-  }
-  try {
-    localStorage.setItem(SIDEBAR_KEY, collapsed ? "1" : "0");
-  } catch (_) {
-    /* private mode */
-  }
-}
-
-function initSidebar() {
-  let collapsed = false;
-  try {
-    const stored = localStorage.getItem(SIDEBAR_KEY);
-    if (stored === "1") collapsed = true;
-    if (stored === "0") collapsed = false;
-  } catch (_) {
-    /* Keep the default when storage is unavailable. */
-  }
-  setSidebarCollapsed(collapsed);
-  $("sidebar-toggle")?.addEventListener("click", () => {
-    const app = document.querySelector(".app");
-    setSidebarCollapsed(app?.classList.contains("sidebar-collapsed") === false);
-    requestAnimationFrame(refreshChartLayout);
-  });
-}
 
 async function poll() {
   try {
@@ -744,6 +946,7 @@ function wireControls() {
     post("drag-window");
   };
   document.querySelector(".page-header")?.addEventListener("mousedown", beginDrag);
+  document.querySelector(".topbar")?.addEventListener("mousedown", beginDrag);
   $("btn-finish")?.addEventListener("click", (event) => {
     postBusy(event.currentTarget, event.currentTarget.dataset.action || "finish-session", undefined, "Finishing…");
   });
@@ -848,6 +1051,25 @@ function renderSystemHealth(strip, detail) {
   setMetric("sys-vram", strip.vram, tones.vram);
   setMetric("sys-ram", strip.ram, tones.ram);
   setMetric("sys-ssd", strip.ssd, tones.ssd);
+
+  const setSub = (badgeId, barId, pctStr, tone) => {
+    const t = tone || "green";
+    const badge = $(badgeId);
+    if (badge) {
+      badge.textContent = t === "red" ? "Bottleneck" : t === "amber" ? "Watch" : "Healthy";
+      badge.className = `sub-badge tone-${t}`;
+    }
+    const bar = $(barId);
+    if (bar) {
+      const n = parseNum(pctStr);
+      bar.style.width = `${n != null ? Math.min(100, Math.max(4, Math.round(n))) : 0}%`;
+      bar.className = `tone-${t}`;
+    }
+  };
+  setSub("badge-gpu", "bar-gpu", strip.gpu, tones.gpu === "red" || tones.vram === "red" ? "red" : tones.gpu === "amber" || tones.vram === "amber" ? "amber" : "green");
+  setSub("badge-cpu", "bar-cpu", strip.cpu, tones.cpu);
+  setSub("badge-ram", "bar-ram", strip.ram, tones.ram);
+  setSub("badge-ssd", "bar-ssd", strip.ssd, tones.ssd);
   if (note) {
     // Only show the detail line when something is stressed — quiet when healthy.
     const tones = Object.values(strip.tones || {});
@@ -915,7 +1137,8 @@ function renderIntel(data, match) {
   const rep = data.reputation;
   const rec = data.recording_intel || {};
   if (row) {
-    const showRep = match && rep && (rep.matches > 0 || rep.flagged);
+    const insufficient = /insufficient/i.test(rep?.grade || "");
+    const showRep = match && rep && (rep.flagged || (rep.matches > 0 && !insufficient));
     row.hidden = !showRep;
     const card = $("reputation-card");
     if (card) {
@@ -974,7 +1197,6 @@ function renderEvidence(host, ev) {
 
 wireControls();
 initPathSetup();
-initSidebar();
 initChartLayout();
 poll();
 setInterval(poll, pollMs);

@@ -3,7 +3,14 @@
 ## [Unreleased]
 
 - Remember an approved administrator launch in a Windows task, so later opens start elevated without another prompt.
-- Fit Live to the window: metric cards and the path table sit side by side, with numbers kept to a steady size so the path table stays on screen.
+- Compact Live layout for short windows: tighter cards and path rows, drop the path-table heading, and hide Server history until it has enough matches.
+- Redesign Live around `design/live-experience.jpg`: session status bar, 2-column hero diagnosis card, 4-up KPI cards with inline sparklines, 5-lane synchronized Experience Timeline, 5-up subsystem health cards, Network Path + Experience Summary row, and a slim footer status bar.
+- Live puts the path table and the 3-minute chart side by side (stacked on narrow windows), moves the status chips into the session header, and keeps the diagnosis banner to one line on short windows (hover for full text).
+- Bring back a Live “last 3 minutes” chart under the path table: real-time game-reported ping alongside server, router, and public probe RTT, with an auto-scaling axis.
+- PacketBoss Checks no longer copies the game’s OCR ping when the server ignores direct probes; it shows “—” and says no independent RTT is available.
+- Do not raise Frame pacing diagnoses from CoD lobby / menu FPS hitches; diagnosis only runs while Live is MATCH ACTIVE.
+- Keep Game Reports and PacketBoss Checks from collapsing under the path table after the top-bar Live layout.
+- Move navigation to a top bar, including Save Replay and session details, and stack the path table under the metric cards so a portrait second monitor can use the full width.
 - Color Game Reports ping only when it is more than 5% above (gold) or below (green) the match average.
 - Pull Game Reports ping up under the title and let the number fill the card instead of leaving empty space above it and below the cards.
 - Show the “watching this PC” detection line inside the standby bar instead of a second status row.
