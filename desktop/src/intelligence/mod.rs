@@ -42,9 +42,28 @@ pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
     let jitter_ms = server_jitter(app, now);
 
     let bandwidth = app.bandwidth.snapshot();
+    let match_active = app.match_is_active_for_api(now);
+    #[cfg(windows)]
+    let pregame_ui = matches!(
+        app.cod_session_phase(now),
+        crate::session::CodSessionPhase::Lobby | crate::session::CodSessionPhase::PostMatch
+    ) || app
+        .cod_phase
+        .ocr_label(now)
+        .is_some_and(|label| {
+            matches!(
+                crate::session::classify_ocr_phase_label(label),
+                Some(crate::session::CodSessionPhase::Lobby)
+                    | Some(crate::session::CodSessionPhase::PostMatch)
+            )
+        });
+    #[cfg(not(windows))]
+    let pregame_ui = false;
 
     DiagnosisInput {
         now: Some(now),
+        match_active,
+        pregame_ui,
         game_latency_ms,
         game_loss_pct,
         game_fresh,

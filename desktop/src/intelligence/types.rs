@@ -313,6 +313,10 @@ impl PathWindow {
 #[derive(Clone, Debug, Default)]
 pub struct DiagnosisInput {
     pub now: Option<Stamp>,
+    /// Live MATCH ACTIVE (recording + match evidence). Lobby/waiting stay false.
+    pub match_active: bool,
+    /// CoD OCR still says lobby / post-match UI (menus hitch; not gameplay).
+    pub pregame_ui: bool,
     pub game_latency_ms: Option<f64>,
     pub game_loss_pct: Option<f64>,
     pub game_fresh: bool,

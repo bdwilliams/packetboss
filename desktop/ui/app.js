@@ -1,7 +1,5 @@
 const LIVE_URL = "api/live";
 const pollMs = 1000;
-const SIDEBAR_KEY = "packetboss-nav-collapsed";
-
 const PAGE_TITLES = {
   live: "Live",
   sessions: "Sessions",
@@ -226,7 +224,7 @@ function applyPathSetup(setup) {
       if (el) el.hidden = false;
     }
     const chart = $("chart-section");
-    if (chart) chart.hidden = true;
+    if (chart) chart.hidden = false;
     return;
   }
   panel.hidden = false;
@@ -362,8 +360,18 @@ const CHART_COLORS = {
   router: "#6b8cff",
   public: "#e8ac0f",
   server: "#14d890",
-  loss: "#e8ac0f",
+  game: "#ffffff",
+  loss: "#ff7c82",
 };
+
+function chartRttMax(series) {
+  let peak = 0;
+  for (const s of series) {
+    if (s.right || !s.pts) continue;
+    for (const [, v] of s.pts) if (v > peak) peak = v;
+  }
+  return Math.max(60, Math.ceil((peak * 1.15) / 20) * 20);
+}
 
 function drawChart(canvas, chart, match) {
   if (!canvas || !chart) return;
@@ -377,13 +385,16 @@ function drawChart(canvas, chart, match) {
   ctx.fillRect(0, 0, w, h);
 
   const series = [
-    { pts: chart.router_rtt, color: CHART_COLORS.router, max: 60 },
-    { pts: chart.public_rtt, color: CHART_COLORS.public, max: 60 },
+    { pts: chart.router_rtt, color: CHART_COLORS.router, width: 1.5 },
+    { pts: chart.public_rtt, color: CHART_COLORS.public, width: 1.5 },
   ];
   if (match) {
-    series.push({ pts: chart.server_rtt, color: CHART_COLORS.server, max: 60 });
-    series.push({ pts: chart.game_loss, color: CHART_COLORS.loss, max: 5, right: true });
+    series.push({ pts: chart.server_rtt, color: CHART_COLORS.server, width: 2 });
+    series.push({ pts: chart.game_ping, color: CHART_COLORS.game, width: 2.5 });
+    series.push({ pts: chart.game_loss, color: CHART_COLORS.loss, max: 5, right: true, width: 2 });
   }
+  const rttMax = chartRttMax(series);
+  for (const s of series) if (!s.right) s.max = rttMax;
 
   const plotW = w - pad.l - pad.r;
   const plotH = h - pad.t - pad.b;
@@ -404,7 +415,7 @@ function drawChart(canvas, chart, match) {
   ctx.textBaseline = "middle";
   for (let g = 0; g <= 6; g++) {
     const y = pad.t + (plotH * g) / 6;
-    const val = 60 - (60 * g) / 6;
+    const val = Math.round(rttMax - (rttMax * g) / 6);
     ctx.fillText(String(val), pad.l - 6, y);
   }
   if (match) {
@@ -419,7 +430,7 @@ function drawChart(canvas, chart, match) {
   for (const s of series) {
     if (!s.pts || !s.pts.length) continue;
     ctx.strokeStyle = s.color;
-    ctx.lineWidth = 2.25;
+    ctx.lineWidth = s.width || 2;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.beginPath();
@@ -427,7 +438,7 @@ function drawChart(canvas, chart, match) {
       const [x, yVal] = s.pts[i];
       const xPos = pad.l + (x / xmax) * plotW;
       const yMax = s.max;
-      const yPos = pad.t + (1 - yVal / yMax) * plotH;
+      const yPos = pad.t + (1 - Math.min(yVal, yMax) / yMax) * plotH;
       if (i === 0) ctx.moveTo(xPos, yPos);
       else ctx.lineTo(xPos, yPos);
     }
@@ -458,6 +469,8 @@ function applyPayload(data) {
   const live = page === "live";
   $("web-live").hidden = !live;
   $("web-pane").hidden = live;
+  const topActions = $("topbar-actions");
+  if (topActions) topActions.hidden = page !== "live" && page !== "details";
   setActiveNav(page);
   setText("app-message-text", data.message || "");
   const appMessage = $("app-message");
@@ -551,9 +564,7 @@ function applyPayload(data) {
 
   const details = $("btn-details");
   if (details) {
-    const detailsLabel = data.details_open
-      ? "Hide session details"
-      : "Full session details";
+    const detailsLabel = data.details_open ? "Hide details" : "Session details";
     if (details.dataset.busy !== "1") {
       details.textContent = detailsLabel;
       details.dataset.idleLabel = detailsLabel;
@@ -674,7 +685,16 @@ function applyPayload(data) {
   }
 
   const chartSection = $("chart-section");
-  if (chartSection) chartSection.hidden = true;
+  if (chartSection) {
+    chartSection.hidden = Boolean(data.path_setup);
+    if (!chartSection.hidden) {
+      chartView.chart = data.chart || null;
+      chartView.match = match;
+      setText("chart-title", (data.chart && data.chart.title) || "LAST 3 MINUTES");
+      resizeChartCanvas();
+      redrawChart();
+    }
+  }
 }
 
 function refreshChartLayout() {
@@ -692,39 +712,6 @@ function initChartLayout() {
   refreshChartLayout();
 }
 
-function setSidebarCollapsed(collapsed) {
-  const app = document.querySelector(".app");
-  const toggle = $("sidebar-toggle");
-  if (!app) return;
-  app.classList.toggle("sidebar-collapsed", collapsed);
-  if (toggle) {
-    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    toggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
-    toggle.setAttribute("aria-label", toggle.title);
-  }
-  try {
-    localStorage.setItem(SIDEBAR_KEY, collapsed ? "1" : "0");
-  } catch (_) {
-    /* private mode */
-  }
-}
-
-function initSidebar() {
-  let collapsed = false;
-  try {
-    const stored = localStorage.getItem(SIDEBAR_KEY);
-    if (stored === "1") collapsed = true;
-    if (stored === "0") collapsed = false;
-  } catch (_) {
-    /* Keep the default when storage is unavailable. */
-  }
-  setSidebarCollapsed(collapsed);
-  $("sidebar-toggle")?.addEventListener("click", () => {
-    const app = document.querySelector(".app");
-    setSidebarCollapsed(app?.classList.contains("sidebar-collapsed") === false);
-    requestAnimationFrame(refreshChartLayout);
-  });
-}
 
 async function poll() {
   try {
@@ -744,6 +731,7 @@ function wireControls() {
     post("drag-window");
   };
   document.querySelector(".page-header")?.addEventListener("mousedown", beginDrag);
+  document.querySelector(".topbar")?.addEventListener("mousedown", beginDrag);
   $("btn-finish")?.addEventListener("click", (event) => {
     postBusy(event.currentTarget, event.currentTarget.dataset.action || "finish-session", undefined, "Finishing…");
   });
@@ -915,7 +903,8 @@ function renderIntel(data, match) {
   const rep = data.reputation;
   const rec = data.recording_intel || {};
   if (row) {
-    const showRep = match && rep && (rep.matches > 0 || rep.flagged);
+    const insufficient = /insufficient/i.test(rep?.grade || "");
+    const showRep = match && rep && (rep.flagged || (rep.matches > 0 && !insufficient));
     row.hidden = !showRep;
     const card = $("reputation-card");
     if (card) {
@@ -974,7 +963,6 @@ function renderEvidence(host, ev) {
 
 wireControls();
 initPathSetup();
-initSidebar();
 initChartLayout();
 poll();
 setInterval(poll, pollMs);

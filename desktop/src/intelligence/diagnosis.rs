@@ -272,6 +272,11 @@ fn peaks_from(input: &DiagnosisInput) -> PeakMeasurements {
 
 fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident> {
     let now = input.now?;
+    // Waiting / lobby without MATCH ACTIVE: close prior incidents and do not open new ones.
+    // Menu FPS dips otherwise become sticky "Frame pacing problems" banners.
+    if !input.match_active {
+        return None;
+    }
     let game_loss = input.game_loss_pct.filter(|_| input.game_fresh);
     let game_latency_high = input.game_latency_ms.zip(input.game_latency_baseline_ms).is_some_and(
         |(current, base)| input.game_fresh && current >= (base + 25.0).max(base * 1.6),
@@ -292,9 +297,11 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
 
     let sys = &input.system;
     // High utilization alone is never a bottleneck without frame-time / impact evidence.
-    let frame_impact = sys.stutter_spike
-        || sys.frame_time_ms.is_some_and(|ft| ft >= 28.0)
-        || sys.fps.is_some_and(|fps| fps > 0.0 && fps < 45.0);
+    // Pregame/lobby OCR still reports FPS; menu hitches are not match frame pacing.
+    let frame_impact = !input.pregame_ui
+        && (sys.stutter_spike
+            || sys.frame_time_ms.is_some_and(|ft| ft >= 28.0)
+            || sys.fps.is_some_and(|fps| fps > 0.0 && fps < 45.0));
     let cpu_pressure = sys.cpu_pct.is_some_and(|v| v >= 92.0)
         || sys.game_cpu_pct.is_some_and(|v| v >= 90.0);
     let gpu_pressure = sys.gpu_pct.is_some_and(|v| v >= 97.0);
@@ -942,6 +949,8 @@ mod tests {
     fn base_input() -> DiagnosisInput {
         DiagnosisInput {
             now: Some(stamp(0)),
+            match_active: true,
+            pregame_ui: false,
             game_fresh: true,
             server: PathWindow {
                 normally_responsive: true,
@@ -1158,5 +1167,28 @@ mod tests {
             incident.classification,
             Classification::FramePacing | Classification::InsufficientEvidence
         ));
+    }
+
+    #[test]
+    fn lobby_menu_fps_does_not_open_frame_pacing() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.pregame_ui = true;
+        input.system.frame_time_ms = Some(45.0);
+        input.system.stutter_spike = true;
+        input.system.fps = Some(22.0);
+        input.system.any_frame_data = true;
+        assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn waiting_without_match_does_not_diagnose() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.match_active = false;
+        input.system.frame_time_ms = Some(45.0);
+        input.system.stutter_spike = true;
+        input.system.any_frame_data = true;
+        assert!(engine.evaluate(&input).is_none());
     }
 }

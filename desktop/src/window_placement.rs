@@ -4,9 +4,33 @@ use windows_sys::Win32::{
     Foundation::{BOOL, LPARAM, RECT},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
     UI::WindowsAndMessaging::{
-        GetWindowRect, SetWindowPos, MONITORINFOF_PRIMARY, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowPos, MONITORINFOF_PRIMARY, SWP_NOACTIVATE, SWP_NOZORDER,
     },
 };
+
+pub struct SecondaryInner {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub fn secondary_inner() -> Option<SecondaryInner> {
+    let work = secondary_work()?;
+    let margin = 16;
+    // Inner size leaves room for the native frame inside the work area.
+    let width = work.right - work.left - 2 * margin - 16;
+    let height = work.bottom - work.top - 2 * margin - 40;
+    if width < 640 || height < 480 {
+        return None;
+    }
+    Some(SecondaryInner {
+        x: work.left + margin,
+        y: work.top + margin,
+        width,
+        height,
+    })
+}
 
 pub fn place_on_secondary(context: &CreationContext<'_>) {
     let Ok(handle) = context.window_handle() else {
@@ -15,7 +39,24 @@ pub fn place_on_secondary(context: &CreationContext<'_>) {
     let RawWindowHandle::Win32(window) = handle.as_raw() else {
         return;
     };
+    let Some(place) = secondary_inner() else {
+        return;
+    };
     let hwnd = window.hwnd.get() as _;
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            place.x,
+            place.y,
+            place.width,
+            place.height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+    }
+}
+
+fn secondary_work() -> Option<RECT> {
     let mut secondary: Option<RECT> = None;
     // Enumeration is synchronous and the callback only writes to this stack slot.
     unsafe {
@@ -26,35 +67,7 @@ pub fn place_on_secondary(context: &CreationContext<'_>) {
             (&mut secondary as *mut Option<RECT>) as LPARAM,
         );
     }
-    let Some(work) = secondary else { return };
-    let mut window: RECT = unsafe { std::mem::zeroed() };
-    if unsafe { GetWindowRect(hwnd, &mut window) } == 0 {
-        return;
-    }
-    let margin = 16;
-    let available_width = work.right - work.left - 2 * margin;
-    let available_height = work.bottom - work.top - 2 * margin;
-    if available_width <= 0 || available_height <= 0 {
-        return;
-    }
-    // Cap secondary height so Live (alerts + health + cards) fits without scrolling,
-    // without filling the whole monitor.
-    let width = (window.right - window.left).min(available_width);
-    let height = (window.bottom - window.top)
-        .min(available_height)
-        .min((available_height as f64 * 0.72).round() as i32)
-        .max(780.min(available_height));
-    unsafe {
-        SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            work.left + margin,
-            work.top + margin,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        );
-    }
+    secondary
 }
 
 unsafe extern "system" fn find_secondary(
