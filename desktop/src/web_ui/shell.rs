@@ -24,7 +24,9 @@ impl LiveWebHost {
     pub fn new() -> Self {
         Self {
             view: None,
-            live_json: Arc::new(RwLock::new(br#"{"page":"live","phase":"waiting"}"#.to_vec())),
+            live_json: Arc::new(RwLock::new(
+                br#"{"page":"live","phase":"waiting"}"#.to_vec(),
+            )),
             action_rx: mpsc::channel().1,
         }
     }
@@ -47,9 +49,7 @@ impl LiveWebHost {
             }
             builder = builder
                 .with_background_color((9, 11, 15, 255))
-                .with_navigation_handler(|url| {
-                    allow_custom_origin_navigation(url.as_str())
-                })
+                .with_navigation_handler(|url| allow_custom_origin_navigation(url.as_str()))
                 .with_custom_protocol("packetboss".into(), move |_id, request| {
                     serve_packetboss(request, &json_reader)
                 })
@@ -153,9 +153,7 @@ fn serve_packetboss(
         "styles.css" => bytes_response(STYLES_CSS.as_bytes(), "text/css; charset=utf-8"),
         "app.js" => bytes_response(APP_JS.as_bytes(), "text/javascript; charset=utf-8"),
         "pages.js" => bytes_response(PAGES_JS.as_bytes(), "text/javascript; charset=utf-8"),
-        "assets/BarlowSemiCondensed-Medium.ttf" => {
-            bytes_response(BARLOW_MEDIUM, "font/ttf")
-        }
+        "assets/BarlowSemiCondensed-Medium.ttf" => bytes_response(BARLOW_MEDIUM, "font/ttf"),
         "world-land.txt" => bytes_response(WORLD_LAND.as_bytes(), "text/plain; charset=utf-8"),
         "api/live" => {
             let body = live_json
@@ -174,9 +172,7 @@ fn serve_packetboss(
 }
 
 /// `/api/replay/{clip_id}/gameplay.mp4` and `/api/replay/{clip_id}/telemetry.json`
-fn serve_replay_media(
-    path: &str,
-) -> Option<Response<std::borrow::Cow<'static, [u8]>>> {
+fn serve_replay_media(path: &str) -> Option<Response<std::borrow::Cow<'static, [u8]>>> {
     let rest = path.strip_prefix("api/replay/")?;
     let (clip_id, file) = rest.split_once('/')?;
     if clip_id.is_empty()
@@ -214,7 +210,10 @@ fn serve_replay_media(
     )
 }
 
-fn resolve_replay_clip_dir(workspace: &std::path::Path, clip_id: &str) -> Option<std::path::PathBuf> {
+fn resolve_replay_clip_dir(
+    workspace: &std::path::Path,
+    clip_id: &str,
+) -> Option<std::path::PathBuf> {
     use crate::intelligence::replay::ReplayClipMeta;
     let index: Vec<ReplayClipMeta> =
         crate::intelligence::replay::ReplayController::load_index(workspace);
@@ -292,7 +291,10 @@ mod origin_tests {
             let parsed: wry::http::Uri = uri.parse().expect("uri");
             resolve_asset_path(&parsed).into_owned()
         }
-        assert_eq!(path_for("https://packetboss.localhost/styles.css"), "styles.css");
+        assert_eq!(
+            path_for("https://packetboss.localhost/styles.css"),
+            "styles.css"
+        );
         assert_eq!(path_for("packetboss://localhost/app.js"), "app.js");
         assert_eq!(path_for("packetboss://pages.js"), "pages.js");
         assert_eq!(path_for("packetboss://localhost/"), "index.html");
@@ -303,10 +305,18 @@ mod origin_tests {
     fn navigation_allows_windows_and_native_custom_origins() {
         assert!(allow_custom_origin_navigation("about:blank"));
         assert!(allow_custom_origin_navigation("packetboss://localhost/"));
-        assert!(allow_custom_origin_navigation("packetboss://localhost/styles.css"));
-        assert!(allow_custom_origin_navigation("https://packetboss.localhost/"));
-        assert!(allow_custom_origin_navigation("https://packetboss.localhost/app.js"));
-        assert!(allow_custom_origin_navigation("http://packetboss.localhost/api/live"));
+        assert!(allow_custom_origin_navigation(
+            "packetboss://localhost/styles.css"
+        ));
+        assert!(allow_custom_origin_navigation(
+            "https://packetboss.localhost/"
+        ));
+        assert!(allow_custom_origin_navigation(
+            "https://packetboss.localhost/app.js"
+        ));
+        assert!(allow_custom_origin_navigation(
+            "http://packetboss.localhost/api/live"
+        ));
         assert!(!allow_custom_origin_navigation("https://example.com/"));
     }
 }

@@ -50,10 +50,7 @@ pub fn play_loss_alert() {
         let players = [("afplay", vec![path.to_string_lossy().into_owned()])];
         #[cfg(target_os = "linux")]
         let players = [
-            (
-                "paplay",
-                vec![path.to_string_lossy().into_owned()],
-            ),
+            ("paplay", vec![path.to_string_lossy().into_owned()]),
             (
                 "aplay",
                 vec!["-q".into(), path.to_string_lossy().into_owned()],

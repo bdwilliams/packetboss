@@ -1,7 +1,7 @@
 //! Gaming intelligence: diagnosis, baselines, reputation, bookmarks, bandwidth, replays.
 
-pub mod baselines;
 pub mod bandwidth;
+pub mod baselines;
 #[cfg(windows)]
 pub mod capture_windows;
 pub mod diagnosis;
@@ -16,16 +16,21 @@ pub use diagnosis::DiagnosisEngine;
 pub use types::{DiagnosisInput, PathWindow};
 
 use crate::glance;
-use crate::monitor::{self, Method, Probe, Timestamp};
+use crate::monitor::{self, Probe, Timestamp};
 use crate::Dashboard;
-use std::collections::BTreeMap;
 
 /// Build a diagnosis input snapshot from the live dashboard (~1 Hz).
 pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
     let window_secs = app.diagnosis.config.window.as_secs() as i64;
     let path = glance::path_snapshot(&app.probes, now, window_secs.max(15));
 
-    let router = path_window_for(&app.probes, now, window_secs, |p| p.target == "Router", true);
+    let router = path_window_for(
+        &app.probes,
+        now,
+        window_secs,
+        |p| p.target == "Router",
+        true,
+    );
     let isp = path_window_for(
         &app.probes,
         now,
@@ -47,16 +52,13 @@ pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
     let pregame_ui = matches!(
         app.cod_session_phase(now),
         crate::session::CodSessionPhase::Lobby | crate::session::CodSessionPhase::PostMatch
-    ) || app
-        .cod_phase
-        .ocr_label(now)
-        .is_some_and(|label| {
-            matches!(
-                crate::session::classify_ocr_phase_label(label),
-                Some(crate::session::CodSessionPhase::Lobby)
-                    | Some(crate::session::CodSessionPhase::PostMatch)
-            )
-        });
+    ) || app.cod_phase.ocr_label(now).is_some_and(|label| {
+        matches!(
+            crate::session::classify_ocr_phase_label(label),
+            Some(crate::session::CodSessionPhase::Lobby)
+                | Some(crate::session::CodSessionPhase::PostMatch)
+        )
+    });
     #[cfg(not(windows))]
     let pregame_ui = false;
 
@@ -67,18 +69,15 @@ pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
         game_latency_ms,
         game_loss_pct,
         game_fresh,
-        game_latency_baseline_ms: app
-            .baselines
-            .typical_game_latency_ms(app.session_game(), app.candidate.as_ref().map(|e| e.key()).as_deref()),
+        game_latency_baseline_ms: app.baselines.typical_game_latency_ms(
+            app.session_game(),
+            app.candidate.as_ref().map(|e| e.key()).as_deref(),
+        ),
         server,
         router: annotate_path_light(router, path.router),
         isp: annotate_path_light(isp, path.isp),
         public: annotate_path_light(public, path.public),
         jitter_ms,
-        jitter_baseline_ms: app.baselines.typical_jitter_ms(
-            app.session_game(),
-            app.candidate.as_ref().map(|e| e.key()).as_deref(),
-        ),
         download_mbps: bandwidth.as_ref().and_then(|b| b.total_download_mbps),
         upload_mbps: bandwidth.as_ref().and_then(|b| b.total_upload_mbps),
         capacity_mbps: bandwidth.as_ref().and_then(|b| b.capacity_mbps),
@@ -92,7 +91,8 @@ pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
 
 fn annotate_path_light(mut window: PathWindow, light: glance::PathLight) -> PathWindow {
     // When glance already marked Down/Degraded from miss ratios, keep samples honest.
-    if matches!(light, glance::PathLight::Down | glance::PathLight::Degraded) && window.samples > 0 {
+    if matches!(light, glance::PathLight::Down | glance::PathLight::Degraded) && window.samples > 0
+    {
         window.fresh = true;
     }
     window
@@ -108,7 +108,10 @@ fn path_window_for(
     let start = now - chrono::Duration::seconds(seconds.max(1));
     let mut samples = Vec::new();
     let mut misses = 0usize;
-    for probe in probes.iter().filter(|p| pred(p) && (start..=now).contains(&p.time)) {
+    for probe in probes
+        .iter()
+        .filter(|p| pred(p) && (start..=now).contains(&p.time))
+    {
         samples.push(probe);
         if probe.ms.is_none() {
             misses += 1;
@@ -214,28 +217,4 @@ fn server_jitter(app: &Dashboard, now: Timestamp) -> Option<f64> {
         return None;
     }
     Some(deltas.iter().sum::<f64>() / deltas.len() as f64)
-}
-
-/// Aggregate probe RTT medians by target label for baselines ingestion.
-pub fn probe_medians(probes: &[Probe], now: Timestamp, seconds: i64) -> BTreeMap<String, f64> {
-    let start = now - chrono::Duration::seconds(seconds);
-    let mut groups: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    for probe in probes
-        .iter()
-        .filter(|p| p.method == Method::Icmp && (start..=now).contains(&p.time))
-    {
-        if let Some(ms) = probe.ms {
-            groups.entry(probe.target.clone()).or_default().push(ms);
-        }
-    }
-    groups
-        .into_iter()
-        .filter_map(|(key, mut values)| {
-            if values.is_empty() {
-                return None;
-            }
-            values.sort_by(f64::total_cmp);
-            Some((key, values[values.len() / 2]))
-        })
-        .collect()
 }

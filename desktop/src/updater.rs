@@ -7,18 +7,10 @@ const RELEASES_PAGE: &str = "https://github.com/bdwilliams/packetboss/releases/l
 
 #[derive(Clone, Debug)]
 pub struct UpdateCheck {
-    pub current: String,
-    pub latest: String,
     pub newer: bool,
     pub installer_url: Option<String>,
     pub html_url: String,
     pub summary: String,
-}
-
-impl UpdateCheck {
-    pub fn label(&self) -> String {
-        format!("{} → {}", self.current, self.latest)
-    }
 }
 
 pub fn current_version() -> &'static str {
@@ -27,8 +19,8 @@ pub fn current_version() -> &'static str {
 
 pub fn check_latest() -> Result<UpdateCheck, String> {
     let body = http_get(RELEASES_API)?;
-    let json: serde_json::Value =
-        serde_json::from_str(&body).map_err(|error| format!("Could not parse release JSON: {error}"))?;
+    let json: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|error| format!("Could not parse release JSON: {error}"))?;
     if json.get("message").and_then(|value| value.as_str()) == Some("Not Found") {
         return Err("No published GitHub release found yet.".into());
     }
@@ -65,15 +57,17 @@ pub fn check_latest() -> Result<UpdateCheck, String> {
     let newer = is_newer(&latest, &current);
     let summary = if newer {
         match &installer_url {
-            Some(_) => format!("Update available: {latest} (you have {current}). Opening installer download…"),
-            None => format!("Update available: {latest} (you have {current}). Opening the release page…"),
+            Some(_) => format!(
+                "Update available: {latest} (you have {current}). Opening installer download…"
+            ),
+            None => format!(
+                "Update available: {latest} (you have {current}). Opening the release page…"
+            ),
         }
     } else {
         format!("PacketBoss is up to date ({current}).")
     };
     Ok(UpdateCheck {
-        current,
-        latest,
         newer,
         installer_url,
         html_url,

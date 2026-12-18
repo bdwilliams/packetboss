@@ -698,12 +698,17 @@ function mountSettings(data) {
     if (typeof pollSoon === "function") pollSoon();
   });
   const speedtestStatus = node("p", null, "muted");
+  const speedtestBarFill = node("i");
+  const speedtestBar = node("div", null, "sub-bar");
+  speedtestBar.hidden = true;
+  speedtestBar.style.maxWidth = "280px";
+  speedtestBar.append(speedtestBarFill);
   const speedtestNote = node(
     "p",
-    "One-shot Cloudflare WAN test (~20 MB down). Use away from a match. This measures ISP capacity, not game UDP path health.",
+    "Cloudflare WAN test: a 25 MB warm-up, then parallel streams on fast links (up to ~625 MB down). Use away from a match. This measures ISP capacity, not game UDP path health.",
     "muted",
   );
-  link.append(toolbar(speedtest), speedtestStatus, speedtestNote);
+  link.append(toolbar(speedtest), speedtestBar, speedtestStatus, speedtestNote);
   const wizardHost = node("div");
   const updateStatus = node("p", null, "muted");
   prefs.append(
@@ -727,7 +732,7 @@ function mountSettings(data) {
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
   pageParts = { requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
-    buildInfo, intelNote, updateStatus, speedtest, speedtestStatus, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
+    buildInfo, intelNote, updateStatus, speedtest, speedtestBar, speedtestBarFill, speedtestStatus, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
 }
 
 function renderSettings(data) {
@@ -777,8 +782,19 @@ function renderSettings(data) {
     state.speedtestStatus.textContent = data.speedtest_status || "";
   }
   if (state.speedtest) {
-    state.speedtest.disabled = Boolean(data.speedtest_busy);
-    if (!data.speedtest_busy) clearBusy(state.speedtest);
+    const busy = Boolean(data.speedtest_busy);
+    const pct = typeof data.speedtest_progress_pct === "number" ? data.speedtest_progress_pct : null;
+    state.speedtest.disabled = busy;
+    if (busy) {
+      state.speedtest.textContent = pct != null ? `Testing… ${pct}%` : "Testing…";
+    } else {
+      clearBusy(state.speedtest);
+      state.speedtest.textContent = "Run speedtest";
+    }
+    if (state.speedtestBar && state.speedtestBarFill) {
+      state.speedtestBar.hidden = !busy;
+      if (busy) state.speedtestBarFill.style.width = `${Math.max(5, Math.min(100, pct ?? 10))}%`;
+    }
   }
   if (state.intelNote && data.intelligence) {
     const intel = data.intelligence;

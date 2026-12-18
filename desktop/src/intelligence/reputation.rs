@@ -24,16 +24,6 @@ impl ReputationGrade {
             Self::InsufficientHistory => "Insufficient history",
         }
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Excellent => "excellent",
-            Self::Good => "good",
-            Self::Fair => "fair",
-            Self::Poor => "poor",
-            Self::InsufficientHistory => "insufficient_history",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -73,25 +63,8 @@ impl ServerStats {
         Some(values[values.len() / 2])
     }
 
-    pub fn p95_ping(&self) -> Option<f64> {
-        if self.ping_values.is_empty() {
-            return None;
-        }
-        let mut values = self.ping_values.clone();
-        values.sort_by(f64::total_cmp);
-        let idx = ((values.len() as f64 * 0.95).ceil() as usize)
-            .saturating_sub(1)
-            .min(values.len() - 1);
-        Some(values[idx])
-    }
-
-    pub fn average_jitter(&self) -> Option<f64> {
-        (self.jitter_samples > 0).then(|| self.jitter_sum / self.jitter_samples as f64)
-    }
-
     pub fn affected_pct(&self) -> Option<f64> {
-        (self.gameplay_secs > 0.0)
-            .then(|| 100.0 * self.gameplay_affected_secs / self.gameplay_secs)
+        (self.gameplay_secs > 0.0).then(|| 100.0 * self.gameplay_affected_secs / self.gameplay_secs)
     }
 
     pub fn grade(&self) -> ReputationGrade {
@@ -322,7 +295,9 @@ fn card_from(
             "{} previous match{} · {} ms typical ping · {} with reported loss",
             stats.matches,
             if stats.matches == 1 { "" } else { "es" },
-            typical.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
+            typical
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| "—".into()),
             stats.matches_with_game_loss
         ),
     };
@@ -344,18 +319,22 @@ mod tests {
 
     #[test]
     fn insufficient_history_not_poor() {
-        let mut stats = ServerStats::default();
-        stats.matches = 2;
-        stats.matches_with_game_loss = 2;
+        let stats = ServerStats {
+            matches: 2,
+            matches_with_game_loss: 2,
+            ..ServerStats::default()
+        };
         assert_eq!(stats.grade(), ReputationGrade::InsufficientHistory);
     }
 
     #[test]
     fn local_incidents_do_not_force_poor_alone() {
-        let mut stats = ServerStats::default();
-        stats.matches = 10;
-        stats.local_network_incidents = 8;
-        stats.gameplay_secs = 600.0;
+        let stats = ServerStats {
+            matches: 10,
+            local_network_incidents: 8,
+            gameplay_secs: 600.0,
+            ..ServerStats::default()
+        };
         assert_eq!(stats.grade(), ReputationGrade::Excellent);
     }
 

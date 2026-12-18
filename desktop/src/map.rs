@@ -136,7 +136,7 @@ pub fn include_current(points: &mut Vec<Point>, location: &server::Location, end
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 struct Bounds {
     longitude: f32,

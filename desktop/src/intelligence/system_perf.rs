@@ -200,30 +200,24 @@ pub struct SystemSignals {
     pub background_interference: bool,
     pub background_name: Option<String>,
     pub recording_overhead: bool,
-    pub self_cpu_pct: Option<f64>,
     pub any_frame_data: bool,
     pub any_hardware_data: bool,
 }
 
 impl SystemSnapshot {
     pub fn signals(&self) -> SystemSignals {
-        let stutter = self
-            .frames
-            .stutter_count
-            .value
-            .is_some_and(|v| v >= 1.0)
-            || self
-                .frames
-                .frame_time_ms
-                .value
-                .is_some_and(|ft| ft >= 33.0);
+        let stutter = self.frames.stutter_count.value.is_some_and(|v| v >= 1.0)
+            || self.frames.frame_time_ms.value.is_some_and(|ft| ft >= 33.0);
         let thermal = self.cpu.throttling.value.is_some_and(|v| v > 0.0)
             || self.gpu.throttling.value.is_some_and(|v| v > 0.0)
             || self.cpu.temp_c.value.is_some_and(|t| t >= 95.0)
             || self.gpu.temp_c.value.is_some_and(|t| t >= 90.0);
-        let power = self.cpu.power_w.value.is_some_and(|_| {
-            self.cpu.throttling.detail.as_deref() == Some("power")
-        }) || self.gpu.throttling.detail.as_deref() == Some("power");
+        let power = self
+            .cpu
+            .power_w
+            .value
+            .is_some_and(|_| self.cpu.throttling.detail.as_deref() == Some("power"))
+            || self.gpu.throttling.detail.as_deref() == Some("power");
         let top = self.background.first();
         let interference = top.is_some_and(|p| p.cpu_pct >= 25.0 && p.name != "Idle");
         SystemSignals {
@@ -252,7 +246,6 @@ impl SystemSnapshot {
                     .dropped_frames
                     .value
                     .is_some_and(|v| v > 0.0),
-            self_cpu_pct: self.self_metrics.cpu_pct.value.or(self.cpu.packetboss_pct.value),
             any_frame_data: self.frames.fps.available || self.frames.frame_time_ms.available,
             any_hardware_data: self.cpu.total_pct.available
                 || self.gpu.engine_pct.available
@@ -419,14 +412,10 @@ fn sample_system(monitor: &mut SystemPerfMonitor) -> SystemSnapshot {
     }
 
     if !snap.frames.fps.available {
-        snap.frames.fps = MetricSample::unavailable(
-            "fps",
-            "Enable CoD HUD FPS (or RTSS) for Live strip FPS",
-        );
-        snap.frames.frame_time_ms = MetricSample::unavailable(
-            "ms",
-            "Frame time derives from CoD OCR FPS or RTSS",
-        );
+        snap.frames.fps =
+            MetricSample::unavailable("fps", "Enable CoD HUD FPS (or RTSS) for Live strip FPS");
+        snap.frames.frame_time_ms =
+            MetricSample::unavailable("ms", "Frame time derives from CoD OCR FPS or RTSS");
         snap.frames.avg_fps = snap.frames.fps.clone();
         snap.frames.low_1pct =
             MetricSample::unavailable("fps", "1% lows require frame-time history");
@@ -493,13 +482,11 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
     if monitor.pdh.is_none() {
         monitor.pdh = windows_pdh::PdhSamplers::open();
     }
-    let mut system_gpu = None;
-    let mut game_gpu = None;
     if let Some(pdh) = monitor.pdh.as_mut() {
         if let Some(sample) = pdh.sample(monitor.game_pid) {
             snap.backends.push("windows-pdh".into());
-            system_gpu = sample.system_gpu_pct;
-            game_gpu = sample.game_gpu_pct;
+            let system_gpu = sample.system_gpu_pct;
+            let game_gpu = sample.game_gpu_pct;
             // Strip prefers game GPU when CoD is attributed; keep system in notes.
             if let Some(gpu) = game_gpu.or(system_gpu) {
                 let source = if game_gpu.is_some() {
@@ -525,12 +512,10 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
                 }
             }
             if let Some(disk) = sample.disk_active_pct {
-                snap.storage.active_pct =
-                    MetricSample::measured(disk, "%", "PDH PhysicalDisk");
+                snap.storage.active_pct = MetricSample::measured(disk, "%", "PDH PhysicalDisk");
             }
             if let Some(latency) = sample.disk_latency_ms {
-                snap.storage.latency_ms =
-                    MetricSample::measured(latency, "ms", "PDH PhysicalDisk");
+                snap.storage.latency_ms = MetricSample::measured(latency, "ms", "PDH PhysicalDisk");
             }
         }
     }
@@ -541,8 +526,7 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
         snap.frames.fps = MetricSample::measured(fps, "fps", "CoD OCR");
         snap.frames.avg_fps = snap.frames.fps.clone();
         // Derived instantaneous frame time from OCR FPS (milliseconds).
-        snap.frames.frame_time_ms =
-            MetricSample::measured(1000.0 / fps, "ms", "CoD OCR");
+        snap.frames.frame_time_ms = MetricSample::measured(1000.0 / fps, "ms", "CoD OCR");
     } else if let Some((fps, frame_ms)) = sample_rtss_fps() {
         snap.backends.push("rtss-shared-memory".into());
         snap.frames.fps = MetricSample::measured(fps, "fps", "RTSS");
@@ -555,7 +539,10 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
         snap.gpu.vram_pressure_pct = MetricSample::measured(pct, "%", "CoD OCR VRAM USAGE");
     } else if let (Some(used_mb), Some(budget)) = (
         monitor.game_vram_mb,
-        snap.gpu.vram_budget_mb.value.or_else(gpu_dedicated_budget_mb),
+        snap.gpu
+            .vram_budget_mb
+            .value
+            .or_else(gpu_dedicated_budget_mb),
     ) {
         if budget > 0.0 {
             let pressure = (used_mb / budget * 100.0).clamp(0.0, 100.0);
@@ -667,9 +654,7 @@ fn sample_cpu(monitor: &mut SystemPerfMonitor) -> Option<(f64, f64)> {
 
 #[cfg(windows)]
 fn sample_memory() -> Option<(f64, f64, f64, f64, f64)> {
-    use windows_sys::Win32::System::SystemInformation::{
-        GlobalMemoryStatusEx, MEMORYSTATUSEX,
-    };
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
     let mut status = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -688,8 +673,10 @@ fn sample_memory() -> Option<(f64, f64, f64, f64, f64)> {
     }
     let used_pct = status.dwMemoryLoad as f64;
     let avail_mb = status.ullAvailPhys as f64 / (1024.0 * 1024.0);
-    let commit_mb =
-        (status.ullTotalPageFile.saturating_sub(status.ullAvailPageFile)) as f64 / (1024.0 * 1024.0);
+    let commit_mb = (status
+        .ullTotalPageFile
+        .saturating_sub(status.ullAvailPageFile)) as f64
+        / (1024.0 * 1024.0);
     let limit_mb = status.ullTotalPageFile as f64 / (1024.0 * 1024.0);
 
     // Working set via GetProcessMemoryInfo would need psapi; approximate with
@@ -713,10 +700,11 @@ fn gpu_dedicated_budget_mb() -> Option<f64> {
         RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY_LOCAL_MACHINE, KEY_READ,
     };
 
-    let path: Vec<u16> = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}"
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    let path: Vec<u16> =
+        "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}"
+            .encode_utf16()
+            .chain([0])
+            .collect();
     let mut class_key = std::ptr::null_mut();
     let open = unsafe {
         RegOpenKeyExW(

@@ -95,7 +95,9 @@ impl ServerMemory {
             if entry.outcome.as_deref() != Some("spike") {
                 continue;
             }
-            let slot = spikes.entry(endpoint.to_owned()).or_insert((0, String::new()));
+            let slot = spikes
+                .entry(endpoint.to_owned())
+                .or_insert((0, String::new()));
             slot.0 = slot.0.saturating_add(1);
             if slot.1.is_empty() {
                 slot.1 = entry.title.clone();

@@ -68,6 +68,7 @@ fn dll_present(name: &str) -> bool {
 /// Full WGC/MF pipeline lands behind this interface. Until then, the backend
 /// reports encoder availability honestly and refuses to start when hardware
 /// encoding is required but missing.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct WindowsCaptureBackend {
     health: CaptureHealth,
     prefer_hardware: bool,
@@ -148,8 +149,10 @@ mod tests {
             health: CaptureHealth::default(),
             prefer_hardware: true,
         };
-        let mut settings = VideoSettings::default();
-        settings.hardware_encode = true;
+        let settings = VideoSettings {
+            hardware_encode: true,
+            ..VideoSettings::default()
+        };
         // May succeed in detecting encoders on developer machines; if none, must err.
         if detect_encoders().is_empty() {
             assert!(backend.start_rolling(&settings).is_err());

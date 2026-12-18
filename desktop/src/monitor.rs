@@ -69,8 +69,9 @@ impl GameProfile {
 
     pub fn accepts_custom_port(self) -> bool {
         match self {
-            Self::Game(id) => crate::games::adapter(id)
-                .is_some_and(|game| game.accepts_custom_port()),
+            Self::Game(id) => {
+                crate::games::adapter(id).is_some_and(|game| game.accepts_custom_port())
+            }
             Self::CustomTcp | Self::CustomUdp => true,
             _ => false,
         }
@@ -989,8 +990,7 @@ fn parse_router(text: &str, settings: &Settings, time: Timestamp) -> Vec<Endpoin
                 && settings.local_port.is_none_or(|value| value == local)
                 && settings.remote_port.is_none_or(|value| value == port);
             let game = if settings.automatic {
-                crate::games::identify_socket(transport, local, port, 0)
-                    .map(|game| game.profile())
+                crate::games::identify_socket(transport, local, port, 0).map(|game| game.profile())
             } else if let Some(id) = settings.selected_game {
                 workspace_match
                     .then(|| crate::games::adapter(id).map(|game| game.profile()))
@@ -1138,6 +1138,30 @@ pub fn detect_burst(probes: &[Probe], time: Timestamp) -> Option<Burst> {
     latency_increase.then_some(Burst::LatencyIncrease)
 }
 
+/// Correlate repeated failures within the public burst window. A hop can rate-limit
+/// probes, so these observations are evidence about scope, never fault attribution.
+pub fn correlate_burst(probes: &[Probe], time: Timestamp) -> &'static str {
+    let health = |target| {
+        let mut recent = probes.iter().filter(|row| {
+            row.target == target
+                && row.method == Method::Icmp
+                && (0..=10).contains(&(time - row.time).num_seconds())
+        });
+        let failed = recent.clone().filter(|row| row.ms.is_none()).count() >= 2;
+        (failed, recent.any(|row| row.ms.is_some()))
+    };
+    let (router_misses, router_replied) = health("Router");
+    if router_misses {
+        "Router probes also missed during the burst. Check the local link or router."
+    } else if router_replied && (health("ISPFirstHop").0 || health("ISPUpstream").0) {
+        "Router replies continued while ISP-hop probes also missed. An upstream issue is possible."
+    } else if router_replied {
+        "The router replied during the burst. The public probe evidence does not isolate the ISP or game server."
+    } else {
+        "There were too few router observations to localize the issue."
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1229,7 +1253,8 @@ mod tests {
     }
     #[test]
     fn java_filters_remote_tcp_port_and_measures_it() {
-        let settings = Settings::default().for_game(GameProfile::Game(crate::games::MINECRAFT_JAVA), 25565);
+        let settings =
+            Settings::default().for_game(GameProfile::Game(crate::games::MINECRAFT_JAVA), 25565);
         let rows = "tcp 6 120 ESTABLISHED src=192.168.50.23 dst=203.0.113.42 sport=49200 dport=25565 [ASSURED]\n\
                     tcp 6 120 TIME_WAIT src=192.168.50.23 dst=203.0.113.45 sport=49201 dport=25565 [ASSURED]\n\
                     udp 17 80 src=192.168.50.23 dst=203.0.113.43 sport=3074 dport=25565 [ASSURED]\n\
@@ -1239,15 +1264,18 @@ mod tests {
         assert_eq!(observations[0].key(), "203.0.113.42:25565");
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         assert!(tcp_time(Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port()).is_some());
-        let bedrock = Settings::default().for_game(GameProfile::Game(crate::games::MINECRAFT_BEDROCK), 19132);
+        let bedrock =
+            Settings::default().for_game(GameProfile::Game(crate::games::MINECRAFT_BEDROCK), 19132);
         assert_eq!(bedrock.transport, "udp");
         assert_eq!(bedrock.remote_port, Some(19132));
         assert_eq!(bedrock.local_port, None);
     }
     #[test]
     fn automatic_matches_known_games_and_the_workspace_rule_in_one_poll() {
-        let mut settings = Settings::default();
-        settings.local_port = Some(30000);
+        let settings = Settings {
+            local_port: Some(30000),
+            ..Settings::default()
+        };
         let settings = settings.for_game(GameProfile::Automatic, 25565);
         let rows = [
             "tcp 6 120 ESTABLISHED src=192.168.50.23 dst=203.0.113.41 sport=49200 dport=25565 [ASSURED]",
@@ -1316,29 +1344,5 @@ mod tests {
             ms: None,
         };
         assert!(detect_burst(&[first, distinct], time).is_some());
-    }
-}
-
-/// Correlate repeated failures within the public burst window. A hop can rate-limit
-/// probes, so these observations are evidence about scope, never fault attribution.
-pub fn correlate_burst(probes: &[Probe], time: Timestamp) -> &'static str {
-    let health = |target| {
-        let mut recent = probes.iter().filter(|row| {
-            row.target == target
-                && row.method == Method::Icmp
-                && (0..=10).contains(&(time - row.time).num_seconds())
-        });
-        let failed = recent.clone().filter(|row| row.ms.is_none()).count() >= 2;
-        (failed, recent.any(|row| row.ms.is_some()))
-    };
-    let (router_misses, router_replied) = health("Router");
-    if router_misses {
-        "Router probes also missed during the burst. Check the local link or router."
-    } else if router_replied && (health("ISPFirstHop").0 || health("ISPUpstream").0) {
-        "Router replies continued while ISP-hop probes also missed. An upstream issue is possible."
-    } else if router_replied {
-        "The router replied during the burst. The public probe evidence does not isolate the ISP or game server."
-    } else {
-        "There were too few router observations to localize the issue."
     }
 }

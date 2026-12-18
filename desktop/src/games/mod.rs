@@ -82,14 +82,19 @@ pub fn identify_socket(
     remote_port: u16,
     custom_port: u16,
 ) -> Option<&'static dyn GameAdapter> {
-    ALL.iter().copied().find(|game| {
-        game.matches_socket(proto, local_port, remote_port, custom_port)
-    })
+    ALL.iter()
+        .copied()
+        .find(|game| game.matches_socket(proto, local_port, remote_port, custom_port))
 }
 
 pub fn interesting_socket(proto: &str, local_port: u16, remote_port: u16) -> bool {
     ALL.iter().any(|game| {
-        game.matches_socket(proto, local_port, remote_port, game.remote_port().unwrap_or(0))
+        game.matches_socket(
+            proto,
+            local_port,
+            remote_port,
+            game.remote_port().unwrap_or(0),
+        )
     })
 }
 

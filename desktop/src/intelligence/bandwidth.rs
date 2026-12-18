@@ -32,8 +32,6 @@ pub struct BandwidthMonitor {
     latest: BandwidthSnapshot,
     /// From optional one-shot WAN speedtest (not NIC link speed).
     link_capacity_mbps: Option<f64>,
-    #[cfg(windows)]
-    prev_counters: Option<(u64, u64, Instant)>,
 }
 
 impl BandwidthMonitor {
@@ -44,7 +42,9 @@ impl BandwidthMonitor {
         {
             let mut snap = self.latest.clone();
             snap.capacity_mbps = self.link_capacity_mbps.or(snap.capacity_mbps);
-            if !snap.supported && snap.unavailable_reason.is_none() && self.link_capacity_mbps.is_some()
+            if !snap.supported
+                && snap.unavailable_reason.is_none()
+                && self.link_capacity_mbps.is_some()
             {
                 // Capacity baseline alone is still useful when live counters are empty.
                 snap.supported = true;

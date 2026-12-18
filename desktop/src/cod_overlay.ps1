@@ -151,9 +151,9 @@ public static class OverlayWindow {
         # Cheap FPS/VRAM from the already-recognized top strip whenever we are not on a
         # lobby/phase screen — do not wait for ping/loss or match detection will starve FPS.
         if ($phase -eq '') {
-            $fps = [regex]::Match($text, '(?i)(?:\bFPS\s*[:|]?\s*(\d{2,3}(?:[.,]\d+)?)|(\d{2,3}(?:[.,]\d+)?)\s*FPS\b)')
+            $fps = [regex]::Match($text, '(?i)\bFPS\s*[:|]?\s*(\d{2,3}(?:[.,]\d+)?)')
             if ($fps.Success) {
-                $fpsValue = if ($fps.Groups[1].Success) { $fps.Groups[1].Value } else { $fps.Groups[2].Value }
+                $fpsValue = $fps.Groups[1].Value
             }
             $vramPct = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*%')
             $vramGb = [regex]::Match($text, '(?i)\bVRAM\s*USAGE\s*[:|]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:GB|G)\b')
@@ -176,10 +176,7 @@ public static class OverlayWindow {
                     $near = $words | Where-Object {
                         $_.Text -match '^\d{1,4}(?:[.,]\d+)?$' -and
                         [Math]::Abs(($_.BoundingRect.Y + $_.BoundingRect.Height / 2) - ($box.Y + $box.Height / 2)) -le ($box.Height * 1.6) -and
-                        (
-                            ($_.BoundingRect.X -ge ($box.X + $box.Width - 2) -and $_.BoundingRect.X -le ($box.X + $box.Width + $box.Height * 4)) -or
-                            ($_.BoundingRect.X + $_.BoundingRect.Width -le ($box.X + 2) -and ($box.X - ($_.BoundingRect.X + $_.BoundingRect.Width)) -le ($box.Height * 4))
-                        )
+                        ($_.BoundingRect.X -ge ($box.X + $box.Width - 2) -and $_.BoundingRect.X -le ($box.X + $box.Width + $box.Height * 4))
                     } | Sort-Object {
                         [Math]::Abs(($_.BoundingRect.X + $_.BoundingRect.Width / 2) - ($box.X + $box.Width / 2))
                     } | Select-Object -First 1

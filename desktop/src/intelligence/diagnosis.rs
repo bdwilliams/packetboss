@@ -13,16 +13,14 @@ pub struct DiagnosisEngine {
     /// Recently closed incidents kept for sticky UI and dedupe.
     history: VecDeque<Incident>,
     next_id: u64,
+    /// First tick of an unbroken frame-pacing run that has not opened an incident yet.
+    frame_pacing_since: Option<Stamp>,
 }
 
-impl DiagnosisEngine {
-    pub fn new(config: DiagnosisConfig) -> Self {
-        Self {
-            config,
-            ..Self::default()
-        }
-    }
+/// FPS transitions (e.g. dropping into the 30 FPS lobby cap) look like brief hitches.
+const FRAME_PACING_OPEN_SECONDS: i64 = 4;
 
+impl DiagnosisEngine {
     pub fn active(&self) -> Option<&Incident> {
         self.active.as_ref()
     }
@@ -36,14 +34,28 @@ impl DiagnosisEngine {
         if let Some(active) = self.active.as_ref() {
             return Some(active);
         }
-        self.history.iter().rev().find(|incident| {
-            incident.recovered_sticky(now, self.config.sticky_after_recovery)
-        })
+        self.history
+            .iter()
+            .rev()
+            .find(|incident| incident.recovered_sticky(now, self.config.sticky_after_recovery))
     }
 
     pub fn evaluate(&mut self, input: &DiagnosisInput) -> Option<&Incident> {
         let now = input.now?;
-        let snapshot = classify(input, &self.config);
+        let mut snapshot = classify(input, &self.config);
+        if snapshot
+            .as_ref()
+            .is_some_and(|next| next.classification == Classification::FramePacing)
+        {
+            let since = *self.frame_pacing_since.get_or_insert(now);
+            if self.active.is_none()
+                && now.signed_duration_since(since).num_seconds() < FRAME_PACING_OPEN_SECONDS
+            {
+                snapshot = None;
+            }
+        } else {
+            self.frame_pacing_since = None;
+        }
 
         match (&mut self.active, snapshot) {
             (None, None) => {}
@@ -204,13 +216,7 @@ fn compatible_group(a: Classification, b: Classification) -> bool {
     a == b
         || matches!(
             (a, b),
-            (
-                Classification::MultipleFactors,
-                _
-            ) | (
-                _,
-                Classification::MultipleFactors
-            )
+            (Classification::MultipleFactors, _) | (_, Classification::MultipleFactors)
         )
 }
 
@@ -278,13 +284,18 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
         return None;
     }
     let game_loss = input.game_loss_pct.filter(|_| input.game_fresh);
-    let game_latency_high = input.game_latency_ms.zip(input.game_latency_baseline_ms).is_some_and(
-        |(current, base)| input.game_fresh && current >= (base + 25.0).max(base * 1.6),
-    ) || input
+    let game_latency_high = input
         .game_latency_ms
-        .is_some_and(|ms| input.game_fresh && ms >= 120.0 && input.game_latency_baseline_ms.is_none());
+        .zip(input.game_latency_baseline_ms)
+        .is_some_and(|(current, base)| {
+            input.game_fresh && current >= (base + 25.0).max(base * 1.6)
+        })
+        || input.game_latency_ms.is_some_and(|ms| {
+            input.game_fresh && ms >= 120.0 && input.game_latency_baseline_ms.is_none()
+        });
 
-    let game_impact = game_loss.is_some_and(|pct| pct >= config.game_loss_impact_pct) || game_latency_high;
+    let game_impact =
+        game_loss.is_some_and(|pct| pct >= config.game_loss_impact_pct) || game_latency_high;
     let router_bad = input.router.degraded();
     let isp_bad = input.isp.degraded();
     let public_bad = input.public.degraded();
@@ -296,14 +307,25 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
         && (game_impact || path_any || server_bad);
 
     let sys = &input.system;
+    // CoD caps menus/lobby at a steady 30 FPS (33.3 ms) while the GPU idles; that is a
+    // deliberate limiter, not match frame pacing. Real stutter at 30 FPS shows a wide p95
+    // or a loaded GPU/CPU.
+    let menu_fps_cap = sys.fps.is_some_and(|fps| (27.0..=33.5).contains(&fps))
+        && sys
+            .frame_time_ms
+            .is_none_or(|ft| (29.0..=37.5).contains(&ft))
+        && sys.frame_time_p95_ms.is_none_or(|p95| p95 <= 42.0)
+        && sys.gpu_pct.is_none_or(|gpu| gpu < 70.0)
+        && sys.cpu_pct.is_none_or(|cpu| cpu < 85.0);
     // High utilization alone is never a bottleneck without frame-time / impact evidence.
     // Pregame/lobby OCR still reports FPS; menu hitches are not match frame pacing.
     let frame_impact = !input.pregame_ui
+        && !menu_fps_cap
         && (sys.stutter_spike
             || sys.frame_time_ms.is_some_and(|ft| ft >= 28.0)
             || sys.fps.is_some_and(|fps| fps > 0.0 && fps < 45.0));
-    let cpu_pressure = sys.cpu_pct.is_some_and(|v| v >= 92.0)
-        || sys.game_cpu_pct.is_some_and(|v| v >= 90.0);
+    let cpu_pressure =
+        sys.cpu_pct.is_some_and(|v| v >= 92.0) || sys.game_cpu_pct.is_some_and(|v| v >= 90.0);
     let gpu_pressure = sys.gpu_pct.is_some_and(|v| v >= 97.0);
     let vram_pressure = sys.vram_pressure_pct.is_some_and(|v| v >= 92.0);
     let ram_pressure = sys.ram_used_pct.is_some_and(|v| v >= 92.0);
@@ -324,15 +346,24 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
     // Healthy short-circuit when we have enough independent evidence.
     let independent_ok = (input.router.healthy() || !input.router.available())
         && (input.isp.healthy() || !input.isp.available())
-        && (input.public.healthy() || input.public.available() && !public_bad || !input.public.available())
-        && (input.server.healthy() || !input.server.available() || !input.server.normally_responsive);
+        && (input.public.healthy()
+            || input.public.available() && !public_bad
+            || !input.public.available())
+        && (input.server.healthy()
+            || !input.server.available()
+            || !input.server.normally_responsive);
 
     let has_independent = input.router.available()
         || input.isp.available()
         || input.public.available()
         || input.server.available();
 
-    if !game_impact && !path_any && !server_bad && !congestion_signal && !system_issue && !frame_impact
+    if !game_impact
+        && !path_any
+        && !server_bad
+        && !congestion_signal
+        && !system_issue
+        && !frame_impact
     {
         return None;
     }
@@ -391,8 +422,20 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             contradictory.push(EvidenceItem::measured("game_reports", detail));
         }
     }
-    push_path_evidence(&mut supporting, &mut contradictory, "router", &input.router, router_bad);
-    push_path_evidence(&mut supporting, &mut contradictory, "isp", &input.isp, isp_bad);
+    push_path_evidence(
+        &mut supporting,
+        &mut contradictory,
+        "router",
+        &input.router,
+        router_bad,
+    );
+    push_path_evidence(
+        &mut supporting,
+        &mut contradictory,
+        "isp",
+        &input.isp,
+        isp_bad,
+    );
     push_path_evidence(
         &mut supporting,
         &mut contradictory,
@@ -466,7 +509,11 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             "Router path degraded while upstream public targets stayed healthier.".into(),
             Some("Inspect the LAN path to the router.".into()),
         )
-    } else if !router_bad && input.router.healthy() && (isp_bad || public_bad) && (isp_bad && public_bad || public_bad) {
+    } else if !router_bad
+        && input.router.healthy()
+        && (isp_bad || public_bad)
+        && (isp_bad && public_bad || public_bad)
+    {
         (
             Classification::IspOrUpstream,
             if game_impact {
@@ -479,11 +526,7 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             "Router remained healthy while multiple public targets degraded.".into(),
             Some("Capture timestamps for your ISP; local LAN looks comparatively healthy.".into()),
         )
-    } else if game_impact
-        && independent_ok
-        && !server_bad
-        && has_independent
-    {
+    } else if game_impact && independent_ok && !server_bad && has_independent {
         let peak = game_loss.unwrap_or(0.0);
         (
             Classification::GameReportedOnly,
@@ -501,7 +544,10 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             "Game reported loss or latency while independent network checks remained stable. Possible game-specific issue.".into(),
             Some("Compare game telemetry with PacketBoss checks; this may be server-side or route-specific beyond local probes.".into()),
         )
-    } else if (server_bad || game_impact) && !path_any && (input.public.healthy() || !input.public.available()) {
+    } else if (server_bad || game_impact)
+        && !path_any
+        && (input.public.healthy() || !input.public.available())
+    {
         (
             Classification::GameServerOrRoute,
             if game_impact {
@@ -514,7 +560,14 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             "Public internet remained healthier while direct game-server measurements and/or game telemetry degraded.".into(),
             Some("Note the server endpoint and region for later comparison.".into()),
         )
-    } else if count_true([router_bad, isp_bad, public_bad, server_bad, game_impact, congestion_signal]) >= 3
+    } else if count_true([
+        router_bad,
+        isp_bad,
+        public_bad,
+        server_bad,
+        game_impact,
+        congestion_signal,
+    ]) >= 3
     {
         (
             Classification::MultipleFactors,
@@ -579,8 +632,8 @@ fn classify_system(
     sys: &crate::intelligence::system_perf::SystemSignals,
     frame_impact: bool,
 ) -> Incident {
-    let cpu_pressure = sys.cpu_pct.is_some_and(|v| v >= 92.0)
-        || sys.game_cpu_pct.is_some_and(|v| v >= 90.0);
+    let cpu_pressure =
+        sys.cpu_pct.is_some_and(|v| v >= 92.0) || sys.game_cpu_pct.is_some_and(|v| v >= 90.0);
     let gpu_pressure = sys.gpu_pct.is_some_and(|v| v >= 97.0);
     let vram_pressure = sys.vram_pressure_pct.is_some_and(|v| v >= 92.0);
     let ram_pressure = sys.ram_used_pct.is_some_and(|v| v >= 92.0);
@@ -602,7 +655,8 @@ fn classify_system(
     .filter(|v| *v)
     .count();
 
-    let (classification, headline, summary, action, confidence) = if sys.thermal_throttle && frame_impact
+    let (classification, headline, summary, action, confidence) = if sys.thermal_throttle
+        && frame_impact
     {
         (
             Classification::ThermalThrottling,
@@ -636,7 +690,9 @@ fn classify_system(
             Classification::BackgroundInterference,
             "POSSIBLE BACKGROUND INTERFERENCE",
             "Frame times rose while a background process used significant CPU.",
-            Some(format!("Consider pausing {name}. PacketBoss will not terminate processes.")),
+            Some(format!(
+                "Consider pausing {name}. PacketBoss will not terminate processes."
+            )),
             Confidence::Medium,
         )
     } else if vram_pressure && frame_impact {
@@ -692,7 +748,10 @@ fn classify_system(
             Classification::FramePacing,
             "FRAME PACING PROBLEMS",
             "Frame times spiked while sustained CPU/GPU saturation was not confirmed.",
-            Some("Possible hitch or pacing issue; insufficient evidence for shader compilation.".into()),
+            Some(
+                "Possible hitch or pacing issue; insufficient evidence for shader compilation."
+                    .into(),
+            ),
             Confidence::Low,
         )
     } else if factors >= 2 {
@@ -713,7 +772,7 @@ fn classify_system(
         )
     };
 
-    let mut supporting = system_evidence(sys, true);
+    let supporting = system_evidence(sys, true);
     let mut contradictory = system_evidence(sys, false);
     if !sys.any_hardware_data {
         contradictory.push(EvidenceItem::inferred(
@@ -1162,11 +1221,39 @@ mod tests {
         input.system.stutter_spike = true;
         input.system.any_frame_data = true;
         input.system.any_hardware_data = false;
+        for secs in 0..FRAME_PACING_OPEN_SECONDS {
+            input.now = Some(stamp(secs));
+            engine.evaluate(&input);
+        }
+        input.now = Some(stamp(FRAME_PACING_OPEN_SECONDS));
         let incident = engine.evaluate(&input).expect("incident");
         assert!(matches!(
             incident.classification,
             Classification::FramePacing | Classification::InsufficientEvidence
         ));
+    }
+
+    #[test]
+    fn brief_fps_transition_does_not_open_frame_pacing() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.system.frame_time_ms = Some(45.0);
+        input.system.stutter_spike = true;
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = false;
+        for secs in 0..2 {
+            input.now = Some(stamp(secs));
+            assert!(engine.evaluate(&input).is_none());
+        }
+        input.system.frame_time_ms = Some(33.3);
+        input.system.fps = Some(30.0);
+        input.system.gpu_pct = Some(15.0);
+        input.system.cpu_pct = Some(18.0);
+        input.system.any_hardware_data = true;
+        for secs in 2..10 {
+            input.now = Some(stamp(secs));
+            assert!(engine.evaluate(&input).is_none());
+        }
     }
 
     #[test]
@@ -1179,6 +1266,41 @@ mod tests {
         input.system.fps = Some(22.0);
         input.system.any_frame_data = true;
         assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn steady_30_fps_menu_cap_does_not_open_frame_pacing() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.system.fps = Some(30.0);
+        input.system.frame_time_ms = Some(33.3);
+        input.system.frame_time_p95_ms = Some(34.0);
+        input.system.stutter_spike = true;
+        input.system.gpu_pct = Some(16.0);
+        input.system.cpu_pct = Some(19.0);
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = true;
+        assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn gpu_bound_30_fps_still_flags_frame_pacing() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.system.fps = Some(30.0);
+        input.system.frame_time_ms = Some(33.3);
+        input.system.stutter_spike = true;
+        input.system.gpu_pct = Some(99.0);
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = true;
+        let mut opened = false;
+        for _ in 0..30 {
+            if engine.evaluate(&input).is_some() {
+                opened = true;
+                break;
+            }
+        }
+        assert!(opened);
     }
 
     #[test]

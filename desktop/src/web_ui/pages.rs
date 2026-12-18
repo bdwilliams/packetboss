@@ -70,7 +70,7 @@ fn history(app: &Dashboard) -> Value {
             })
             .collect();
         json!({ "title": stamp, "details": archive::summarize(probes), "points": points })
-        } else if let Some((index, entry)) = selected {
+    } else if let Some((index, entry)) = selected {
         let endpoint = entry.endpoint.as_deref();
         let replays = entry
             .stamp
@@ -391,8 +391,8 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
                 "Enable “Read in-game overlay telemetry (OCR)” below and show Ping and Packet Loss on the in-game HUD (borderless fullscreen helps).",
             ));
         } else if app.cod_ocr_enabled && ocr_profile && app.cod_running == Some(true) {
-            let fresh = app.cod_ocr_latest.latency(now).is_some()
-                || app.cod_ocr_latest.loss(now).is_some();
+            let fresh =
+                app.cod_ocr_latest.latency(now).is_some() || app.cod_ocr_latest.loss(now).is_some();
             rows.push(if fresh {
                 requirement(
                     true,
@@ -425,9 +425,13 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
     }
 
     if app.router_enrichment {
-        let ssh_configured = app.workspace.as_ref().zip(app.settings.as_ref()).is_some_and(
-            |(root, settings)| monitor::router_ssh_configured(&root.join("work"), settings),
-        );
+        let ssh_configured = app
+            .workspace
+            .as_ref()
+            .zip(app.settings.as_ref())
+            .is_some_and(|(root, settings)| {
+                monitor::router_ssh_configured(&root.join("work"), settings)
+            });
         let router_ready = app.router_online == Some(true)
             && app
                 .router_live_verified
@@ -587,6 +591,7 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
             "No link capacity baseline yet.".into()
         },
         "speedtest_busy": app.speedtest_request.is_some(),
+        "speedtest_progress_pct": app.speedtest_progress_pct,
         "link_capacity": app.link_capacity.as_ref().map(|cap| json!({
             "download_mbps": cap.download_mbps,
             "upload_mbps": cap.upload_mbps,
@@ -748,7 +753,7 @@ fn details(app: &Dashboard, now: Timestamp) -> Value {
         "clear": app.clear,
         "can_confirm_server": can_confirm_server,
         "endpoint": app.candidate.as_ref().map(|endpoint| server_details(app, &endpoint.key(), now)),
-        "path": super::live_api::path_rows(app, now, app.match_is_active_for_api(now)),
+        "path": super::live_api::path_rows(app, now),
         "diagnostics": diagnostics(app, now),
         "events": app.notes.iter().map(event).collect::<Vec<_>>(),
         "incidents": incidents,

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const DOWNLOAD_BYTES: u64 = 20_000_000;
+const CHUNK_BYTES: u64 = 25_000_000;
 const UPLOAD_BYTES: usize = 8_000_000;
 const DOWNLOAD_URL: &str = "https://speed.cloudflare.com/__down";
 const UPLOAD_URL: &str = "https://speed.cloudflare.com/__up";
@@ -64,16 +64,59 @@ fn storage_path(workspace: &Path) -> PathBuf {
     workspace.join("work/packetboss-link-capacity.json")
 }
 
-/// Blocking download (+ optional upload) speed sample. Call from a worker thread.
-pub fn run_speedtest() -> Result<LinkCapacityBaseline, String> {
-    let download_bps = measure_download(DOWNLOAD_BYTES)?;
-    let download_mbps = bytes_per_sec_to_mbps(download_bps);
+#[derive(Clone, Debug)]
+pub enum SpeedtestUpdate {
+    Progress { pct: u8, status: String },
+    Done(Result<LinkCapacityBaseline, String>),
+}
+
+/// Blocking download (+ optional upload) speed sample with stage progress updates.
+pub fn run_speedtest_with_progress(tx: &std::sync::mpsc::Sender<SpeedtestUpdate>) {
+    let _ = tx.send(SpeedtestUpdate::Progress {
+        pct: 10,
+        status: "Warming up download (25 MB)…".into(),
+    });
+    let warmup_bps = match measure_download(CHUNK_BYTES) {
+        Ok(bps) => bps,
+        Err(err) => {
+            let _ = tx.send(SpeedtestUpdate::Done(Err(err)));
+            return;
+        }
+    };
+    let warmup_mbps = bytes_per_sec_to_mbps(warmup_bps);
+    // One short TCP stream cannot fill a multi-gig line, so faster links get more
+    // parallel streams with several reused-connection chunks each.
+    let (streams, chunks) = if warmup_mbps >= 200.0 {
+        (6, 4)
+    } else if warmup_mbps >= 50.0 {
+        (4, 2)
+    } else {
+        (1, 1)
+    };
+    let mut download_mbps = warmup_mbps;
+    if streams > 1 {
+        let _ = tx.send(SpeedtestUpdate::Progress {
+            pct: 30,
+            status: format!(
+                "Warm-up {warmup_mbps:.0} Mbps · testing {streams} parallel streams ({} MB)…",
+                streams * chunks * CHUNK_BYTES as usize / 1_000_000
+            ),
+        });
+        if let Ok(bps) = measure_download_parallel(streams, chunks) {
+            download_mbps = download_mbps.max(bytes_per_sec_to_mbps(bps));
+        }
+    }
     if download_mbps < 0.5 {
-        return Err(format!(
+        let _ = tx.send(SpeedtestUpdate::Done(Err(format!(
             "Speedtest download looked broken ({download_mbps:.2} Mbps). Check internet and try again."
-        ));
+        ))));
+        return;
     }
 
+    let _ = tx.send(SpeedtestUpdate::Progress {
+        pct: 65,
+        status: format!("Download {download_mbps:.0} Mbps · testing upload (8 MB)…"),
+    });
     let upload_mbps = measure_upload(UPLOAD_BYTES)
         .ok()
         .map(bytes_per_sec_to_mbps)
@@ -84,17 +127,23 @@ pub fn run_speedtest() -> Result<LinkCapacityBaseline, String> {
         .unwrap_or_default()
         .as_secs() as i64;
 
-    Ok(LinkCapacityBaseline {
+    let _ = tx.send(SpeedtestUpdate::Done(Ok(LinkCapacityBaseline {
         download_mbps,
         upload_mbps,
         measured_at,
         source: "cloudflare".into(),
-    })
+    })));
 }
 
 fn measure_download(bytes: u64) -> Result<f64, String> {
     let url = format!("{DOWNLOAD_URL}?bytes={bytes}");
-    let output = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd
         .args([
             "-fsSL",
             "--max-time",
@@ -117,6 +166,55 @@ fn measure_download(bytes: u64) -> Result<f64, String> {
         ));
     }
     parse_speed(&output.stdout)
+}
+
+/// Aggregate throughput of `streams` concurrent curl processes, each downloading
+/// `chunks` sequential chunks over one kept-alive connection.
+fn measure_download_parallel(streams: usize, chunks: usize) -> Result<f64, String> {
+    let url = format!("{DOWNLOAD_URL}?bytes={CHUNK_BYTES}&n=[1-{chunks}]");
+    let started = std::time::Instant::now();
+    let workers: Vec<_> = (0..streams)
+        .map(|_| {
+            let url = url.clone();
+            std::thread::spawn(move || -> u64 {
+                let mut cmd = Command::new("curl");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                let Ok(output) = cmd
+                    .args([
+                        "-s",
+                        "--max-time",
+                        "60",
+                        "-A",
+                        "PacketBoss-LinkCapacity/1.0",
+                        "-w",
+                        "%{stderr}%{size_download}\\n",
+                        &url,
+                    ])
+                    .stdout(std::process::Stdio::null())
+                    .output()
+                else {
+                    return 0;
+                };
+                String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .filter_map(|line| line.trim().parse::<u64>().ok())
+                    .sum()
+            })
+        })
+        .collect();
+    let total: u64 = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap_or(0))
+        .sum();
+    let secs = started.elapsed().as_secs_f64();
+    if total == 0 || secs <= 0.0 {
+        return Err("Parallel speedtest downloaded nothing.".into());
+    }
+    Ok(total as f64 / secs)
 }
 
 fn measure_upload(bytes: usize) -> Result<f64, String> {

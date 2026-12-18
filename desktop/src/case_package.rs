@@ -2,7 +2,7 @@
 
 use crate::archive::{self, Entry};
 use crate::intelligence::replay::ReplayClipMeta;
-use crate::monitor::{self, Timestamp};
+use crate::monitor::Timestamp;
 use crate::path_health;
 use chrono::Duration;
 use std::fs;
@@ -14,7 +14,6 @@ const PAD_MINUTES: i64 = 15;
 #[derive(Debug)]
 pub struct CasePackage {
     pub path: PathBuf,
-    pub included: Vec<String>,
 }
 
 /// Build a folder under `work/case-packages/` with evidence for one session.
@@ -26,7 +25,10 @@ pub fn export(
     now: Timestamp,
 ) -> Result<CasePackage, String> {
     let folder_name = package_folder_name(entry, now);
-    let root = workspace.join("work").join("case-packages").join(&folder_name);
+    let root = workspace
+        .join("work")
+        .join("case-packages")
+        .join(&folder_name);
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
 
     let mut included = Vec::new();
@@ -41,7 +43,8 @@ pub fn export(
             write_file(&root.join("path-health.md"), &markdown)?;
             included.push(format!("path-health.md ({label})"));
         }
-        None => missing.push("Path health log (no capture window or no overlapping incidents journal)".into()),
+        None => missing
+            .push("Path health log (no capture window or no overlapping incidents journal)".into()),
     }
 
     if clips.is_empty() {
@@ -56,9 +59,8 @@ pub fn export(
                 continue;
             }
             let dest = replays_dir.join(&clip.id);
-            copy_dir(&src, &dest).map_err(|error| {
-                format!("Failed to copy replay {}: {error}", clip.id)
-            })?;
+            copy_dir(&src, &dest)
+                .map_err(|error| format!("Failed to copy replay {}: {error}", clip.id))?;
             let kind = if clip.has_video { "video" } else { "telemetry" };
             included.push(format!("replays/{}/ ({kind})", clip.id));
         }
@@ -66,12 +68,8 @@ pub fn export(
 
     let case_md = build_case_index(entry, &included, &missing, now);
     write_file(&root.join("CASE.md"), &case_md)?;
-    included.insert(0, "CASE.md".into());
 
-    Ok(CasePackage {
-        path: root,
-        included,
-    })
+    Ok(CasePackage { path: root })
 }
 
 fn path_health_for_session(
@@ -149,11 +147,7 @@ fn package_folder_name(entry: &Entry, now: Timestamp) -> String {
         .map(sanitize_name)
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| now.format("%Y-%m-%d_%H%M%S").to_string());
-    format!(
-        "case-{}-{}",
-        base,
-        now.format("%Y%m%d_%H%M%S")
-    )
+    format!("case-{}-{}", base, now.format("%Y%m%d_%H%M%S"))
 }
 
 fn sanitize_name(value: &str) -> String {
@@ -190,7 +184,7 @@ fn copy_dir(src: &Path, dest: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::intelligence::replay::ReplayClipMeta;
-    use crate::monitor::{Event, Severity};
+    use crate::monitor::{self, Event, Severity};
     use crate::path_health::Incident;
 
     fn sample_entry() -> Entry {
@@ -217,10 +211,8 @@ mod tests {
 
     #[test]
     fn export_writes_case_index_and_reports() {
-        let dir = std::env::temp_dir().join(format!(
-            "packetboss-case-package-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("packetboss-case-package-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("work")).expect("work");
 

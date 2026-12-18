@@ -25,15 +25,6 @@ impl Confidence {
             Self::Insufficient => "Insufficient",
         }
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::High => "high",
-            Self::Medium => "medium",
-            Self::Low => "low",
-            Self::Insufficient => "insufficient",
-        }
-    }
 }
 
 /// UI / product severity for incidents and banners.
@@ -47,15 +38,6 @@ pub enum IncidentSeverity {
 }
 
 impl IncidentSeverity {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Healthy => "Healthy",
-            Self::Warning => "Warning",
-            Self::Impact => "Impact",
-            Self::Unknown => "Unknown",
-        }
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Healthy => "healthy",
@@ -299,10 +281,7 @@ impl PathWindow {
 
     pub fn healthy(&self) -> bool {
         // A single miss in a small window is not treated as unhealthy.
-        self.fresh
-            && self.samples >= 2
-            && self.loss_pct().unwrap_or(0.0) < 25.0
-            && !self.degraded()
+        self.fresh && self.samples >= 2 && self.loss_pct().unwrap_or(0.0) < 25.0 && !self.degraded()
     }
 
     pub fn available(&self) -> bool {
@@ -326,7 +305,6 @@ pub struct DiagnosisInput {
     pub isp: PathWindow,
     pub public: PathWindow,
     pub jitter_ms: Option<f64>,
-    pub jitter_baseline_ms: Option<f64>,
     pub download_mbps: Option<f64>,
     pub upload_mbps: Option<f64>,
     pub capacity_mbps: Option<f64>,

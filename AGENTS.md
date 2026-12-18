@@ -39,6 +39,23 @@ rtk cargo test
 rtk cargo run
 ```
 
+### Clean lint before every commit
+
+Every commit must pass both checks (run from `desktop/`):
+
+```bash
+rtk cargo fmt -- --check
+rtk cargo clippy --locked --all-targets -- -D warnings
+```
+
+- Fix findings rather than adding `#[allow]`. Only the structural lints in `[lints.clippy]` in `desktop/Cargo.toml` are allowed crate-wide.
+- Clippy on Windows does not compile macOS/Linux-only code. Before deleting code it reports as unused, check whether a `#[cfg(...)]` path on another platform uses it.
+- The repo hook `.githooks/pre-commit` runs both checks. Enable it once per clone with `git config core.hooksPath .githooks`. Do not bypass it with `--no-verify` unless Brian asks.
+
+### Bump and commit on every build
+
+Every local build gets a version bump and its own commit: increment the alpha number in `desktop/Cargo.toml` (and `desktop/Cargo.lock`), then commit the build's changes with that version in the subject. This applies whether or not Brian asks for a restart. Brian asked for this rule explicitly, so committing after a build does not need separate confirmation. Still do not push unless he asks.
+
 Windows local test binary (fixed path for Start with Windows):
 
 ```powershell

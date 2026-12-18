@@ -210,8 +210,8 @@ fn append_windows_netstat_sockets(result: &mut LocalDiscovery) {
             .and_then(|port| port.parse().ok())
             .unwrap_or(0);
         let owned = pids.contains(&pid);
-        let interesting = local_port
-            .is_some_and(|port| interesting_game_port(proto, port, remote_port));
+        let interesting =
+            local_port.is_some_and(|port| interesting_game_port(proto, port, remote_port));
         if !owned && !interesting {
             continue;
         }
@@ -390,7 +390,10 @@ pub fn local_game_active(discovery: &LocalDiscovery, profile: GameProfile, port:
     }
 }
 
-pub fn discovery_has_process(discovery: &LocalDiscovery, game: &dyn crate::games::GameAdapter) -> bool {
+pub fn discovery_has_process(
+    discovery: &LocalDiscovery,
+    game: &dyn crate::games::GameAdapter,
+) -> bool {
     discovery.game_processes.iter().any(|entry| {
         let name = entry.split('|').nth(1).unwrap_or(entry.as_str());
         crate::games::process_belongs_to(name, game)
@@ -402,13 +405,15 @@ pub fn discovery_process_label(
     profile: GameProfile,
 ) -> Option<&'static str> {
     let games: Vec<&'static dyn crate::games::GameAdapter> = match profile {
-        GameProfile::Automatic => crate::games::adapters_where(|game| game.requires_running_process()),
+        GameProfile::Automatic => {
+            crate::games::adapters_where(|game| game.requires_running_process())
+        }
         GameProfile::Game(_) => profile.adapter().into_iter().collect(),
         _ => return None,
     };
-    games.into_iter().find_map(|game| {
-        discovery_has_process(discovery, game).then_some(game.name())
-    })
+    games
+        .into_iter()
+        .find_map(|game| discovery_has_process(discovery, game).then_some(game.name()))
 }
 
 pub const QUIET_SECONDS: i64 = 60;
@@ -631,7 +636,7 @@ fn cod_phase_tracker_lobby_blocks_start_and_postmatch_exits_sooner() {
     tracker.observe_ocr_label(time(2), "Post-match screen");
     tracker.observe_ocr_label(time(4), "Post-match screen");
     assert_eq!(
-        tracker.held_exit_phase(time(4)).map(|(phase, label)| (phase, label)),
+        tracker.held_exit_phase(time(4)),
         Some((CodSessionPhase::PostMatch, "Post-match screen"))
     );
     assert_eq!(
@@ -659,7 +664,10 @@ pub const COD_HUD_JOIN_IN_SUSTAIN_SECONDS: i64 = 5;
 #[cfg(windows)]
 impl CodHud {
     pub fn observe(&mut self, time: Timestamp) {
-        if self.last.is_none_or(|last| (time - last).num_milliseconds() > 3_000) {
+        if self
+            .last
+            .is_none_or(|last| (time - last).num_milliseconds() > 3_000)
+        {
             self.since = Some(time);
             self.suppressed = false;
         }
@@ -728,7 +736,8 @@ impl CodMatchEnd {
 
     pub fn observe_absence(&mut self, time: Timestamp) {
         if self.saw_hud {
-            let start = self.absence
+            let start = self
+                .absence
                 .filter(|(_, last)| (time - *last).num_milliseconds() <= 3_000)
                 .map_or(time, |(first, _)| first);
             self.absence = Some((start, time));
@@ -846,9 +855,10 @@ impl GameWatch {
         self.previous
             .retain(|_, (seen, _)| (time - *seen).num_seconds() <= 25);
         let mut current = BTreeMap::new();
-        for endpoint in rows.iter().filter(|row| {
-            row.time == time && !crate::games::ignore_endpoint(row.address, row.port)
-        }) {
+        for endpoint in rows
+            .iter()
+            .filter(|row| row.time == time && !crate::games::ignore_endpoint(row.address, row.port))
+        {
             let expires = time + chrono::Duration::seconds(endpoint.ttl.clamp(0, 86_400));
             current
                 .entry(endpoint.key())
@@ -907,34 +917,40 @@ impl GameWatch {
                 active.push(endpoint.clone());
             }
             let can_confirm = if strict {
-                self.counters.get(key).is_some_and(|(outbound, _, inbound, _)| {
-                    let grew = |current: Option<u64>, previous: Option<u64>| {
-                        current.zip(previous).is_some_and(|(current, previous)| {
-                            current.saturating_sub(previous) >= 6
-                        })
-                    };
-                    grew(endpoint.packets, *outbound) && grew(endpoint.reply_packets, *inbound)
-                })
+                self.counters
+                    .get(key)
+                    .is_some_and(|(outbound, _, inbound, _)| {
+                        let grew = |current: Option<u64>, previous: Option<u64>| {
+                            current.zip(previous).is_some_and(|(current, previous)| {
+                                current.saturating_sub(previous) >= 6
+                            })
+                        };
+                        grew(endpoint.packets, *outbound) && grew(endpoint.reply_packets, *inbound)
+                    })
             } else {
                 active_now
             };
             if can_confirm {
-                self.renewals.entry(key.clone()).or_default().push_back(time);
+                self.renewals
+                    .entry(key.clone())
+                    .or_default()
+                    .push_back(time);
             } else if strict {
                 self.renewals.remove(key);
             }
         }
-        self.counters.extend(current.iter().map(|(key, (_, endpoint))| {
-            (
-                key.clone(),
+        self.counters
+            .extend(current.iter().map(|(key, (_, endpoint))| {
                 (
-                    endpoint.packets,
-                    endpoint.bytes,
-                    endpoint.reply_packets,
-                    endpoint.reply_bytes,
-                ),
-            )
-        }));
+                    key.clone(),
+                    (
+                        endpoint.packets,
+                        endpoint.bytes,
+                        endpoint.reply_packets,
+                        endpoint.reply_bytes,
+                    ),
+                )
+            }));
         self.previous.extend(
             current
                 .into_iter()
@@ -1046,7 +1062,12 @@ impl AutomaticSession {
         Some(previous)
     }
 
-    pub fn quiet(&mut self, time: Timestamp, activity: &[Endpoint], poll_rows: &[Endpoint]) -> bool {
+    pub fn quiet(
+        &mut self,
+        time: Timestamp,
+        activity: &[Endpoint],
+        poll_rows: &[Endpoint],
+    ) -> bool {
         let key = self.endpoint.key();
         let matching = |entry: &&Endpoint| entry.key() == key;
         // Same server still visible (even without counter growth) means the match is ongoing.
@@ -1062,6 +1083,72 @@ impl AutomaticSession {
     }
 }
 
+/// `Some(Some(pid))` when a matching process is running, `Some(None)` when the
+/// process list was read and no match was found, `None` if the snapshot failed.
+#[cfg(windows)]
+pub fn adapter_process_pid(
+    pred: impl Fn(&dyn crate::games::GameAdapter) -> bool,
+) -> Option<Option<u32>> {
+    let needles = crate::games::process_needles_where(pred);
+    if needles.is_empty() {
+        return Some(None);
+    }
+    process_names_pid(&needles)
+}
+
+#[cfg(windows)]
+pub fn call_of_duty_pid() -> Option<Option<u32>> {
+    adapter_process_pid(|game| game.requires_running_process() || game.supports_overlay_ocr())
+}
+
+#[cfg(windows)]
+fn process_names_pid(needles: &[&str]) -> Option<Option<u32>> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+
+    // The process list is sufficient here. No game process handle is needed.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                let name = entry
+                    .szExeFile
+                    .split(|unit| *unit == 0)
+                    .next()
+                    .unwrap_or_default();
+                let process = String::from_utf16_lossy(name);
+                if needles.iter().any(|needle| {
+                    let needle = needle.trim_end_matches(".exe");
+                    process.eq_ignore_ascii_case(needle)
+                        || process.eq_ignore_ascii_case(&format!("{needle}.exe"))
+                }) {
+                    found = Some(Some(entry.th32ProcessID));
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    if GetLastError() == ERROR_NO_MORE_FILES {
+                        found = Some(None);
+                    }
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1069,9 +1156,7 @@ mod tests {
     fn parses_local_tcp_socket_into_endpoint() {
         let discovery = LocalDiscovery {
             game_processes: vec!["1234|cod.exe".into()],
-            sockets: vec![
-                "SOCKET|udp|192.168.1.30:3074|203.0.113.42:3074".into(),
-            ],
+            sockets: vec!["SOCKET|udp|192.168.1.30:3074|203.0.113.42:3074".into()],
         };
         let time = crate::monitor::now();
         let mut ticks = BTreeMap::new();
@@ -1160,7 +1245,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn parses_ss_game_port_lines() {
-        let line = "udp   ESTAB 0 0 192.168.1.30:3074 203.0.113.42:3074 users:((\"cod\",pid=123,fd=10))";
+        let line =
+            "udp   ESTAB 0 0 192.168.1.30:3074 203.0.113.42:3074 users:((\"cod\",pid=123,fd=10))";
         assert_eq!(
             parse_ss_socket_line(line).as_deref(),
             Some("SOCKET|udp|192.168.1.30:3074|203.0.113.42:3074")
@@ -1176,7 +1262,9 @@ mod tests {
             time: start + chrono::Duration::seconds(4),
             address: "203.0.113.42".parse().unwrap(),
             port: 44998,
-            game: Some(crate::monitor::GameProfile::Game(crate::games::CALL_OF_DUTY)),
+            game: Some(crate::monitor::GameProfile::Game(
+                crate::games::CALL_OF_DUTY,
+            )),
             transport: "udp".into(),
             ttl: 30,
             assured: true,
@@ -1199,10 +1287,16 @@ mod tests {
         for _ in 0..4 {
             row.time += chrono::Duration::seconds(4);
             let activity = watch.observe(row.time, std::slice::from_ref(&row));
-            assert!(watch.preferred(&activity).is_none(), "TTL alone confirmed a match");
+            assert!(
+                watch.preferred(&activity).is_none(),
+                "TTL alone confirmed a match"
+            );
         }
         assert!(established_match_endpoint(std::slice::from_ref(&row)).is_none());
-        for (i, (sent, received)) in [(100, 100), (200, 101), (240, 140), (280, 180)].into_iter().enumerate() {
+        for (i, (sent, received)) in [(100, 100), (200, 101), (240, 140), (280, 180)]
+            .into_iter()
+            .enumerate()
+        {
             row.time += chrono::Duration::seconds(4);
             row.packets = Some(sent);
             row.reply_packets = Some(received);
@@ -1254,7 +1348,9 @@ mod tests {
             time: start + chrono::Duration::seconds(4),
             address: "203.0.113.42".parse().unwrap(),
             port: 3074,
-            game: Some(crate::monitor::GameProfile::Game(crate::games::CALL_OF_DUTY)),
+            game: Some(crate::monitor::GameProfile::Game(
+                crate::games::CALL_OF_DUTY,
+            )),
             transport: "udp".into(),
             ttl: 30,
             assured: true,
@@ -1312,7 +1408,9 @@ mod tests {
     fn call_of_duty_keeps_recording_while_same_server_remains_visible() {
         let start = crate::monitor::now();
         let mut row = Endpoint {
-            game: Some(crate::monitor::GameProfile::Game(crate::games::CALL_OF_DUTY)),
+            game: Some(crate::monitor::GameProfile::Game(
+                crate::games::CALL_OF_DUTY,
+            )),
             time: start,
             address: "203.0.113.42".parse().unwrap(),
             port: 3074,
@@ -1347,11 +1445,7 @@ mod tests {
             .is_none());
         let after = start + chrono::Duration::seconds(10);
         assert_eq!(
-            switching.follow_active_endpoint(
-                after,
-                &alternate,
-                std::slice::from_ref(&alternate)
-            ),
+            switching.follow_active_endpoint(after, &alternate, std::slice::from_ref(&alternate)),
             Some(row.key())
         );
         assert_eq!(switching.endpoint.key(), alternate.key());
@@ -1380,7 +1474,9 @@ mod tests {
             time: start + chrono::Duration::seconds(4),
             address: "203.0.113.42".parse().unwrap(),
             port: 3074,
-            game: Some(crate::monitor::GameProfile::Game(crate::games::CALL_OF_DUTY)),
+            game: Some(crate::monitor::GameProfile::Game(
+                crate::games::CALL_OF_DUTY,
+            )),
             transport: "udp".into(),
             ttl: 30,
             assured: true,
@@ -1455,87 +1551,5 @@ mod tests {
                 .address,
             other.address
         );
-    }
-}
-
-#[cfg(windows)]
-pub fn adapter_process_running(pred: impl Fn(&dyn crate::games::GameAdapter) -> bool) -> Option<bool> {
-    match adapter_process_pid(pred) {
-        Some(Some(_)) => Some(true),
-        Some(None) => Some(false),
-        None => None,
-    }
-}
-
-#[cfg(windows)]
-pub fn call_of_duty_running() -> Option<bool> {
-    adapter_process_running(|game| game.requires_running_process())
-}
-
-/// `Some(Some(pid))` when a matching process is running, `Some(None)` when the
-/// process list was read and no match was found, `None` if the snapshot failed.
-#[cfg(windows)]
-pub fn adapter_process_pid(
-    pred: impl Fn(&dyn crate::games::GameAdapter) -> bool,
-) -> Option<Option<u32>> {
-    let needles = crate::games::process_needles_where(pred);
-    if needles.is_empty() {
-        return Some(None);
-    }
-    process_names_pid(&needles)
-}
-
-#[cfg(windows)]
-pub fn call_of_duty_pid() -> Option<Option<u32>> {
-    adapter_process_pid(|game| {
-        game.requires_running_process() || game.supports_overlay_ocr()
-    })
-}
-
-#[cfg(windows)]
-fn process_names_pid(needles: &[&str]) -> Option<Option<u32>> {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
-        System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-            TH32CS_SNAPPROCESS,
-        },
-    };
-
-    // The process list is sufficient here. No game process handle is needed.
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = None;
-        if Process32FirstW(snapshot, &mut entry) != 0 {
-            loop {
-                let name = entry
-                    .szExeFile
-                    .split(|unit| *unit == 0)
-                    .next()
-                    .unwrap_or_default();
-                let process = String::from_utf16_lossy(name);
-                if needles.iter().any(|needle| {
-                    let needle = needle.trim_end_matches(".exe");
-                    process.eq_ignore_ascii_case(needle)
-                        || process.eq_ignore_ascii_case(&format!("{needle}.exe"))
-                }) {
-                    found = Some(Some(entry.th32ProcessID));
-                    break;
-                }
-                if Process32NextW(snapshot, &mut entry) == 0 {
-                    if GetLastError() == ERROR_NO_MORE_FILES {
-                        found = Some(None);
-                    }
-                    break;
-                }
-            }
-        }
-        CloseHandle(snapshot);
-        found
     }
 }

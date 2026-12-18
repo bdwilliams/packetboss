@@ -110,7 +110,13 @@ fn startup_command_quotes_path_and_preserves_unicode() {
 #[test]
 fn admin_task_xml_escapes_the_executable_path() {
     let xml = task_xml_utf16(Path::new(r"C:\Games\PacketBoss & Co\PacketBoss.exe"));
-    let text = String::from_utf16(&xml[2..].chunks(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>()).unwrap();
+    let text = String::from_utf16(
+        &xml[2..]
+            .chunks(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
     assert!(text.contains(r"<Command>C:\Games\PacketBoss &amp; Co\PacketBoss.exe</Command>"));
     assert!(text.contains("<RunLevel>HighestAvailable</RunLevel>"));
 }
@@ -159,7 +165,10 @@ pub fn install_admin_task() -> io::Result<()> {
 
 pub fn remove_admin_task() -> io::Result<()> {
     let output = schtasks(&["/Delete", "/TN", ADMIN_TASK, "/F"])?;
-    if output.status.success() || task_error(&output).to_ascii_lowercase().contains("cannot find")
+    if output.status.success()
+        || task_error(&output)
+            .to_ascii_lowercase()
+            .contains("cannot find")
     {
         Ok(())
     } else {
@@ -171,9 +180,11 @@ fn schtasks(args: &[&str]) -> io::Result<std::process::Output> {
     let system_root = std::env::var_os("SystemRoot")
         .ok_or_else(|| io::Error::other("Windows system directory is unavailable"))?;
     let program = Path::new(&system_root).join(r"System32\schtasks.exe");
-    crate::monitor::quiet(program.to_str().ok_or_else(|| {
-        io::Error::other("Invalid Windows system directory")
-    })?)
+    crate::monitor::quiet(
+        program
+            .to_str()
+            .ok_or_else(|| io::Error::other("Invalid Windows system directory"))?,
+    )
     .args(args)
     .output()
 }
@@ -275,6 +286,8 @@ pub fn request_admin() -> io::Result<()> {
     if result as usize > 32 {
         Ok(())
     } else {
-        Err(io::Error::other("Windows did not approve administrator launch"))
+        Err(io::Error::other(
+            "Windows did not approve administrator launch",
+        ))
     }
 }

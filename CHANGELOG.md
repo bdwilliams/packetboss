@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- Ignore CoD OCR FPS readings below 20 and the "number before FPS" fallback when it is really the ping value, which caused false Frame pacing incidents in pre- and post-game lobbies.
+- Link speedtest runs a 25 MB warm-up and then parallel streams on fast links, so multi-gig connections are no longer capped near 400 Mbps by a single short download.
+- Run speedtest always starts when clicked and shows live progress (stage, percent, and a progress bar) in Settings and on the Live Link chip.
+- Fix the macOS and Linux CI builds, which failed because auto-join helpers used Windows-only state outside a Windows-only block.
+- Require a clean `cargo fmt` and `cargo clippy -D warnings` before commits, with a repo pre-commit hook (`git config core.hooksPath .githooks`), and remove unused legacy egui code.
+- Experience Timeline marks diagnosis incidents with a shaded band, a dashed start line, and a label across all five lanes.
+- Frame pacing must last 4 seconds before an incident opens, so dropping into the 30 FPS lobby no longer flashes a warning.
+- Experience Timeline drops its subtitle and uses tighter padding and single-line lane labels so the five lanes have more room.
+- Live KPI row is now three matching cards (Performance with FPS and frame time, Game Latency, Packet Loss), each with a title, value, source line, and full-width sparkline.
+- Do not raise Frame pacing during CoD's steady 30 FPS menu/lobby cap when GPU and CPU are idle.
+- Click the Link chip on Live to run the link speedtest directly.
 - Remember an approved administrator launch in a Windows task, so later opens start elevated without another prompt.
 - Compact Live layout for short windows: tighter cards and path rows, drop the path-table heading, and hide Server history until it has enough matches.
 - Redesign Live around `design/live-experience.jpg`: session status bar, 2-column hero diagnosis card, 4-up KPI cards with inline sparklines, 5-lane synchronized Experience Timeline, 5-up subsystem health cards, Network Path + Experience Summary row, and a slim footer status bar.

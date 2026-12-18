@@ -136,11 +136,22 @@ impl Reading {
                 .filter(|value| (0.0..=max).contains(value))
         };
         let (vram_pct, vram_used_mb) = parse_vram_token(vram);
+        let loss = number(loss, 100.0).filter(|value| {
+            // Unlabeled top-row OCR fallback can pick up "VRAM USAGE 36%" as packet loss.
+            !(vram_pct.is_some_and(|vram| (value - vram).abs() < 0.01 && *value >= 20.0))
+        });
+        let fps = number(fps, 1000.0)
+            // CoD never shows sub-20 FPS in menus or matches; lower OCR reads are other HUD fields.
+            .filter(|value| *value >= 20.0)
+            // Reject when OCR grabbed the adjacent VRAM % as FPS.
+            .filter(|value| {
+                !vram_pct.is_some_and(|vram| (value - vram).abs() < 0.01 && *value < 60.0)
+            });
         Some(Self::Sample(Sample {
             time,
             latency: number(latency, 9999.0),
-            loss: number(loss, 100.0),
-            fps: number(fps, 1000.0),
+            loss,
+            fps,
             vram_pct,
             vram_used_mb,
         }))
@@ -154,20 +165,26 @@ fn parse_vram_token(raw: &str) -> (Option<f64>, Option<f64>) {
     }
     let lower = text.to_ascii_lowercase();
     if let Some(num) = lower.strip_suffix('%') {
-        let pct = num.replace(',', ".").parse::<f64>().ok()
+        let pct = num
+            .replace(',', ".")
+            .parse::<f64>()
+            .ok()
             .filter(|v| (0.0..=100.0).contains(v));
         return (pct, None);
     }
-    if let Some(num) = lower
-        .strip_suffix("gb")
-        .or_else(|| lower.strip_suffix('g'))
-    {
-        let gb = num.replace(',', ".").parse::<f64>().ok()
+    if let Some(num) = lower.strip_suffix("gb").or_else(|| lower.strip_suffix('g')) {
+        let gb = num
+            .replace(',', ".")
+            .parse::<f64>()
+            .ok()
             .filter(|v| (0.0..=64.0).contains(v));
         return (None, gb.map(|v| v * 1024.0));
     }
     // Bare number → treat as percent (older/partial OCR).
-    let pct = text.replace(',', ".").parse::<f64>().ok()
+    let pct = text
+        .replace(',', ".")
+        .parse::<f64>()
+        .ok()
         .filter(|v| (0.0..=100.0).contains(v));
     (pct, None)
 }
@@ -332,6 +349,11 @@ fn parses_both_metrics_and_rejects_invalid_or_missing_values() {
     };
     assert_eq!(sample.fps, Some(90.0));
     assert!((sample.vram_used_mb.unwrap() - 6.5 * 1024.0).abs() < 0.01);
+
+    let Some(Reading::Sample(sample)) = Reading::parse("SAMPLE|16||16|", time) else {
+        panic!("expected a sample");
+    };
+    assert_eq!(sample.fps, None);
     assert_eq!(encoded_command("AB"), "QQBCAA==");
 }
 
