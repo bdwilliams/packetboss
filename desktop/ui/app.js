@@ -125,10 +125,15 @@ function statusLabel(phase) {
 
 let pathSetupBound = false;
 
-function renderHealthChip(label, value, ok) {
-  const chip = document.createElement("span");
-  chip.className = `health-chip ${ok ? "ok" : "warn"}`;
+function renderHealthChip(label, value, ok, onClick, title) {
+  const chip = document.createElement(onClick ? "button" : "span");
+  chip.className = `health-chip ${ok ? "ok" : "warn"}${onClick ? " is-action" : ""}`;
   chip.append(node("span", label, "health-chip-label"), node("strong", value));
+  if (onClick) {
+    chip.type = "button";
+    chip.title = title || "";
+    chip.addEventListener("click", onClick);
+  }
   return chip;
 }
 
@@ -492,7 +497,7 @@ function drawChart(canvas, chart, match) {
   const w = canvas.clientWidth || canvas.width;
   const h = canvas.clientHeight || canvas.height;
   if (w < 2 || h < 2) return;
-  const pad = { l: 108, r: 14, t: 10, b: 22 };
+  const pad = { l: 128, r: 12, t: 6, b: 18 };
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = CHART_COLORS.bg;
   ctx.fillRect(0, 0, w, h);
@@ -525,7 +530,7 @@ function drawChart(canvas, chart, match) {
     { name: "Packet Loss", unit: "(%)", max: 5, color: CHART_COLORS.loss, pts: lossSeries },
   ];
 
-  const laneGap = 8;
+  const laneGap = 5;
   const laneH = (plotH - laneGap * (lanes.length - 1)) / lanes.length;
 
   ctx.font = CHART_FONT;
@@ -535,30 +540,23 @@ function drawChart(canvas, chart, match) {
     const yMid = y0 + laneH * 0.5;
     const yBot = y0 + laneH;
 
-    // Subtle horizontal grid lines
     ctx.strokeStyle = CHART_COLORS.grid;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(pad.l, y0);
-    ctx.lineTo(w - pad.r, y0);
     ctx.moveTo(pad.l, yBot);
     ctx.lineTo(w - pad.r, yBot);
     ctx.stroke();
 
-    // Left lane label
-    ctx.fillStyle = CHART_COLORS.label;
-    ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(lane.name, 8, yMid - 5);
+    ctx.textAlign = "left";
+    ctx.fillStyle = CHART_COLORS.label;
+    ctx.fillText(lane.name, 8, yMid);
     ctx.fillStyle = CHART_COLORS.axis;
-    ctx.fillText(lane.unit, 8, yMid + 7);
+    ctx.fillText(lane.unit, 8 + ctx.measureText(`${lane.name} `).width, yMid);
 
-    // Min / max axis ticks
     ctx.textAlign = "right";
     ctx.textBaseline = "top";
-    ctx.fillText(String(lane.max), pad.l - 8, y0);
-    ctx.textBaseline = "bottom";
-    ctx.fillText("0", pad.l - 8, yBot);
+    ctx.fillText(String(lane.max), pad.l - 6, y0);
 
     if (lane.ref && lane.ref.length) {
       drawLaneSeries(ctx, lane.ref, pad.l, y0 + 2, plotW, laneH - 4, lane.max, lane.refColor, 1.3, true);
@@ -570,11 +568,11 @@ function drawChart(canvas, chart, match) {
   ctx.fillStyle = CHART_COLORS.axis;
   ctx.textBaseline = "alphabetic";
   ctx.textAlign = "left";
-  ctx.fillText("-3m", pad.l, h - 5);
+  ctx.fillText("-3m", pad.l, h - 4);
   ctx.textAlign = "center";
-  ctx.fillText("-1m30s", pad.l + plotW * 0.5, h - 5);
+  ctx.fillText("-1m30s", pad.l + plotW * 0.5, h - 4);
   ctx.textAlign = "right";
-  ctx.fillText("now", w - pad.r, h - 5);
+  ctx.fillText("now", w - pad.r, h - 4);
 }
 
 function applyPayload(data) {
@@ -642,7 +640,20 @@ function applyPayload(data) {
         h.router_enrichment ? h.router_label || "—" : "Off",
         h.router_enrichment ? Boolean(h.router_ok) : true
       ),
-      renderHealthChip("Link", h.link_label || "—", Boolean(h.link_ok)),
+      renderHealthChip(
+        "Link",
+        h.link_label || "—",
+        Boolean(h.link_ok),
+        h.link_label === "Testing…"
+          ? null
+          : () => {
+            post("run-speedtest");
+            pollSoon();
+          },
+        h.link_ok
+          ? "Re-run the Cloudflare link speedtest (~20 MB down, not during a match)"
+          : "Run the Cloudflare link speedtest now (~20 MB down, not during a match)"
+      ),
     ];
     if (h.ocr_show) {
       chips.push(renderHealthChip("OCR", h.ocr_label || "—", Boolean(h.ocr_ok)));
@@ -832,7 +843,6 @@ function applyPayload(data) {
   pushHistory(liveHistory.loss, parseNum(gr.loss));
 
   drawSparkline("spark-fps", liveHistory.fps, "#14d890");
-  drawSparkline("spark-ft", liveHistory.ft, "#c084fc");
   drawSparkline("spark-ping", liveHistory.ping, "#14d890");
   drawSparkline("spark-loss", liveHistory.loss, "#f87171", [0, 5]);
 

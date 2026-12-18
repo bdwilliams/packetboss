@@ -138,42 +138,42 @@
       </section>
 
       <div class="live-stage" id="live-stage">
-      <!-- 4-up KPI Row with inline sparklines -->
+      <!-- 3-up KPI Row: same structure per card (title, value, detail line, sparkline) -->
       <section class="kpi-grid" id="live-metrics" aria-label="Key metrics">
         <article class="kpi-card">
-          <div class="kpi-top">
-            <div class="kpi-value" id="sys-fps">—</div>
-            <div class="kpi-label">FPS · Current</div>
+          <div class="kpi-title">Performance</div>
+          <div class="kpi-main">
+            <span class="kpi-value" id="sys-fps">—</span>
+            <span class="kpi-unit">FPS</span>
           </div>
-          <canvas class="kpi-spark" id="spark-fps" width="120" height="32" aria-hidden="true"></canvas>
+          <div class="kpi-detail">
+            <span class="kpi-label">Frame time</span>
+            <span class="kpi-detail-val" id="sys-frame-time">—</span>
+          </div>
+          <canvas class="kpi-spark" id="spark-fps" width="240" height="30" aria-hidden="true"></canvas>
         </article>
         <article class="kpi-card">
-          <div class="kpi-top">
-            <div class="kpi-value" id="sys-frame-time">—</div>
-            <div class="kpi-label">Frame Time</div>
+          <div class="kpi-title">Game Latency</div>
+          <div class="kpi-main">
+            <span class="kpi-value" id="game-latency">—</span>
           </div>
-          <canvas class="kpi-spark" id="spark-ft" width="120" height="32" aria-hidden="true"></canvas>
+          <div class="kpi-detail">
+            <span class="kpi-label">Game reported</span>
+            <span class="metric-avg" id="game-latency-avg" hidden></span>
+            <span class="metric-baseline" id="game-latency-baseline" hidden></span>
+          </div>
+          <canvas class="kpi-spark" id="spark-ping" width="240" height="30" aria-hidden="true"></canvas>
         </article>
         <article class="kpi-card">
-          <div class="kpi-top">
-            <div class="kpi-value" id="game-latency">—</div>
-            <div class="kpi-meta-inline">
-              <span class="kpi-label" id="game-latency-label">Game Latency</span>
-              <span class="metric-avg" id="game-latency-avg" hidden></span>
-              <span class="metric-baseline" id="game-latency-baseline" hidden></span>
-            </div>
+          <div class="kpi-title">Packet Loss</div>
+          <div class="kpi-main">
+            <span class="kpi-value" id="game-loss">—</span>
           </div>
-          <canvas class="kpi-spark" id="spark-ping" width="120" height="32" aria-hidden="true"></canvas>
-        </article>
-        <article class="kpi-card">
-          <div class="kpi-top">
-            <div class="kpi-value" id="game-loss">—</div>
-            <div class="kpi-meta-inline">
-              <span class="kpi-label" id="game-loss-label">Packet Loss</span>
-              <span class="metric-baseline" id="game-loss-baseline" hidden></span>
-            </div>
+          <div class="kpi-detail">
+            <span class="kpi-label">Game reported</span>
+            <span class="metric-baseline" id="game-loss-baseline" hidden></span>
           </div>
-          <canvas class="kpi-spark" id="spark-loss" width="120" height="32" aria-hidden="true"></canvas>
+          <canvas class="kpi-spark" id="spark-loss" width="240" height="30" aria-hidden="true"></canvas>
         </article>
       </section>
 
@@ -182,7 +182,6 @@
         <div class="timeline-head">
           <div>
             <h2 class="timeline-title" id="chart-title">Experience Timeline</h2>
-            <p class="timeline-sub">Synchronized frame time, GPU/CPU, game latency, and packet loss · last 3 minutes</p>
           </div>
           <div class="timeline-pills" aria-hidden="true">
             <span class="timeline-pill active">3m live</span>

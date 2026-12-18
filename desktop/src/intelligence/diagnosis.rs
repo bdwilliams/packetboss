@@ -296,9 +296,18 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
         && (game_impact || path_any || server_bad);
 
     let sys = &input.system;
+    // CoD caps menus/lobby at a steady 30 FPS (33.3 ms) while the GPU idles; that is a
+    // deliberate limiter, not match frame pacing. Real stutter at 30 FPS shows a wide p95
+    // or a loaded GPU/CPU.
+    let menu_fps_cap = sys.fps.is_some_and(|fps| (27.0..=33.5).contains(&fps))
+        && sys.frame_time_ms.is_none_or(|ft| (29.0..=37.5).contains(&ft))
+        && sys.frame_time_p95_ms.is_none_or(|p95| p95 <= 42.0)
+        && sys.gpu_pct.is_none_or(|gpu| gpu < 70.0)
+        && sys.cpu_pct.is_none_or(|cpu| cpu < 85.0);
     // High utilization alone is never a bottleneck without frame-time / impact evidence.
     // Pregame/lobby OCR still reports FPS; menu hitches are not match frame pacing.
     let frame_impact = !input.pregame_ui
+        && !menu_fps_cap
         && (sys.stutter_spike
             || sys.frame_time_ms.is_some_and(|ft| ft >= 28.0)
             || sys.fps.is_some_and(|fps| fps > 0.0 && fps < 45.0));
@@ -1179,6 +1188,41 @@ mod tests {
         input.system.fps = Some(22.0);
         input.system.any_frame_data = true;
         assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn steady_30_fps_menu_cap_does_not_open_frame_pacing() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.system.fps = Some(30.0);
+        input.system.frame_time_ms = Some(33.3);
+        input.system.frame_time_p95_ms = Some(34.0);
+        input.system.stutter_spike = true;
+        input.system.gpu_pct = Some(16.0);
+        input.system.cpu_pct = Some(19.0);
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = true;
+        assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn gpu_bound_30_fps_still_flags_frame_pacing() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.system.fps = Some(30.0);
+        input.system.frame_time_ms = Some(33.3);
+        input.system.stutter_spike = true;
+        input.system.gpu_pct = Some(99.0);
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = true;
+        let mut opened = false;
+        for _ in 0..30 {
+            if engine.evaluate(&input).is_some() {
+                opened = true;
+                break;
+            }
+        }
+        assert!(opened);
     }
 
     #[test]

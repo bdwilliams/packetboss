@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Experience Timeline drops its subtitle and uses tighter padding and single-line lane labels so the five lanes have more room.
+- Live KPI row is now three matching cards (Performance with FPS and frame time, Game Latency, Packet Loss), each with a title, value, source line, and full-width sparkline.
+- Do not raise Frame pacing during CoD's steady 30 FPS menu/lobby cap when GPU and CPU are idle.
+- Click the Link chip on Live to run the link speedtest directly.
 - Remember an approved administrator launch in a Windows task, so later opens start elevated without another prompt.
 - Compact Live layout for short windows: tighter cards and path rows, drop the path-table heading, and hide Server history until it has enough matches.
 - Redesign Live around `design/live-experience.jpg`: session status bar, 2-column hero diagnosis card, 4-up KPI cards with inline sparklines, 5-lane synchronized Experience Timeline, 5-up subsystem health cards, Network Path + Experience Summary row, and a slim footer status bar.
