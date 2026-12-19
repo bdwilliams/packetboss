@@ -688,15 +688,74 @@ function renderRequirements(host, rows) {
   });
 }
 
+const SETTINGS_GROUPS = [
+  ["detection", "Game detection"],
+  ["path", "Network path"],
+  ["router", "Router SSH"],
+  ["alerts", "Alerts"],
+  ["replays", "Replays & video"],
+  ["setup", "Setup checks"],
+  ["app", "App & startup"],
+  ["diagnostics", "Diagnostics"],
+];
+
+const SETTINGS_TOGGLE_GROUPS = {
+  "auto-detect": "detection",
+  "auto-locate": "detection",
+  "cod-ocr": "detection",
+  "full-packet-capture": "detection",
+  "router-enrichment": "router",
+  "desktop-alerts": "alerts",
+  "audio-alerts": "alerts",
+  "video-capture": "replays",
+  "auto-record-incidents": "replays",
+  "launch-admin": "app",
+  "start-with-windows": "app",
+  "always-on-top": "app",
+  "debug-logging": "diagnostics",
+};
+
+// Survives leaving and returning to Settings within the session.
+let settingsGroup = "detection";
+
+function selectSettingsGroup(state, id) {
+  if (!state.groups[id]) return;
+  settingsGroup = id;
+  for (const [key, { tab, body }] of Object.entries(state.groups)) {
+    const active = key === id;
+    body.hidden = !active;
+    tab.classList.toggle("active", active);
+    if (active) tab.setAttribute("aria-current", "true");
+    else tab.removeAttribute("aria-current");
+  }
+  pane.closest("main").scrollTop = 0;
+}
+
 function mountSettings(data) {
-  title(
-    "Settings",
-    action("Start recording", "start-recording"),
-    action("Test sound", "test-sound"),
-    action("Check for updates", "check-updates"),
-    action("Copy debug dump", "copy-debug-dump"),
-  );
-  const readiness = section(pane, "Setup & readiness");
+  title("Settings", action("Start recording", "start-recording"));
+  const layout = node("div", null, "settings-layout");
+  const sideNav = node("nav", null, "settings-nav");
+  sideNav.setAttribute("aria-label", "Settings sections");
+  const content = node("div", null, "settings-content");
+  layout.append(sideNav, content);
+  pane.append(layout);
+  const groups = {};
+  for (const [id, label] of SETTINGS_GROUPS) {
+    const tab = node("button", null, "settings-nav-item");
+    tab.type = "button";
+    const badge = node("span", null, "settings-nav-badge");
+    badge.hidden = true;
+    tab.append(node("span", label), badge);
+    const body = node("div", null, "settings-group");
+    body.hidden = true;
+    body.setAttribute("aria-label", label);
+    body.setAttribute("role", "region");
+    tab.addEventListener("click", () => selectSettingsGroup(pageParts, id));
+    sideNav.append(tab);
+    content.append(body);
+    groups[id] = { tab, body, badge, toggles: node("div", null, "settings-grid") };
+  }
+  const readiness = section(groups.setup.body, "Capture tools");
   readiness.append(node("p", "Check optional capture tools before you play. Downloads open the vendor site; follow the steps below, then Recheck. Network monitoring and telemetry bookmarks work without these tools.", "muted"));
   const readinessStatus = node("p", "Checking installed tools…", "muted");
   readinessStatus.setAttribute("role", "status");
@@ -705,11 +764,9 @@ function mountSettings(data) {
   const openTools = action("Open tools folder", "open-tools-folder");
   const toolsHost = node("div");
   readiness.append(toolbar(recheck, openTools), toolsFolder, readinessStatus, toolsHost);
-  const requirements = section(pane, "Monitoring readiness");
+  const requirements = section(groups.setup.body, "Monitoring readiness");
   const requirementsHost = node("div");
   requirements.append(requirementsHost);
-  const prefs = section(pane, "Monitoring and startup");
-  const controls = node("div", null, "settings-grid");
   const detection = node("select");
   const profileLabel = node("label", "Detection profile", "field");
   profileLabel.append(detection);
@@ -717,7 +774,7 @@ function mountSettings(data) {
   const profileControls = toolbar(profileLabel, port.wrapper);
   const buildInfo = node("p", null, "muted build-id");
   const intelNote = node("p", null, "muted");
-  const path = section(pane, "Path probe targets");
+  const path = section(groups.path.body, "Path probe targets");
   const router = field("Router LAN IP", data.router);
   const first = field("ISP first hop", data.isp_first);
   const upstream = field("ISP upstream", data.isp_upstream);
@@ -728,7 +785,7 @@ function mountSettings(data) {
   const test = button("Test targets", () => targets(true));
   const suggest = action("Suggest ISP hops", "suggest-hops");
   const pathStatus = node("p", null, "muted");
-  const link = section(pane, "Link capacity");
+  const link = section(groups.path.body, "Link capacity");
   const speedtest = button("Run speedtest", () => {
     post("run-speedtest");
     if (typeof pollSoon === "function") pollSoon();
@@ -748,19 +805,35 @@ function mountSettings(data) {
   link.append(toolbar(speedtest), speedtestBar, speedtestStatus, speedtestLatency, speedtestNote);
   const wizardHost = node("div");
   const updateStatus = node("p", null, "muted");
-  prefs.append(
+  section(groups.detection.body, "Game detection").append(
     profileControls,
-    controls,
-    intelNote,
-    buildInfo,
-    updateStatus,
+    groups.detection.toggles,
+  );
+  section(groups.router.body, "Router enrichment").append(
+    node("p", "Optional. Reads connection tracking from your router over SSH to help confirm the game server. Path probes and game detection work without it.", "muted"),
+    groups.router.toggles,
+    toolbar(action("Set up router SSH", "open-router")),
+  );
+  groups.router.body.append(wizardHost);
+  section(groups.alerts.body, "Alerts").append(
+    groups.alerts.toggles,
+    toolbar(action("Test sound", "test-sound")),
+  );
+  section(groups.replays.body, "Replays & video").append(groups.replays.toggles, intelNote);
+  section(groups.app.body, "App & startup").append(
+    groups.app.toggles,
     toolbar(
-      action("Set up router SSH", "open-router"),
+      action("Check for updates", "check-updates"),
       action("Replay first-run setup", "onboarding", { command: "restart" }),
     ),
+    updateStatus,
+  );
+  section(groups.diagnostics.body, "Debugging").append(
+    groups.diagnostics.toggles,
+    buildInfo,
+    toolbar(action("Copy debug dump", "copy-debug-dump")),
   );
   path.append(toolbar(router.wrapper, first.wrapper, upstream.wrapper), toolbar(save, test, suggest), pathStatus);
-  pane.append(wizardHost);
   const setProfile = () => {
     const profile = pageData.profiles.find((item) => item[0] === detection.value);
     if (profile?.[2] != null && detection.value !== pageData.profile) port.control.value = profile[2];
@@ -768,8 +841,26 @@ function mountSettings(data) {
   };
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
-  pageParts = { readinessStatus, toolsFolder, recheck, openTools, toolsHost, requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
-    buildInfo, intelNote, updateStatus, speedtest, speedtestBar, speedtestBarFill, speedtestStatus, speedtestLatency, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
+  pageParts = { groups, readinessStatus, toolsFolder, recheck, openTools, toolsHost, requirementsHost, detection, port, router, first, upstream, save, test, suggest, pathStatus,
+    buildInfo, intelNote, updateStatus, speedtest, speedtestBar, speedtestBarFill, speedtestStatus, speedtestLatency, wizardHost, wizard: null, diagnostics: diagnosticPanel(groups.diagnostics.body) };
+  selectSettingsGroup(pageParts, settingsGroup);
+}
+
+function settingsToggle([key, label, checked]) {
+  const toggle = node("input");
+  toggle.type = "checkbox";
+  toggle.checked = checked;
+  toggle.addEventListener("change", () => post("set-preference", { key, value: toggle.checked }));
+  const row = node("label", null, "check-field");
+  row.append(toggle, node("span", label));
+  return row;
+}
+
+function setSettingsBadge(group, count, label) {
+  group.badge.hidden = !count;
+  group.badge.textContent = count ? String(count) : "";
+  if (count) group.badge.setAttribute("aria-label", label);
+  else group.badge.removeAttribute("aria-label");
 }
 
 function renderSettings(data) {
@@ -803,15 +894,12 @@ function renderSettings(data) {
   });
   for (const control of state.toolsHost.querySelectorAll("button")) clearBusy(control);
   renderRequirements(state.requirementsHost, data.requirements);
-  update(state.controls, data.toggles || [], (toggles) => toggles.map(([key, label, checked]) => {
-    const toggle = node("input");
-    toggle.type = "checkbox";
-    toggle.checked = checked;
-    toggle.addEventListener("change", () => post("set-preference", { key, value: toggle.checked }));
-    const row = node("label", null, "check-field");
-    row.append(toggle, node("span", label));
-    return row;
-  }));
+  const setupIssues = (data.requirements || []).filter((item) => !item.ok).length;
+  setSettingsBadge(state.groups.setup, setupIssues, `${setupIssues} setup check${setupIssues === 1 ? "" : "s"} need attention`);
+  for (const [id, group] of Object.entries(state.groups)) {
+    const toggles = (data.toggles || []).filter(([key]) => (SETTINGS_TOGGLE_GROUPS[key] || "app") === id);
+    update(group.toggles, toggles, (rows) => rows.map(settingsToggle));
+  }
   update(state.detection, data.profiles || [], (profiles) => profiles.map(([name]) => new Option(name, name)));
   state.detection.value = data.profile || "";
   state.detection.disabled = !data.editable_detection;
@@ -906,6 +994,7 @@ function renderRouterWizard(state, wizard) {
       publicKey, toolbar(...buttons), status);
     state.wizardHost.append(card);
     state.wizard = { buttons, status, publicKey };
+    selectSettingsGroup(state, "router");
   }
   const { buttons, status, publicKey } = state.wizard;
   status.textContent = wizard.status || "";
