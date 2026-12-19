@@ -147,9 +147,11 @@
             <span class="kpi-unit">FPS</span>
           </div>
           <div class="kpi-detail">
-            <span class="kpi-label">Frame time</span>
+            <span class="kpi-label" id="sys-frame-label">Frame time</span>
             <span class="kpi-detail-val" id="sys-frame-time">—</span>
           </div>
+          <div class="kpi-detail" id="sys-frame-stats">1% low — · p95 —</div>
+          <div class="kpi-detail" id="sys-frame-source">Waiting for frame telemetry</div>
           <canvas class="kpi-spark" id="spark-fps" width="240" height="30" aria-hidden="true"></canvas>
         </article>
         <article class="kpi-card">

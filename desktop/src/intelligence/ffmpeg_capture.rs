@@ -217,13 +217,16 @@ impl CaptureBackend for FfmpegCaptureBackend {
             return Err("FFmpeg desktop capture is Windows-first for now.".into());
         }
 
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start FFmpeg: {e}"))?;
-        self.child = Some(child);
-        self.health.rolling = true;
-        self.health.last_error = None;
-        Ok(())
+        #[cfg(windows)]
+        {
+            let child = cmd
+                .spawn()
+                .map_err(|e| format!("Failed to start FFmpeg: {e}"))?;
+            self.child = Some(child);
+            self.health.rolling = true;
+            self.health.last_error = None;
+            Ok(())
+        }
     }
 
     fn stop_rolling(&mut self) -> Result<(), String> {

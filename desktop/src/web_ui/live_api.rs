@@ -961,7 +961,7 @@ fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<R
     })
 }
 
-fn baseline_compares(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec<BaselineCompare> {
+fn baseline_compares(app: &Dashboard, _now: Timestamp, match_active: bool) -> Vec<BaselineCompare> {
     if !match_active {
         return Vec::new();
     }
@@ -969,11 +969,11 @@ fn baseline_compares(app: &Dashboard, now: Timestamp, match_active: bool) -> Vec
     let endpoint = app.candidate.as_ref().map(|e| e.key());
     let mut rows = Vec::new();
     #[cfg(windows)]
-    let current_latency = app.cod_ocr_latest.latency(now);
+    let current_latency = app.cod_ocr_latest.latency(_now);
     #[cfg(not(windows))]
     let current_latency = None;
     #[cfg(windows)]
-    let current_loss = app.cod_ocr_latest.loss(now);
+    let current_loss = app.cod_ocr_latest.loss(_now);
     #[cfg(not(windows))]
     let current_loss = None;
     for (metric, current) in [

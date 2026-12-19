@@ -1,0 +1,47 @@
+# PacketBoss roadmap
+
+Prioritized from the December 18, 2026 product review. These are proposals, not delivery dates. [Known limitations](known-limitations.md) records what is implemented and what still needs validation.
+
+## In progress
+
+### 1. Capture real frame intervals
+
+Use PresentMon on Windows to distinguish application frame-pacing spikes from network symptoms. Surface source, freshness, average/peak frame intervals, p95, and lows in Live and save source/statistics in telemetry bookmarks. Preserve explicit OCR/RTSS fallback labels.
+
+Initial implementation: optional external PresentMon console executable, CoD PID targeting, bounded rolling statistics, and Performance tile integration. Remaining acceptance: validate in a real Windows CoD match, process exit/restart, missing dependency, ETW permissions, capture overhead, and coexistence with other ETW consumers. Extend process targeting beyond CoD and consider dependency distribution after validation.
+
+## Next candidates
+
+### 2. Explain each incident and the next useful action
+
+Show the synchronized observations, confidence, missing evidence, and a concrete next check. Example: game-reported loss with healthy independent probes should describe that disagreement rather than blame the ISP. Build on the existing diagnosis evidence view.
+
+### 3. Attribute background bandwidth
+
+Replace placeholder totals and empty process rows with real Windows sampling. Identify the application downloading/uploading during an incident; correlate it with latency before suggesting congestion. Optional router-device attribution follows PC sampling.
+
+### 4. Measure loaded latency / bufferbloat
+
+Measure baseline RTT and latency during separate download/upload stages of the existing speedtest. Report latency increase and probe loss separately from throughput. Make deliberate test traffic and bandwidth consumption clear; run outside a match.
+
+### 5. Compare troubleshooting changes
+
+Allow labels such as Ethernet/Wi-Fi, VPN on/off, and QoS enabled/disabled. Compare latency distributions, loss, frame pacing, and incident frequency across comparable game/server conditions. Show sample counts and confounders instead of implying a controlled experiment.
+
+### 6. Finish shareable incident replays
+
+Build on the existing FFmpeg capture and video/HUD player. Establish video/telemetry alignment, finish pre/post-event recording, and export a short clip with optional burned-in evidence. Validate overhead and fullscreen behavior before treating capture as reliable.
+
+## Supporting improvements
+
+- Complete game-specific CPU/memory/disk attribution.
+- Add hardware temperature, clock, power, and throttle sensors where supported.
+- Make F8 remappable and explain hotkey conflicts.
+- Add explicit IP/hostname redaction and a preview for shared reports/case packages.
+- Add update download/install handling beyond opening the release asset.
+- Add session/replay storage limits and cleanup controls; path-health retention already exists.
+- Keep macOS/Linux capability descriptions explicit rather than promising Windows parity.
+
+## Product constraints
+
+Keep the second-monitor dashboard glanceable and stable. Keep game-reported, server-probe, and path-probe measurements separate. Prefer completing the collectors and evidence behind the existing interface over adding more dashboard panels.

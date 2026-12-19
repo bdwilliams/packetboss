@@ -21,6 +21,14 @@ pub struct TelemetrySample {
     pub upload_mbps: Option<f64>,
     pub fps: Option<f64>,
     pub frame_time_ms: Option<f64>,
+    #[serde(default)]
+    pub frame_source: Option<String>,
+    #[serde(default)]
+    pub frame_time_max_ms: Option<f64>,
+    #[serde(default)]
+    pub frame_time_p95_ms: Option<f64>,
+    #[serde(default)]
+    pub low_1pct_fps: Option<f64>,
     pub cpu_pct: Option<f64>,
     pub gpu_pct: Option<f64>,
     pub vram_pressure_pct: Option<f64>,
@@ -437,16 +445,18 @@ impl ReplayController {
     }
 
     pub fn capture_health(&self) -> CaptureHealth {
-        let mut health = self.capture.health();
+        let health = self.capture.health();
         #[cfg(windows)]
-        {
+        let health = {
+            let mut health = health;
             if health.encoder.is_none() {
                 health.encoder = super::capture_windows::detect_encoders()
                     .into_iter()
                     .next()
                     .map(|e| e.label);
             }
-        }
+            health
+        };
         health
     }
 
@@ -640,6 +650,10 @@ mod tests {
                 upload_mbps: None,
                 fps: None,
                 frame_time_ms: None,
+                frame_source: None,
+                frame_time_max_ms: None,
+                frame_time_p95_ms: None,
+                low_1pct_fps: None,
                 cpu_pct: None,
                 gpu_pct: None,
                 vram_pressure_pct: None,
@@ -681,6 +695,10 @@ mod tests {
                 upload_mbps: None,
                 fps: None,
                 frame_time_ms: None,
+                frame_source: None,
+                frame_time_max_ms: None,
+                frame_time_p95_ms: None,
+                low_1pct_fps: None,
                 cpu_pct: None,
                 gpu_pct: None,
                 vram_pressure_pct: None,

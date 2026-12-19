@@ -6,6 +6,7 @@ pub mod baselines;
 pub mod capture_windows;
 pub mod diagnosis;
 pub mod ffmpeg_capture;
+pub mod frame_capture;
 pub mod link_capacity;
 pub mod replay;
 pub mod reputation;

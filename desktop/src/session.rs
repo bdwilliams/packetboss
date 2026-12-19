@@ -421,6 +421,7 @@ pub const COD_ALERT_QUIET_SECONDS: i64 = 40;
 
 /// Coarse Call of Duty session phase for Live gating (lobby vs match vs post-match).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(windows, test))]
 pub enum CodSessionPhase {
     Unknown,
     Lobby,
@@ -428,7 +429,9 @@ pub enum CodSessionPhase {
     PostMatch,
 }
 
+#[cfg(any(windows, test))]
 impl CodSessionPhase {
+    #[cfg(windows)]
     pub fn api_label(self) -> &'static str {
         match self {
             Self::Unknown => "unknown",
@@ -450,10 +453,14 @@ impl CodSessionPhase {
 }
 
 /// How long a lobby OCR label must stick before ending a recording (brief flicker ignored).
+#[cfg(any(windows, test))]
 pub const COD_LOBBY_END_HOLD_SECONDS: i64 = 6;
+#[cfg(any(windows, test))]
 pub const COD_POSTMATCH_END_HOLD_SECONDS: i64 = 2;
+#[cfg(any(windows, test))]
 pub const COD_OCR_PHASE_FRESH_SECONDS: i64 = 4;
 
+#[cfg(any(windows, test))]
 pub fn classify_ocr_phase_label(label: &str) -> Option<CodSessionPhase> {
     match label {
         "Signing in" | "Searching for a match" | "Waiting for players" => {
@@ -465,6 +472,7 @@ pub fn classify_ocr_phase_label(label: &str) -> Option<CodSessionPhase> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg(any(windows, test))]
 pub struct CodPhaseEvidence {
     /// Socket / Packet Monitor / confirmed auto-session / player confirm / sustained HUD session.
     pub strong_match: bool,
@@ -476,13 +484,16 @@ pub struct CodPhaseEvidence {
 
 /// Tracks OCR lobby/post-match labels with hold times so brief flicker does not flip phase.
 #[derive(Default)]
+#[cfg(any(windows, test))]
 pub struct CodPhaseTracker {
     /// (kind, first continuous sighting, last sighting)
     ocr: Option<(CodSessionPhase, Timestamp, Timestamp)>,
     label: Option<&'static str>,
 }
 
+#[cfg(any(windows, test))]
 impl CodPhaseTracker {
+    #[cfg(windows)]
     pub fn clear(&mut self) {
         *self = Self::default();
     }
@@ -502,6 +513,7 @@ impl CodPhaseTracker {
         };
     }
 
+    #[cfg(windows)]
     pub fn ocr_label(&self, now: Timestamp) -> Option<&'static str> {
         self.fresh_ocr(now).and(self.label)
     }
