@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ['desktop-v*']
+    tags: ['desktop-v*', '!desktop-v*-*']
     paths:
       - 'desktop/**'
       - 'Release-Notes.ps1'
@@ -36,6 +36,8 @@ jobs:
         run: ./.github/scripts/test-release-draft.ps1
 
   build:
+    outputs:
+      stable: ${{ steps.metadata.outputs.stable }}
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +86,7 @@ jobs:
             throw "The tag does not match Cargo version $version."
           }
           "version=$version" >> $env:GITHUB_OUTPUT
+          "stable=$($version -cmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
           New-Item -ItemType Directory -Path "${{ runner.temp }}/package" -Force | Out-Null
       - name: Package Windows executable
         if: runner.os == 'Windows'
@@ -161,7 +164,7 @@ jobs:
           if-no-files-found: error
 
   draft:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && needs.build.outputs.stable == 'true'
     needs: [build, release-command]
     runs-on: ubuntu-latest
     permissions:
@@ -174,7 +177,7 @@ jobs:
         with:
           path: packages
           merge-multiple: true
-      - name: Create cross-platform prerelease draft
+      - name: Create stable release draft
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

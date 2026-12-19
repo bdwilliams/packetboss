@@ -142,7 +142,9 @@ powershell -File desktop/build-windows.ps1
 powershell -File desktop/installer/build-installer.ps1
 ```
 
-To release, move the `[Unreleased]` notes in [`CHANGELOG.md`](CHANGELOG.md) under a heading for the Cargo version, then push a tag of `desktop-v` plus that version (for example `desktop-v3.0.0`). CI builds Windows, macOS, and Linux packages, the Windows installer, and SHA-256 sidecars, then drafts a GitHub release with that changelog section as notes and `CHANGELOG.md` attached. Versions with a pre-release suffix (such as `-alpha.N`) are marked as prereleases.
+Alpha versions are development builds: version bumps and commits do not create tags or GitHub Releases. Use local builds or the Windows/macOS/Linux artifacts attached to successful Actions runs. CI ignores prerelease tags for the release-build trigger.
+
+For an official **stable** release, move the `[Unreleased]` notes in [`CHANGELOG.md`](CHANGELOG.md) under a heading for the Cargo version, then push a tag of `desktop-v` plus that version (for example `desktop-v3.0.0`). CI builds Windows, macOS, and Linux packages, the Windows installer, and SHA-256 sidecars, then drafts a GitHub release with that changelog section as notes and `CHANGELOG.md` attached. Only stable `desktop-vX.Y.Z` tags can create release drafts; alpha, beta, RC, and build-metadata tags are excluded. Request a stable release explicitly before creating its tag.
 
 ## Contributing
 
