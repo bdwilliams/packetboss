@@ -4049,10 +4049,12 @@ impl eframe::App for Dashboard {
             web_ui::startup_error(ctx, &error);
             return;
         }
+        let mut acted = false;
         while let Some(action) = self.web_live.next_action() {
             web_ui::dispatch_web_action(ctx, self, action);
+            acted = true;
         }
-        self.web_live.sync(self, monitor::now());
+        self.web_live.sync(ctx, self, monitor::now(), acted);
     }
 }
 

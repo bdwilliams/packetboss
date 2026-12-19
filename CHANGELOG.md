@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Rebuild the web UI's live snapshot at most twice a second (immediately after a button press) instead of on every window frame, trimming CPU during window drags, resizes, and save-on-close.
+
 - Stop re-probing hardware encoder DLLs, the FFmpeg location, elevation, and session-detail CSVs on every UI frame; results are now briefly cached, cutting background disk and driver work while PacketBoss sits on a second monitor.
 
 - Make the replay bookmark hotkey remappable in Settings → Replays & video (`F6`–`F12`, `Pause`, `ScrollLock`, or `Disabled`) with conflict notes for keys commonly used by Steam, overlays, or fullscreen toggles.

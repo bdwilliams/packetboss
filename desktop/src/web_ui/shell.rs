@@ -2,11 +2,14 @@ use super::{live_api, WebAction};
 use crate::monitor::Timestamp;
 use crate::Dashboard;
 use raw_window_handle::HasWindowHandle;
+use std::cell::Cell;
 use std::sync::{mpsc, Arc, RwLock};
+use std::time::{Duration, Instant};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::http::{Response, StatusCode};
 use wry::{Rect, WebView, WebViewBuilder};
 
+const SYNC_INTERVAL: Duration = Duration::from_millis(500);
 const INDEX_HTML: &str = include_str!("../../ui/index.html");
 const STYLES_CSS: &str = include_str!("../../ui/styles.css");
 const APP_JS: &str = include_str!("../../ui/app.js");
@@ -18,6 +21,7 @@ pub struct LiveWebHost {
     view: Option<WebView>,
     live_json: Arc<RwLock<Vec<u8>>>,
     action_rx: mpsc::Receiver<WebAction>,
+    last_sync: Cell<Option<Instant>>,
 }
 
 impl LiveWebHost {
@@ -28,6 +32,7 @@ impl LiveWebHost {
                 br#"{"page":"live","phase":"waiting"}"#.to_vec(),
             )),
             action_rx: mpsc::channel().1,
+            last_sync: Cell::new(None),
         }
     }
 
@@ -74,7 +79,15 @@ impl LiveWebHost {
         Ok(())
     }
 
-    pub fn sync(&self, app: &Dashboard, now: Timestamp) {
+    /// Rebuilds the polled JSON at most every `SYNC_INTERVAL` unless `force` (a web action
+    /// just ran), since egui frames can outpace the UI's 1 Hz poll.
+    pub fn sync(&self, ctx: &eframe::egui::Context, app: &Dashboard, now: Timestamp, force: bool) {
+        let since = self.last_sync.get().map(|last| last.elapsed());
+        if let Some(since) = since.filter(|since| !force && *since < SYNC_INTERVAL) {
+            ctx.request_repaint_after(SYNC_INTERVAL - since);
+            return;
+        }
+        self.last_sync.set(Some(Instant::now()));
         let payload = live_api::snapshot(app, now);
         if let Ok(bytes) = serde_json::to_vec(&payload) {
             if let Ok(mut guard) = self.live_json.write() {
