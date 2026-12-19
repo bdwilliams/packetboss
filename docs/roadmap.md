@@ -10,15 +10,17 @@ Use PresentMon on Windows to distinguish application frame-pacing spikes from ne
 
 Initial implementation: optional external PresentMon console executable, detected-game PID targeting, bounded rolling statistics, and Performance tile integration. Remaining acceptance: validate in real Windows game matches, process exit/restart, missing dependency, ETW permissions, capture overhead, and coexistence with other ETW consumers. Settings now provides guided dependency setup and executable checks; consider bundled dependency distribution after validation.
 
+### 3. Attribute background bandwidth
+
+Initial Windows implementation is complete: native adapter counter deltas, per-process TCP/UDP ETW sampling, PID-aware Live rows, replay evidence, and directional speedtest comparisons. Missing privileges, dropped ETW events, route/counter changes, and stale samples stay explicit. The game and PacketBoss are excluded from background candidates; usage alone does not establish congestion.
+
+Remaining acceptance: validate sustained upload/download, UDP and IPv6, process restarts, NIC/VPN changes, standard-user fallback, and overhead on a Windows gaming PC. Router-device attribution remains future work. [Measurement scopes and checks](bandwidth.md).
+
 ## Next candidates
 
 ### 2. Explain each incident and the next useful action
 
 Show the synchronized observations, confidence, missing evidence, and a concrete next check. Example: game-reported loss with healthy independent probes should describe that disagreement rather than blame the ISP. Build on the existing diagnosis evidence view.
-
-### 3. Attribute background bandwidth
-
-Replace placeholder totals and empty process rows with real Windows sampling. Identify the application downloading/uploading during an incident; correlate it with latency before suggesting congestion. Optional router-device attribution follows PC sampling.
 
 ### 4. Measure loaded latency / bufferbloat
 

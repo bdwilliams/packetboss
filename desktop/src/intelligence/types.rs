@@ -308,6 +308,7 @@ pub struct DiagnosisInput {
     pub download_mbps: Option<f64>,
     pub upload_mbps: Option<f64>,
     pub capacity_mbps: Option<f64>,
+    pub upload_capacity_mbps: Option<f64>,
     pub top_bandwidth_process: Option<String>,
     pub endpoint: Option<String>,
     pub game: Option<String>,

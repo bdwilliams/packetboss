@@ -19,6 +19,10 @@ pub struct TelemetrySample {
     pub jitter_ms: Option<f64>,
     pub download_mbps: Option<f64>,
     pub upload_mbps: Option<f64>,
+    #[serde(default)]
+    pub bandwidth_adapter: Option<String>,
+    #[serde(default)]
+    pub bandwidth_processes: Vec<super::bandwidth::ProcessBandwidth>,
     pub fps: Option<f64>,
     pub frame_time_ms: Option<f64>,
     #[serde(default)]
@@ -648,6 +652,8 @@ mod tests {
                 jitter_ms: None,
                 download_mbps: None,
                 upload_mbps: None,
+                bandwidth_adapter: None,
+                bandwidth_processes: Vec::new(),
                 fps: None,
                 frame_time_ms: None,
                 frame_source: None,
@@ -693,6 +699,8 @@ mod tests {
                 jitter_ms: Some(2.0),
                 download_mbps: None,
                 upload_mbps: None,
+                bandwidth_adapter: None,
+                bandwidth_processes: Vec::new(),
                 fps: None,
                 frame_time_ms: None,
                 frame_source: None,

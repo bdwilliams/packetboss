@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Replace placeholder Windows bandwidth with native adapter rates and per-process TCP/UDP attribution, show app/PID rates on Live, retain them in replay evidence, and compare upload/download pressure with separate speedtest references.
+
+- Run macOS CI tests and packages on Apple Silicon; stop using Intel macOS runners.
+
 - Reserve official release tags and GitHub release drafts for stable versions; alpha/development builds remain local builds or CI artifacts.
 
 - Capture frame intervals for the detected game process, prefer its connection owner, and keep CoD OCR/lobby state separate from other games. Add Settings setup/readiness with guided PresentMon/FFmpeg downloads, executable checks, and a shared tools folder.

@@ -9,7 +9,7 @@
   <img src="docs/images/live-dashboard.png" alt="PacketBoss Live Experience Dashboard" width="860" />
 </p>
 
-> Windows is the primary platform (WebView2, administrator mode, Call of Duty OCR, and Packet Monitor). macOS and Linux builds ship from CI for contributors and path-probe use.
+> Windows is the primary platform (WebView2, administrator mode, Call of Duty OCR, and Packet Monitor). macOS Apple Silicon (ARM64) and Linux builds ship from CI for contributors and path-probe use.
 
 ## Features
 
@@ -24,6 +24,7 @@
 - **Incident diagnosis** — classifies network, server, and frame-pacing problems from combined evidence. Frame-pacing checks ignore CoD's 30 FPS menu cap and brief FPS transitions.
 - **Call of Duty telemetry OCR (Windows)** — reads in-game ping, packet loss, FPS, and VRAM from the HUD, and detects lobby and post-match screens.
 - **Replays and bookmarks** — high-impact incidents are bookmarked automatically with telemetry. Press **F8** or **Save Replay** to bookmark by hand. Gameplay video capture (FFmpeg) is opt-in.
+- **PC bandwidth attribution (Windows)** — live adapter download/upload rates and per-process TCP/UDP traffic, with PID/game labels and replay evidence. Per-app collection needs administrator permissions. [Scopes and limitations](docs/bandwidth.md).
 - **Link capacity speedtest** — Cloudflare-based download/upload baseline. Fast links get parallel streams so multi-gig connections measure correctly.
 - **Optional router SSH enrichment** — read-only conntrack for stronger NAT-side game server identification.
 - **Sessions and Path health** — review captures, compare the same server, and export ISP-ready Markdown and case packages.

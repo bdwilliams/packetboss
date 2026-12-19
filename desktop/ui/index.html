@@ -324,7 +324,11 @@
       </div>
 
       <details class="bandwidth-panel" id="bandwidth-panel" hidden>
-        <summary>Bandwidth</summary>
+        <summary id="bandwidth-summary">PC bandwidth · collecting samples</summary>
+        <p class="bandwidth-reason" id="bandwidth-scope"></p>
+        <p class="bandwidth-reason">App rows: TCP/UDP across adapters, excluding loopback. Adapter totals include LAN/VPN traffic and can differ from the app rows.</p>
+        <p class="bandwidth-reason" id="bandwidth-capacity"></p>
+        <p class="bandwidth-reason" id="bandwidth-top" hidden></p>
         <p class="bandwidth-reason" id="bandwidth-reason" hidden></p>
         <div class="table-wrap">
           <table class="path-table" id="bandwidth-table">

@@ -13,7 +13,8 @@ This describes the implementation, not hardware validation. Windows is the prima
 - Optional PresentMon 2.x console capture for the detected game PID during active matches: measured application present intervals, one-second mean FPS/frame time and peak frame interval, five-second p95 and 1%/0.1% lows. Fresh PresentMon data takes precedence over OCR/RTSS; missing or stale capture falls back honestly. Lows require at least 100/1,000 frames respectively. Setup and metric definitions: [frame-capture.md](frame-capture.md).
 - Opt-in Windows FFmpeg rolling desktop capture and MP4 clip export, with hardware encoder discovery (NVENC/AMF/QSV). FFmpeg must be installed separately. Capture uses GDI desktop grab, has no audio, and currently caps capture at 30 FPS / 8 Mbps.
 - Replay video player with telemetry HUD presets and time-based overlay lookup. Telemetry-only bookmarks also render a HUD; exact video/event alignment remains a limitation below.
-- Cloudflare download/upload capacity baseline. This is a speedtest, not passive bandwidth attribution or a loaded-latency test.
+- Windows PC-adapter receive/send rates from IP Helper counters and per-process TCP/UDP rates from a private kernel-network ETW session. Live shows PID/name/rates and saves the leading rows in replay telemetry. Administrator permissions are needed for ETW; missing/incomplete/stale attribution stays unavailable.
+- Cloudflare download/upload capacity baseline. Congestion comparisons use separate directional references; this is not a loaded-latency test.
 
 ## Partial or unavailable
 
@@ -25,7 +26,7 @@ This describes the implementation, not hardware validation. Windows is the prima
 | Vendor hardware sensors | AMD ADLX, NVIDIA NVML, Intel telemetry, temperatures, effective clocks, power, and throttle flags are not connected. |
 | Process attribution | Game CPU, game memory, per-process disk activity, and background-process interference collectors are incomplete. GPU-engine attribution is already implemented when a game PID is known. |
 | Storage | Disk activity and latency exist; queue depth, throughput, free space, and game-drive attribution are not fully collected. |
-| Passive bandwidth | Windows totals currently return placeholder zeros and process rows are empty. They must not be read as evidence that the network is idle. Per-process rates and router-device rates remain unfinished. |
+| Passive bandwidth | Implemented on Windows, pending live traffic/overhead validation. Adapter totals follow the route to a public probe; per-app TCP/UDP spans adapters, with loopback addresses excluded. LAN/VPN traffic and offload/buffering can make these scopes differ. These are not router/WAN measurements. ETW loss or access errors withhold app rates; kernel event versions outside the supported v1/v2 layouts are ignored. Router-device rates remain unfinished. |
 | Native gameplay capture | The WGC/Media Foundation backend remains a scaffold. Working MP4 capture uses FFmpeg instead. Exclusive-fullscreen capture reliability and FPS impact need hardware testing. |
 | Replay alignment and post-event capture | Player/overlay plumbing exists, but exact alignment is not established. The bookmark path saves the available buffer immediately; the configured post-event duration is not a guarantee that future telemetry/video is appended. |
 | Burned-in overlays | HUD presets render in the app; exporting video with the overlay burned in is not implemented. |

@@ -347,7 +347,7 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
                 "ok",
                 "Windows permissions",
                 "Administrator",
-                "Packet Monitor, full-match capture, UDP flow RTT sampling, and PresentMon ETW capture have administrator permissions.",
+                "Packet Monitor, frame capture, and per-app bandwidth attribution have administrator permissions.",
             )
         } else {
             requirement(

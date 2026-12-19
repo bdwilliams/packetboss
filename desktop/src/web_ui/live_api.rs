@@ -185,6 +185,9 @@ pub struct BandwidthPayload {
     pub upload: Option<String>,
     pub capacity: Option<String>,
     pub capacity_summary: Option<String>,
+    pub scope: String,
+    pub attribution_available: bool,
+    pub attribution_reason: Option<String>,
     pub top: Option<String>,
     pub processes: Vec<BandwidthRow>,
 }
@@ -192,6 +195,8 @@ pub struct BandwidthPayload {
 #[derive(Clone, Debug, Serialize)]
 pub struct BandwidthRow {
     pub name: String,
+    pub pid: u32,
+    pub is_game: bool,
     pub download: String,
     pub upload: String,
 }
@@ -1172,6 +1177,17 @@ fn bandwidth_payload(app: &Dashboard) -> Option<BandwidthPayload> {
             upload: snap.total_upload_mbps.map(|v| format!("{v:.1} Mbps")),
             capacity,
             capacity_summary,
+            scope: snap
+                .adapter
+                .as_ref()
+                .map(|adapter| {
+                    format!(
+                        "PC adapter: {adapter}. Includes LAN/VPN traffic; not measured WAN usage."
+                    )
+                })
+                .unwrap_or_else(|| "PC adapter not selected.".into()),
+            attribution_available: snap.attribution_available,
+            attribution_reason: snap.attribution_reason.clone(),
             top: snap.top_process_name.clone(),
             processes: snap
                 .processes
@@ -1179,18 +1195,23 @@ fn bandwidth_payload(app: &Dashboard) -> Option<BandwidthPayload> {
                 .take(8)
                 .map(|p| BandwidthRow {
                     name: p.name.clone(),
+                    pid: p.pid,
+                    is_game: p.is_game,
                     download: format!("{:.1} Mbps", p.download_mbps),
                     upload: format!("{:.1} Mbps", p.upload_mbps),
                 })
                 .collect(),
         }),
         None if capacity.is_some() => Some(BandwidthPayload {
-            supported: true,
-            reason: None,
+            supported: false,
+            reason: Some("Bandwidth samples unavailable.".into()),
             download: None,
             upload: None,
             capacity,
             capacity_summary,
+            scope: "Speedtest reference only; no live adapter measurements.".into(),
+            attribution_available: false,
+            attribution_reason: None,
             top: None,
             processes: Vec::new(),
         }),

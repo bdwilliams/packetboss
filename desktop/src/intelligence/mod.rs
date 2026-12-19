@@ -83,6 +83,7 @@ pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
         download_mbps: bandwidth.as_ref().and_then(|b| b.total_download_mbps),
         upload_mbps: bandwidth.as_ref().and_then(|b| b.total_upload_mbps),
         capacity_mbps: bandwidth.as_ref().and_then(|b| b.capacity_mbps),
+        upload_capacity_mbps: bandwidth.as_ref().and_then(|b| b.upload_capacity_mbps),
         top_bandwidth_process: bandwidth.as_ref().and_then(|b| b.top_process_name.clone()),
         endpoint: app.candidate.as_ref().map(|e| e.key()),
         game: Some(app.session_game().to_owned()),
