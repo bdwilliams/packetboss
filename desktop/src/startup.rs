@@ -127,6 +127,9 @@ const ADMIN_TASK: &str = "PacketBoss";
 /// Windows does not show a UAC prompt for a task the user approved earlier.
 pub fn run_saved_admin_task() -> io::Result<()> {
     let current = std::env::current_exe()?;
+    if !crate::elevation::protected_location(&current) {
+        return Err(io::Error::other(UNPROTECTED_INSTALL));
+    }
     let saved = admin_task_target()?;
     if !paths_equal(&saved, &current) {
         return Err(io::Error::other(
@@ -141,20 +144,37 @@ pub fn run_saved_admin_task() -> io::Result<()> {
     }
 }
 
+pub const UNPROTECTED_INSTALL: &str = "PacketBoss asks for administrator rights at each launch because it is not installed in Program Files. Reinstall for all users to skip the prompt.";
+
 /// Remember an elevated launch for this exe. Call only from an elevated process.
+/// Only a Program Files install qualifies: the task starts the exe without a UAC prompt,
+/// so a standard process must not be able to replace it.
 pub fn install_admin_task() -> io::Result<()> {
     let current = std::env::current_exe()?;
+    if !crate::elevation::protected_location(&current) {
+        let _ = remove_admin_task();
+        return Err(io::Error::other(UNPROTECTED_INSTALL));
+    }
     if admin_task_target()
         .ok()
         .is_some_and(|saved| paths_equal(&saved, &current))
     {
         return Ok(());
     }
-    let xml_path = std::env::temp_dir().join("PacketBoss-admin-task.xml");
-    std::fs::write(&xml_path, task_xml_utf16(&current))?;
-    let xml = xml_path.to_string_lossy().to_string();
-    let output = schtasks(&["/Create", "/TN", ADMIN_TASK, "/XML", &xml, "/F"]);
-    let _ = std::fs::remove_file(&xml_path);
+    let folder = std::env::temp_dir().join(format!(
+        "PacketBoss-Task-{}-{}",
+        std::process::id(),
+        crate::monitor::now()
+            .timestamp_nanos_opt()
+            .unwrap_or_default()
+    ));
+    crate::elevation::create_private_dir(&folder)?;
+    let xml_path = folder.join("task.xml");
+    let output = std::fs::write(&xml_path, task_xml_utf16(&current)).and_then(|()| {
+        let xml = xml_path.to_string_lossy().to_string();
+        schtasks(&["/Create", "/TN", ADMIN_TASK, "/XML", &xml, "/F"])
+    });
+    let _ = std::fs::remove_dir_all(&folder);
     let output = output?;
     if output.status.success() {
         Ok(())
@@ -177,9 +197,7 @@ pub fn remove_admin_task() -> io::Result<()> {
 }
 
 fn schtasks(args: &[&str]) -> io::Result<std::process::Output> {
-    let system_root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| io::Error::other("Windows system directory is unavailable"))?;
-    let program = Path::new(&system_root).join(r"System32\schtasks.exe");
+    let program = crate::elevation::system_path("schtasks.exe")?;
     crate::monitor::quiet(
         program
             .to_str()

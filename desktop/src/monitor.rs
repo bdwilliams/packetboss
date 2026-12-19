@@ -561,7 +561,19 @@ pub fn tcp_time(address: Ipv4Addr, port: u16) -> Option<f64> {
     .map(|_| started.elapsed().as_secs_f64() * 1000.0)
 }
 
-pub fn quiet(program: &str) -> Command {
+/// OpenSSH client tools. On Windows they come from System32, never a user-writable PATH entry.
+pub fn openssh(name: &str) -> std::ffi::OsString {
+    #[cfg(windows)]
+    {
+        crate::elevation::openssh_tool(name).into_os_string()
+    }
+    #[cfg(not(windows))]
+    {
+        name.into()
+    }
+}
+
+pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -913,7 +925,7 @@ fn router_ssh(work: &Path, settings: &Settings, remote_command: &str) -> Result<
     {
         return Err("Invalid router transport or SSH username".into());
     }
-    let output = quiet("ssh")
+    let output = quiet(openssh("ssh"))
         .arg("-i")
         .arg(&key)
         .arg("-p")

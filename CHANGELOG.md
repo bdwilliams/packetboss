@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Harden administrator mode on Windows. PacketBoss now remembers the no-prompt administrator launch only when installed in Program Files (the installer now defaults to an all-users install); other installs ask at each launch. The Call of Duty OCR script is passed to PowerShell directly instead of through a writable file, and Packet Monitor and task files go in administrator-only folders. Router SSH tools come from Windows' built-in OpenSSH. In a Program Files install, PresentMon and FFmpeg load only from its `tools` folder.
+
 - Add provisional game adapters for Fortnite, Destiny 2, ARC Raiders, and Counter-Strike 2, expand Minecraft Bedrock detection to UDP 19132–19133, and disambiguate shared ports (such as UDP 3074 and 27015) using the owning process name.
 
 - Detect local game processes and sockets on Windows through native process and socket tables instead of launching PowerShell and netstat on every discovery poll, which reduces CPU spikes and stops background console processes from appearing while you play.

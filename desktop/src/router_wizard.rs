@@ -214,7 +214,7 @@ fn generate_keypair(work: &Path, key_name: &str) -> Result<String, String> {
     if private.is_file() {
         return Ok(format!("Keypair already exists at {}.", private.display()));
     }
-    let output = Command::new("ssh-keygen")
+    let output = Command::new(monitor::openssh("ssh-keygen"))
         .args([
             "-t",
             "ed25519",
@@ -252,7 +252,7 @@ fn fetch_host_key(
 ) -> Result<String, String> {
     fs::create_dir_all(work).map_err(|error| error.to_string())?;
     let hosts = work.join(hosts_name);
-    let output = Command::new("ssh-keyscan")
+    let output = Command::new(monitor::openssh("ssh-keyscan"))
         .args(["-p", &port.to_string(), "-T", "5", &router.to_string()])
         .output()
         .map_err(|error| format!("ssh-keyscan unavailable: {error}"))?;
