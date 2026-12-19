@@ -150,8 +150,6 @@
             <span class="kpi-label" id="sys-frame-label">Frame time</span>
             <span class="kpi-detail-val" id="sys-frame-time">—</span>
           </div>
-          <div class="kpi-detail" id="sys-frame-stats">1% low — · p95 —</div>
-          <div class="kpi-detail" id="sys-frame-source">Waiting for frame telemetry</div>
           <canvas class="kpi-spark" id="spark-fps" width="240" height="30" aria-hidden="true"></canvas>
         </article>
         <article class="kpi-card">
@@ -323,26 +321,6 @@
         </div>
       </div>
 
-      <details class="bandwidth-panel" id="bandwidth-panel" hidden>
-        <summary id="bandwidth-summary">PC bandwidth · collecting samples</summary>
-        <p class="bandwidth-reason" id="bandwidth-scope"></p>
-        <p class="bandwidth-reason">App rows: TCP/UDP across adapters, excluding loopback. Adapter totals include LAN/VPN traffic and can differ from the app rows.</p>
-        <p class="bandwidth-reason" id="bandwidth-capacity"></p>
-        <p class="bandwidth-reason" id="bandwidth-top" hidden></p>
-        <p class="bandwidth-reason" id="bandwidth-reason" hidden></p>
-        <div class="table-wrap">
-          <table class="path-table" id="bandwidth-table">
-            <thead>
-              <tr>
-                <th>APPLICATION</th>
-                <th>DOWNLOAD</th>
-                <th>UPLOAD</th>
-              </tr>
-            </thead>
-            <tbody id="bandwidth-rows"></tbody>
-          </table>
-        </div>
-      </details>
       </div>
       <section class="web-pane" id="web-pane" hidden></section>
     </main>

@@ -657,7 +657,7 @@ function applyPayload(data) {
   clearBusy($("btn-resume-capture"));
   clearBusy($("btn-test-capture"));
   if (!live) {
-    renderPage(page, data.page_data || {});
+    renderPage(page, { ...(data.page_data || {}), bandwidth: data.bandwidth });
     return;
   }
   leavePage();
@@ -710,6 +710,17 @@ function applyPayload(data) {
           : "Run the Cloudflare link speedtest now (up to ~625 MB down on fast links; not during a match)"
       ),
     ];
+    if (data.bandwidth) {
+      chips.push(
+        renderHealthChip(
+          "PC BW",
+          `↓${data.bandwidth.download || "—"} ↑${data.bandwidth.upload || "—"}`,
+          true,
+          () => post("toggle-details"),
+          "Open Session details for per-app PC bandwidth"
+        )
+      );
+    }
     if (h.ocr_show) {
       chips.push(renderHealthChip("OCR", h.ocr_label || "—", Boolean(h.ocr_ok)));
     }
