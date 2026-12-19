@@ -689,9 +689,9 @@ function applyPayload(data) {
     const h = data.health || {};
     const chips = [
       renderHealthChip("Admin", h.elevated_label || "—", Boolean(h.elevated)),
-      renderHealthChip("Path probes", h.path_label || "—", Boolean(h.path_live)),
+      renderHealthChip("Path", h.path_label || "—", Boolean(h.path_live)),
       renderHealthChip(
-        "Router SSH",
+        "Router",
         h.router_enrichment ? h.router_label || "—" : "Off",
         h.router_enrichment ? Boolean(h.router_ok) : true
       ),
