@@ -35,6 +35,18 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/test-release-draft.ps1
 
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check RustSec advisories
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+          manifest-path: desktop/Cargo.toml
+
   build:
     outputs:
       stable: ${{ steps.metadata.outputs.stable }}
