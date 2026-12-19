@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Collect the expensive per-process GPU Engine performance counters at most every 2 seconds instead of every 500 ms during matches, and read the GPU's dedicated VRAM size from the registry once instead of on every sample.
+
 - Skip web UI DOM and chart re-renders when `/api/live` returns an unchanged snapshot or the window is hidden, polling immediately when it becomes visible again.
 
 - Check only the newest few capture folders for an in-progress recording each second while idle, instead of statting every past session's files.

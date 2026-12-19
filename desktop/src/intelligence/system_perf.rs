@@ -733,6 +733,12 @@ fn working_set_mb() -> Option<f64> {
 
 #[cfg(windows)]
 fn gpu_dedicated_budget_mb() -> Option<f64> {
+    static BUDGET: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(read_gpu_dedicated_budget_mb)
+}
+
+#[cfg(windows)]
+fn read_gpu_dedicated_budget_mb() -> Option<f64> {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY_LOCAL_MACHINE, KEY_READ,
     };
@@ -917,6 +923,9 @@ mod windows_pdh {
 
     pub struct PdhSamplers {
         query: isize,
+        /// GPU Engine(*) has an instance per engine per process, so collecting it is the
+        /// expensive part; it lives in its own query that is collected at most every 2s.
+        gpu_query: isize,
         gpu: isize,
         vram: isize,
         disk: isize,
@@ -925,26 +934,35 @@ mod windows_pdh {
         last_gpu_read: Option<std::time::Instant>,
         cached_system_gpu: Option<f64>,
         cached_game_gpu: Option<f64>,
+        cached_vram_mb: Option<f64>,
     }
 
     impl PdhSamplers {
         pub fn open() -> Option<Self> {
-            let mut query = 0isize;
-            if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != 0 {
-                return None;
-            }
-            let gpu = add_counter(query, r"\GPU Engine(*)\Utilization Percentage");
-            let vram = add_counter(query, r"\GPU Adapter Memory(*)\Dedicated Usage");
+            let query = open_query()?;
             let disk = add_counter(query, r"\PhysicalDisk(_Total)\% Disk Time");
             let disk_latency = add_counter(query, r"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer");
+            let gpu_query = open_query().unwrap_or(0);
+            let (gpu, vram) = if gpu_query == 0 {
+                (0, 0)
+            } else {
+                (
+                    add_counter(gpu_query, r"\GPU Engine(*)\Utilization Percentage"),
+                    add_counter(gpu_query, r"\GPU Adapter Memory(*)\Dedicated Usage"),
+                )
+            };
             if gpu == 0 && vram == 0 && disk == 0 {
                 unsafe {
                     PdhCloseQuery(query);
+                    if gpu_query != 0 {
+                        PdhCloseQuery(gpu_query);
+                    }
                 }
                 return None;
             }
             let mut samplers = Self {
                 query,
+                gpu_query,
                 gpu,
                 vram,
                 disk,
@@ -953,9 +971,15 @@ mod windows_pdh {
                 last_gpu_read: None,
                 cached_system_gpu: None,
                 cached_game_gpu: None,
+                cached_vram_mb: None,
             };
             // Rate counters need a priming collect.
-            let _ = unsafe { PdhCollectQueryData(samplers.query) };
+            unsafe {
+                let _ = PdhCollectQueryData(samplers.query);
+                if samplers.gpu_query != 0 {
+                    let _ = PdhCollectQueryData(samplers.gpu_query);
+                }
+            }
             samplers.primed = true;
             Some(samplers)
         }
@@ -969,24 +993,22 @@ mod windows_pdh {
             if unsafe { PdhCollectQueryData(self.query) } != 0 {
                 return None;
             }
-            // GPU Engine(*) arrays are huge — refresh at most every 2s so the UI
-            // thread can still drain OCR / packet-monitor / auto-detect.
-            let refresh_gpu = self
-                .last_gpu_read
-                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
-            let (system_gpu_pct, game_gpu_pct) = if refresh_gpu {
-                let pair = read_gpu_3d(self.gpu, game_pid);
-                self.cached_system_gpu = pair.0;
-                self.cached_game_gpu = pair.1;
+            let refresh_gpu = self.gpu_query != 0
+                && self
+                    .last_gpu_read
+                    .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
+            if refresh_gpu {
                 self.last_gpu_read = Some(std::time::Instant::now());
-                pair
-            } else {
-                (self.cached_system_gpu, self.cached_game_gpu)
-            };
+                if unsafe { PdhCollectQueryData(self.gpu_query) } == 0 {
+                    (self.cached_system_gpu, self.cached_game_gpu) =
+                        read_gpu_3d(self.gpu, game_pid);
+                    self.cached_vram_mb = read_counter_max_bytes_mb(self.vram);
+                }
+            }
             Some(PdhSample {
-                system_gpu_pct,
-                game_gpu_pct,
-                vram_used_mb: read_counter_max_bytes_mb(self.vram),
+                system_gpu_pct: self.cached_system_gpu,
+                game_gpu_pct: self.cached_game_gpu,
+                vram_used_mb: self.cached_vram_mb,
                 vram_budget_mb: None,
                 disk_active_pct: read_counter_double(self.disk).map(|v| v.clamp(0.0, 100.0)),
                 disk_latency_ms: read_counter_double(self.disk_latency).map(|v| v * 1000.0),
@@ -998,8 +1020,16 @@ mod windows_pdh {
         fn drop(&mut self) {
             unsafe {
                 PdhCloseQuery(self.query);
+                if self.gpu_query != 0 {
+                    PdhCloseQuery(self.gpu_query);
+                }
             }
         }
+    }
+
+    fn open_query() -> Option<isize> {
+        let mut query = 0isize;
+        (unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } == 0).then_some(query)
     }
 
     fn add_counter(query: isize, path: &str) -> isize {
