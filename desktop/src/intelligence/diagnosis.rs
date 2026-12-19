@@ -327,6 +327,7 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
     // High utilization alone is never a bottleneck without frame-time / impact evidence.
     // Pregame/lobby OCR still reports FPS; menu hitches are not match frame pacing.
     let frame_impact = !input.pregame_ui
+        && input.game_hud_confirmed
         && !menu_fps_cap
         && (sys.stutter_spike
             || sys.frame_time_ms.is_some_and(|ft| ft >= 28.0)
@@ -1170,6 +1171,7 @@ mod tests {
             now: Some(stamp(0)),
             match_active: true,
             pregame_ui: false,
+            game_hud_confirmed: true,
             game_fresh: true,
             server: PathWindow {
                 normally_responsive: true,
@@ -1413,6 +1415,21 @@ mod tests {
             incident.classification,
             Classification::FramePacing | Classification::InsufficientEvidence
         ));
+    }
+
+    #[test]
+    fn frame_stall_without_confirmed_in_match_hud_is_not_frame_pacing() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.game_hud_confirmed = false;
+        input.system.frame_time_ms = Some(45.0);
+        input.system.stutter_spike = true;
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = false;
+        for secs in 0..=FRAME_PACING_OPEN_SECONDS {
+            input.now = Some(stamp(secs));
+            assert!(engine.evaluate(&input).is_none());
+        }
     }
 
     #[test]
