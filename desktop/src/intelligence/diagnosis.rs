@@ -79,6 +79,7 @@ impl DiagnosisEngine {
                         revived.summary = next.summary.clone();
                         revived.supporting = next.supporting.clone();
                         revived.contradictory = next.contradictory.clone();
+                        revived.missing_evidence = next.missing_evidence.clone();
                         revived.peaks = merge_peaks(&revived.peaks, &next.peaks);
                         revived.recommended_action = next.recommended_action.clone();
                         self.history.pop_back();
@@ -107,6 +108,7 @@ impl DiagnosisEngine {
                     active.summary = next.summary;
                     active.supporting = next.supporting;
                     active.contradictory = next.contradictory;
+                    active.missing_evidence = next.missing_evidence;
                     active.peaks = merge_peaks(&active.peaks, &next.peaks);
                     active.recommended_action = next.recommended_action;
                     active.endpoint = next.endpoint.or_else(|| active.endpoint.clone());
@@ -143,11 +145,15 @@ impl DiagnosisEngine {
             summary: "Manual bookmark — no measurable network issue detected.".into(),
             supporting: Vec::new(),
             contradictory: Vec::new(),
+            missing_evidence: collect_missing_network_evidence(input),
             started: now,
             ended: None,
             active: true,
             peaks: peaks_from(input),
-            recommended_action: None,
+            recommended_action: Some(
+                "Review the bookmarked telemetry window and path probes to see whether the symptom was local, upstream, or game-side."
+                    .into(),
+            ),
             manual_bookmark: true,
             session_id: input.session_id.clone(),
             endpoint: input.endpoint.clone(),
@@ -374,6 +380,23 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
         return Some(classify_system(input, now, sys, frame_impact));
     }
     if system_issue && (game_impact || path_any) {
+        let mut supporting = system_evidence(sys, true);
+        let mut contradictory = system_evidence(sys, false);
+        let mut missing = system_missing_evidence(sys);
+        collect_network_evidence(
+            input,
+            game_loss,
+            game_latency_high,
+            router_bad,
+            isp_bad,
+            public_bad,
+            server_bad,
+            util,
+            congestion_signal,
+            &mut supporting,
+            &mut contradictory,
+            &mut missing,
+        );
         return Some(build(
             input,
             now,
@@ -382,9 +405,13 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             Confidence::Medium,
             "HARDWARE AND NETWORK DEGRADATION",
             "Frame-time or system pressure coincided with network or game-reported symptoms.",
-            system_evidence(sys, true),
-            Vec::new(),
-            Some("Review both path probes and System Health before changing settings.".into()),
+            supporting,
+            contradictory,
+            missing,
+            Some(
+                "Check System Health and network path probes separately before changing settings."
+                    .into(),
+            ),
         ));
     }
 
@@ -399,73 +426,29 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             "Not enough fresh measurements to classify this moment.",
             vec![],
             vec![],
-            Some("Keep PacketBoss monitoring; wait for path probes or game telemetry.".into()),
+            collect_missing_network_evidence(input),
+            Some("Keep PacketBoss monitoring and verify path probes or game HUD telemetry are active.".into()),
         ));
     }
 
     let mut supporting = Vec::new();
     let mut contradictory = Vec::new();
+    let mut missing = Vec::new();
 
-    if let Some(pct) = game_loss {
-        supporting.push(EvidenceItem::measured(
-            "game_reports",
-            format!("Game-reported packet loss {pct:.1}%"),
-        ));
-    }
-    if let Some(ms) = input.game_latency_ms.filter(|_| input.game_fresh) {
-        let detail = match input.game_latency_baseline_ms {
-            Some(base) => format!("Game-reported latency {ms:.0} ms (typical {base:.0} ms)"),
-            None => format!("Game-reported latency {ms:.0} ms"),
-        };
-        if game_latency_high {
-            supporting.push(EvidenceItem::measured("game_reports", detail));
-        } else {
-            contradictory.push(EvidenceItem::measured("game_reports", detail));
-        }
-    }
-    push_path_evidence(
-        &mut supporting,
-        &mut contradictory,
-        "router",
-        &input.router,
+    collect_network_evidence(
+        input,
+        game_loss,
+        game_latency_high,
         router_bad,
-    );
-    push_path_evidence(
-        &mut supporting,
-        &mut contradictory,
-        "isp",
-        &input.isp,
         isp_bad,
-    );
-    push_path_evidence(
-        &mut supporting,
-        &mut contradictory,
-        "public_internet",
-        &input.public,
         public_bad,
-    );
-    push_path_evidence(
+        server_bad,
+        util,
+        congestion_signal,
         &mut supporting,
         &mut contradictory,
-        "game_server_probe",
-        &input.server,
-        server_bad,
+        &mut missing,
     );
-    if let Some(pct) = util {
-        let proc = input
-            .top_bandwidth_process
-            .as_deref()
-            .unwrap_or("background traffic");
-        let detail = format!("PC adapter traffic ≈ {pct:.0}% of the measured directional speedtest reference ({proc}); LAN/VPN traffic can be included");
-        if congestion_signal {
-            supporting.push(EvidenceItem::measured("bandwidth", detail));
-        } else if pct >= 40.0 {
-            contradictory.push(EvidenceItem::measured(
-                "bandwidth",
-                format!("{detail} without supporting latency/loss correlation"),
-            ));
-        }
-    }
 
     // Single intermediate ICMP miss is never treated as gameplay loss proof —
     // PathWindow.degraded requires samples >= 2 and meaningful miss ratio / RTT spike.
@@ -542,8 +525,8 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             } else {
                 "GAME IMPACT — LATENCY SPIKE".into()
             },
-            "Game reported loss or latency while independent network checks remained stable. Possible game-specific issue.".into(),
-            Some("Compare game telemetry with PacketBoss checks; this may be server-side or route-specific beyond local probes.".into()),
+            "Game HUD reported loss or latency while independent network probes stayed healthy — this disagrees with a local or ISP-wide outage.".into(),
+            Some("Do not blame the ISP yet; note the server endpoint/region and compare across matches or try a different lobby.".into()),
         )
     } else if (server_bad || game_impact)
         && !path_any
@@ -579,6 +562,11 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             Some("Review supporting evidence before changing network settings.".into()),
         )
     } else if path_any || server_bad || game_impact {
+        let next_check = if !input.router.available() || !input.public.available() {
+            "Configure and keep router and public path probes running so PacketBoss can separate local, ISP, and server issues."
+        } else {
+            "Wait for more probe samples or compare across another match before changing network settings."
+        };
         (
             Classification::InsufficientEvidence,
             if game_impact {
@@ -589,7 +577,7 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             Confidence::Low,
             "INSUFFICIENT EVIDENCE".to_owned(),
             "Symptoms were observed, but correlated evidence is incomplete or mixed.".into(),
-            None,
+            Some(next_check.into()),
         )
     } else {
         return None;
@@ -623,6 +611,7 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
         &summary,
         supporting,
         contradictory,
+        missing,
         action,
     ))
 }
@@ -768,18 +757,30 @@ fn classify_system(
             Classification::InsufficientEvidence,
             "INSUFFICIENT SYSTEM EVIDENCE",
             "Frame impact was observed but supporting hardware sensors were incomplete or mixed.",
-            None,
+            Some("Check System Health sensors or enable PresentMon frame capture in Settings to narrow down hardware vs pacing causes.".into()),
             Confidence::Low,
         )
     };
 
     let supporting = system_evidence(sys, true);
     let mut contradictory = system_evidence(sys, false);
-    if !sys.any_hardware_data {
-        contradictory.push(EvidenceItem::inferred(
-            "system",
-            "CPU/GPU vendor sensors unavailable — classification confidence limited",
-        ));
+    let mut missing = system_missing_evidence(sys);
+    for (source, window) in [
+        ("router", &input.router),
+        ("isp", &input.isp),
+        ("public_internet", &input.public),
+        ("game_server_probe", &input.server),
+    ] {
+        if window.healthy() {
+            push_path_evidence(
+                &mut Vec::new(),
+                &mut contradictory,
+                &mut missing,
+                source,
+                window,
+                false,
+            );
+        }
     }
 
     build(
@@ -796,6 +797,7 @@ fn classify_system(
         summary,
         supporting,
         contradictory,
+        missing,
         action,
     )
 }
@@ -867,14 +869,6 @@ fn system_evidence(
                 true,
             );
         }
-        if !sys.any_frame_data {
-            push(
-                &mut items,
-                "frames",
-                "Frame presentation telemetry unavailable".into(),
-                false,
-            );
-        }
         if !sys.thermal_throttle {
             push(
                 &mut items,
@@ -887,6 +881,154 @@ fn system_evidence(
     items
 }
 
+fn system_missing_evidence(
+    sys: &crate::intelligence::system_perf::SystemSignals,
+) -> Vec<EvidenceItem> {
+    let mut missing = Vec::new();
+    if !sys.any_frame_data {
+        missing.push(EvidenceItem::inferred(
+            "frames",
+            "Frame presentation telemetry unavailable",
+        ));
+    }
+    if !sys.any_hardware_data {
+        missing.push(EvidenceItem::inferred(
+            "system",
+            "CPU/GPU hardware sensors unavailable — classification confidence limited",
+        ));
+    }
+    missing
+}
+
+fn collect_network_evidence(
+    input: &DiagnosisInput,
+    game_loss: Option<f64>,
+    game_latency_high: bool,
+    router_bad: bool,
+    isp_bad: bool,
+    public_bad: bool,
+    server_bad: bool,
+    util: Option<f64>,
+    congestion_signal: bool,
+    supporting: &mut Vec<EvidenceItem>,
+    contradictory: &mut Vec<EvidenceItem>,
+    missing: &mut Vec<EvidenceItem>,
+) {
+    if !input.game_fresh {
+        missing.push(EvidenceItem::inferred(
+            "game_reports",
+            "Game HUD telemetry unavailable or stale",
+        ));
+    } else {
+        if let Some(pct) = game_loss {
+            supporting.push(EvidenceItem::measured(
+                "game_reports",
+                format!("Game-reported packet loss {pct:.1}%"),
+            ));
+        }
+        if let Some(ms) = input.game_latency_ms {
+            let detail = match input.game_latency_baseline_ms {
+                Some(base) => format!("Game-reported latency {ms:.0} ms (typical {base:.0} ms)"),
+                None => format!("Game-reported latency {ms:.0} ms"),
+            };
+            if game_latency_high {
+                supporting.push(EvidenceItem::measured("game_reports", detail));
+            } else {
+                contradictory.push(EvidenceItem::measured("game_reports", detail));
+            }
+        }
+    }
+    push_path_evidence(
+        supporting,
+        contradictory,
+        missing,
+        "router",
+        &input.router,
+        router_bad,
+    );
+    push_path_evidence(
+        supporting,
+        contradictory,
+        missing,
+        "isp",
+        &input.isp,
+        isp_bad,
+    );
+    push_path_evidence(
+        supporting,
+        contradictory,
+        missing,
+        "public_internet",
+        &input.public,
+        public_bad,
+    );
+    push_path_evidence(
+        supporting,
+        contradictory,
+        missing,
+        "game_server_probe",
+        &input.server,
+        server_bad,
+    );
+    if let Some(pct) = util {
+        let proc = input
+            .top_bandwidth_process
+            .as_deref()
+            .unwrap_or("background traffic");
+        let detail = format!(
+            "PC adapter traffic ≈ {pct:.0}% of the measured directional speedtest reference ({proc}); LAN/VPN traffic can be included"
+        );
+        if congestion_signal {
+            supporting.push(EvidenceItem::measured("bandwidth", detail));
+            if input.top_bandwidth_process.is_none() {
+                missing.push(EvidenceItem::inferred(
+                    "bandwidth",
+                    "No background application could be attributed for adapter traffic",
+                ));
+            }
+        } else if pct >= 40.0 {
+            contradictory.push(EvidenceItem::measured(
+                "bandwidth",
+                format!("{detail} without supporting latency/loss correlation"),
+            ));
+        }
+    } else if input.download_mbps.is_some() || input.upload_mbps.is_some() {
+        missing.push(EvidenceItem::inferred(
+            "bandwidth",
+            "No link speedtest reference to compare adapter throughput",
+        ));
+    }
+}
+
+fn collect_missing_network_evidence(input: &DiagnosisInput) -> Vec<EvidenceItem> {
+    let mut missing = Vec::new();
+    if !input.game_fresh {
+        missing.push(EvidenceItem::inferred(
+            "game_reports",
+            "Game HUD telemetry unavailable or stale",
+        ));
+    }
+    for (source, window) in [
+        ("router", &input.router),
+        ("isp", &input.isp),
+        ("public_internet", &input.public),
+        ("game_server_probe", &input.server),
+    ] {
+        if !window.available() {
+            missing.push(EvidenceItem::inferred(
+                source,
+                "Measurements unavailable or stale",
+            ));
+        } else if !window.normally_responsive && window.loss_pct().is_some_and(|pct| pct > 50.0) {
+            missing.push(EvidenceItem::inferred(
+                source,
+                "Often ignores direct probes; misses are not treated as gameplay loss",
+            ));
+        }
+    }
+    missing
+}
+
 fn build(
     input: &DiagnosisInput,
     now: Stamp,
@@ -897,6 +1039,7 @@ fn build(
     summary: &str,
     supporting: Vec<EvidenceItem>,
     contradictory: Vec<EvidenceItem>,
+    missing_evidence: Vec<EvidenceItem>,
     recommended_action: Option<String>,
 ) -> Incident {
     Incident {
@@ -908,6 +1051,7 @@ fn build(
         summary: summary.into(),
         supporting,
         contradictory,
+        missing_evidence,
         started: now,
         ended: None,
         active: true,
@@ -924,21 +1068,22 @@ fn build(
 fn push_path_evidence(
     supporting: &mut Vec<EvidenceItem>,
     contradictory: &mut Vec<EvidenceItem>,
+    missing: &mut Vec<EvidenceItem>,
     source: &str,
     window: &super::types::PathWindow,
     bad: bool,
 ) {
     if !window.available() {
-        contradictory.push(EvidenceItem::inferred(
+        missing.push(EvidenceItem::inferred(
             source,
-            format!("{source} measurements unavailable or stale"),
+            "Measurements unavailable or stale",
         ));
         return;
     }
     if !window.normally_responsive && window.loss_pct().is_some_and(|pct| pct > 50.0) {
-        contradictory.push(EvidenceItem::inferred(
+        missing.push(EvidenceItem::inferred(
             source,
-            format!("{source} often ignores probes; misses are not treated as gameplay loss"),
+            "Often ignores direct probes; misses are not treated as gameplay loss",
         ));
         return;
     }
@@ -951,11 +1096,14 @@ fn push_path_evidence(
         .or(window.median_ms)
         .map(|ms| format!("rtt {ms:.0} ms"))
         .unwrap_or_else(|| "rtt n/a".into());
-    let detail = format!("{source}: {rtt}, {loss} (n={})", window.samples);
+    let detail = format!("{rtt}, {loss} (n={})", window.samples);
     if bad {
         supporting.push(EvidenceItem::measured(source, detail));
     } else if window.healthy() {
-        contradictory.push(EvidenceItem::measured(source, format!("{detail} — stable")));
+        contradictory.push(EvidenceItem::measured(
+            source,
+            format!("{detail} — healthy"),
+        ));
     }
 }
 
@@ -1362,5 +1510,67 @@ mod tests {
         input.system.stutter_spike = true;
         input.system.any_frame_data = true;
         assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn game_reported_only_explains_disagreement_and_missing_probes() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.game_loss_pct = Some(12.0);
+        input.isp = PathWindow::default();
+        input.server = PathWindow {
+            samples: 5,
+            misses: 5,
+            median_ms: None,
+            latest_ms: None,
+            fresh: true,
+            normally_responsive: false,
+        };
+        let incident = engine.evaluate(&input).expect("incident");
+        assert_eq!(incident.classification, Classification::GameReportedOnly);
+        assert!(incident.summary.contains("disagrees"));
+        assert!(incident
+            .recommended_action
+            .as_deref()
+            .is_some_and(|a| a.contains("Do not blame the ISP")));
+        assert!(incident
+            .contradictory
+            .iter()
+            .any(|e| e.source == "router" && e.detail.contains("healthy")));
+        assert!(incident
+            .missing_evidence
+            .iter()
+            .any(|e| e.source == "isp" && e.detail.contains("unavailable")));
+        assert!(
+            incident
+                .missing_evidence
+                .iter()
+                .any(|e| e.source == "game_server_probe"
+                    && e.detail.contains("ignores direct probes"))
+        );
+    }
+
+    #[test]
+    fn system_incident_separates_missing_sensors_and_healthy_network() {
+        let mut engine = DiagnosisEngine::default();
+        let mut input = base_input();
+        input.system.frame_time_ms = Some(48.0);
+        input.system.stutter_spike = true;
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = false;
+        for secs in 0..=FRAME_PACING_OPEN_SECONDS {
+            input.now = Some(stamp(secs));
+            engine.evaluate(&input);
+        }
+        let incident = engine.active().expect("active incident");
+        assert!(incident
+            .missing_evidence
+            .iter()
+            .any(|e| e.source == "system"));
+        assert!(incident
+            .contradictory
+            .iter()
+            .any(|e| e.source == "router" && e.detail.contains("healthy")));
+        assert!(incident.recommended_action.is_some());
     }
 }

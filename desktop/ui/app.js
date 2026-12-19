@@ -1290,12 +1290,16 @@ function renderEvidence(host, ev) {
     }
     host.append(ul);
   };
-  addList("Supporting evidence", ev.supporting);
-  addList("Contradictory evidence", ev.contradictory);
+  addList("Synchronized observations", ev.supporting);
+  addList("Healthy / disagreeing checks", ev.contradictory);
+  addList("Missing evidence", ev.missing_evidence);
   if (ev.recommended_action) {
     const action = document.createElement("p");
     action.className = "evidence-action";
-    action.textContent = ev.recommended_action;
+    const label = document.createElement("span");
+    label.className = "evidence-action-label";
+    label.textContent = "Next check: ";
+    action.append(label, document.createTextNode(ev.recommended_action));
     host.append(action);
   }
   if (ev.confidence) {

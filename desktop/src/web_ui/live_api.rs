@@ -141,6 +141,8 @@ pub struct RecentEvent {
     pub supporting: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contradictory: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_evidence: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -912,14 +914,21 @@ fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<R
                 incident
                     .supporting
                     .iter()
-                    .map(|e| format!("{}: {}", e.source, e.detail))
+                    .map(|e| e.display_text())
                     .collect(),
             ),
             contradictory: Some(
                 incident
                     .contradictory
                     .iter()
-                    .map(|e| format!("{}: {}", e.source, e.detail))
+                    .map(|e| e.display_text())
+                    .collect(),
+            ),
+            missing_evidence: Some(
+                incident
+                    .missing_evidence
+                    .iter()
+                    .map(|e| e.display_text())
                     .collect(),
             ),
         });
@@ -963,6 +972,7 @@ fn recent_event(app: &Dashboard, match_active: bool, now: Timestamp) -> Option<R
         recommended_action: None,
         supporting: None,
         contradictory: None,
+        missing_evidence: None,
     })
 }
 

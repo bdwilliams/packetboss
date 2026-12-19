@@ -720,6 +720,21 @@ fn details(app: &Dashboard, now: Timestamp) -> Value {
                 "duration_secs": incident.duration_secs(now),
                 "active": incident.active,
                 "recommended_action": incident.recommended_action,
+                "supporting": incident
+                    .supporting
+                    .iter()
+                    .map(|e| e.display_text())
+                    .collect::<Vec<_>>(),
+                "contradictory": incident
+                    .contradictory
+                    .iter()
+                    .map(|e| e.display_text())
+                    .collect::<Vec<_>>(),
+                "missing_evidence": incident
+                    .missing_evidence
+                    .iter()
+                    .map(|e| e.display_text())
+                    .collect::<Vec<_>>(),
                 "peak_loss_pct": incident.peaks.game_loss_pct,
                 "peak_latency_ms": incident.peaks.game_latency_ms.or(incident.peaks.server_latency_ms),
             })

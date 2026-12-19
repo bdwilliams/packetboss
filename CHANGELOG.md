@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Explain each diagnosed incident with separated synchronized observations, healthy/disagreeing checks, missing evidence, confidence, and a concrete next check on Live and Details.
+
 - Replace placeholder Windows bandwidth with native adapter rates and per-process TCP/UDP attribution, show app/PID rates on Live, retain them in replay evidence, and compare upload/download pressure with separate speedtest references.
 
 - Run macOS CI tests and packages on Apple Silicon; stop using Intel macOS runners.
