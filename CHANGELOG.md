@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Skip web UI DOM and chart re-renders when `/api/live` returns an unchanged snapshot or the window is hidden, polling immediately when it becomes visible again.
+
 - Check only the newest few capture folders for an in-progress recording each second while idle, instead of statting every past session's files.
 
 - Rebuild the web UI's live snapshot at most twice a second (immediately after a button press) instead of on every window frame, trimming CPU during window drags, resizes, and save-on-close.
