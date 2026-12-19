@@ -27,8 +27,11 @@ pub fn protected_location(path: &Path) -> bool {
 /// Elevated and running from a protected install: the case a saved admin task can start silently.
 #[cfg(windows)]
 pub fn elevated_protected_install() -> bool {
-    crate::packet_monitor::elevated()
-        && std::env::current_exe().is_ok_and(|exe| protected_location(&exe))
+    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        crate::packet_monitor::elevated()
+            && std::env::current_exe().is_ok_and(|exe| protected_location(&exe))
+    })
 }
 
 #[cfg(any(windows, test))]

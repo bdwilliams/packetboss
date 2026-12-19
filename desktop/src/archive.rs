@@ -677,12 +677,39 @@ pub fn capture_game_telemetry(
 }
 
 /// Compact scrub series for Sessions detail (offsets relative to capture start).
+/// Cached per session because the open detail view is re-rendered every frame and
+/// building the series rereads the capture CSVs.
 pub fn session_scrub_series(root: &Path, entry: &Entry) -> serde_json::Value {
-    use serde_json::json;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    type Cached = (PathBuf, String, Instant, serde_json::Value);
+    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 
     let Some(stamp) = entry.stamp.as_deref() else {
-        return json!({ "game_samples": [], "path_samples": [] });
+        return serde_json::json!({ "game_samples": [], "path_samples": [] });
     };
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_root, cached_stamp, built, series)) = cache.as_ref() {
+        if cached_root == root && cached_stamp == stamp && built.elapsed() < Duration::from_secs(30)
+        {
+            return series.clone();
+        }
+    }
+    let series = build_scrub_series(root, entry, stamp);
+    *cache = Some((
+        root.to_path_buf(),
+        stamp.to_owned(),
+        Instant::now(),
+        series.clone(),
+    ));
+    series
+}
+
+fn build_scrub_series(root: &Path, entry: &Entry, stamp: &str) -> serde_json::Value {
+    use serde_json::json;
+
     let bounds = capture_window_bounds(entry).or_else(|| {
         let first = entry.events.first()?.time;
         let last = entry.events.last()?.time;

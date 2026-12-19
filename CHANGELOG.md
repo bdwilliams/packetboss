@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Stop re-probing hardware encoder DLLs, the FFmpeg location, elevation, and session-detail CSVs on every UI frame; results are now briefly cached, cutting background disk and driver work while PacketBoss sits on a second monitor.
+
 - Make the replay bookmark hotkey remappable in Settings → Replays & video (`F6`–`F12`, `Pause`, `ScrollLock`, or `Disabled`) with conflict notes for keys commonly used by Steam, overlays, or fullscreen toggles.
 
 - Prefer GPU-accelerated DXGI Desktop Duplication (`ddagrab`) over `gdigrab` for Windows gameplay video capture when supported by the installed FFmpeg build, reducing capture CPU overhead and fullscreen flicker while keeping `gdigrab` as a fallback.
