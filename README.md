@@ -9,7 +9,7 @@
   <img src="docs/images/live-dashboard.png" alt="PacketBoss Live Experience Dashboard" width="860" />
 </p>
 
-> Windows is the primary platform (WebView2, administrator mode, Call of Duty OCR, and Packet Monitor). macOS and Linux builds ship from CI for contributors and path-probe use.
+> Windows is the primary platform (WebView2, administrator mode, Call of Duty OCR, and Packet Monitor). macOS Apple Silicon (ARM64) and Linux builds ship from CI for contributors and path-probe use.
 
 ## Features
 
