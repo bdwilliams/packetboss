@@ -35,38 +35,272 @@ pub fn discover_local_game() -> Result<LocalDiscovery, String> {
     }
 }
 
+/// Native process and socket tables: no PowerShell or netstat child process per poll.
 #[cfg(windows)]
 fn discover_windows() -> Result<LocalDiscovery, String> {
-    let names = crate::games::process_name_needles()
-        .into_iter()
-        .map(|name| format!("'{name}'"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let command = format!(
-        r#"
-$names = @({names})
-$procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $names -contains $_.ProcessName }}
-$procs | ForEach-Object {{ 'PROCESS|' + $_.Id + '|' + $_.ProcessName }}
-foreach ($p in $procs) {{
-  Get-NetTCPConnection -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {{
-    'SOCKET|tcp|' + $_.LocalAddress + ':' + $_.LocalPort + '|' + $_.RemoteAddress + ':' + $_.RemotePort + '|' + $p.Id
-  }}
-  Get-NetUDPEndpoint -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {{
-    'SOCKET|udp|' + $_.LocalAddress + ':' + $_.LocalPort + '|*|' + $p.Id
-  }}
-}}
-"#
-    );
-    let output = crate::monitor::quiet("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &command])
-        .output()
-        .map_err(|error| format!("Local discovery unavailable: {error}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    let needles = crate::games::process_name_needles();
+    let mut processes = Vec::new();
+    walk_windows_processes(|pid, exe| {
+        if exe_matches_needles(exe, &needles) {
+            processes.push((pid, process_display_name(exe).to_owned()));
+        }
+        true
+    })
+    .ok_or("Local discovery unavailable: process snapshot failed")?;
+    let sockets = windows_socket_rows()
+        .map_err(|status| format!("Local discovery unavailable: socket table error {status}"))?;
+    Ok(native_discovery(&processes, &sockets))
+}
+
+#[cfg(any(windows, test))]
+struct NativeSocket {
+    proto: &'static str,
+    local: std::net::SocketAddr,
+    /// `None` for UDP endpoints, which have no peer in the OS table.
+    remote: Option<std::net::SocketAddr>,
+    pid: u32,
+}
+
+/// Game-owned sockets are always kept; other connections only on known game ports.
+#[cfg(any(windows, test))]
+fn native_discovery(processes: &[(u32, String)], sockets: &[NativeSocket]) -> LocalDiscovery {
+    let mut result = LocalDiscovery {
+        game_processes: processes
+            .iter()
+            .map(|(pid, name)| format!("{pid}|{name}"))
+            .collect(),
+        ..LocalDiscovery::default()
+    };
+    for socket in sockets {
+        let owned = processes.iter().any(|(pid, _)| *pid == socket.pid);
+        let remote = match socket.remote {
+            Some(remote)
+                if owned
+                    || interesting_game_port(socket.proto, socket.local.port(), remote.port()) =>
+            {
+                remote.to_string()
+            }
+            None if owned => "*".to_owned(),
+            _ => continue,
+        };
+        let Some(line) = format_socket_line(socket.proto, &socket.local.to_string(), &remote)
+        else {
+            continue;
+        };
+        if !result.sockets.contains(&line) {
+            result.sockets.push(line.clone());
+        }
+        result.socket_owners.insert(line, socket.pid);
     }
-    let mut result = parse_discovery_output(&String::from_utf8_lossy(&output.stdout));
-    append_windows_netstat_sockets(&mut result);
-    Ok(result)
+    result
+}
+
+/// PowerShell-style process name: the executable without `.exe`.
+#[cfg(any(windows, test))]
+fn process_display_name(exe: &str) -> &str {
+    exe.len()
+        .checked_sub(4)
+        .filter(|split| exe.is_char_boundary(*split) && exe[*split..].eq_ignore_ascii_case(".exe"))
+        .map_or(exe, |split| &exe[..split])
+}
+
+#[cfg(any(windows, test))]
+fn exe_matches_needles(exe: &str, needles: &[&str]) -> bool {
+    let name = process_display_name(exe);
+    needles
+        .iter()
+        .any(|needle| name.eq_ignore_ascii_case(process_display_name(needle)))
+}
+
+/// IP Helper stores ports in network byte order in the low 16 bits of a DWORD.
+#[cfg(any(windows, test))]
+fn port_from_table(value: u32) -> u16 {
+    let bytes = value.to_ne_bytes();
+    u16::from_be_bytes([bytes[0], bytes[1]])
+}
+
+#[cfg(any(windows, test))]
+fn ipv4_from_table(value: u32) -> Ipv4Addr {
+    Ipv4Addr::from(value.to_ne_bytes())
+}
+
+/// Visits every process until `visit` returns false. `None` when the snapshot fails.
+#[cfg(windows)]
+fn walk_windows_processes(mut visit: impl FnMut(u32, &str) -> bool) -> Option<()> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut result = None;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                let name = entry
+                    .szExeFile
+                    .split(|unit| *unit == 0)
+                    .next()
+                    .unwrap_or_default();
+                if !visit(entry.th32ProcessID, &String::from_utf16_lossy(name)) {
+                    result = Some(());
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    if GetLastError() == ERROR_NO_MORE_FILES {
+                        result = Some(());
+                    }
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        result
+    }
+}
+
+/// TCP and UDP sockets for IPv4 and IPv6 with owning PIDs. IPv6 tables are best effort.
+#[cfg(windows)]
+fn windows_socket_rows() -> Result<Vec<NativeSocket>, u32> {
+    use std::{
+        mem::offset_of,
+        net::{Ipv6Addr, SocketAddr},
+    };
+    use windows_sys::Win32::{
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID,
+            MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+            MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID, MIB_UDPROW_OWNER_PID,
+            MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+        },
+        Networking::WinSock::{AF_INET, AF_INET6},
+    };
+
+    let tcp = |family: u16| {
+        ip_helper_table(|buffer, size| unsafe {
+            GetExtendedTcpTable(buffer, size, 0, family.into(), TCP_TABLE_OWNER_PID_ALL, 0)
+        })
+    };
+    let udp = |family: u16| {
+        ip_helper_table(|buffer, size| unsafe {
+            GetExtendedUdpTable(buffer, size, 0, family.into(), UDP_TABLE_OWNER_PID, 0)
+        })
+    };
+
+    let mut sockets = Vec::new();
+    let tcp4 = tcp(AF_INET)?;
+    for row in table_rows::<MIB_TCPROW_OWNER_PID>(&tcp4, offset_of!(MIB_TCPTABLE_OWNER_PID, table))
+    {
+        sockets.push(NativeSocket {
+            proto: "tcp",
+            local: SocketAddr::from((
+                ipv4_from_table(row.dwLocalAddr),
+                port_from_table(row.dwLocalPort),
+            )),
+            remote: Some(SocketAddr::from((
+                ipv4_from_table(row.dwRemoteAddr),
+                port_from_table(row.dwRemotePort),
+            ))),
+            pid: row.dwOwningPid,
+        });
+    }
+    if let Ok(tcp6) = tcp(AF_INET6) {
+        for row in
+            table_rows::<MIB_TCP6ROW_OWNER_PID>(&tcp6, offset_of!(MIB_TCP6TABLE_OWNER_PID, table))
+        {
+            sockets.push(NativeSocket {
+                proto: "tcp",
+                local: SocketAddr::from((
+                    Ipv6Addr::from(row.ucLocalAddr),
+                    port_from_table(row.dwLocalPort),
+                )),
+                remote: Some(SocketAddr::from((
+                    Ipv6Addr::from(row.ucRemoteAddr),
+                    port_from_table(row.dwRemotePort),
+                ))),
+                pid: row.dwOwningPid,
+            });
+        }
+    }
+    let udp4 = udp(AF_INET)?;
+    for row in table_rows::<MIB_UDPROW_OWNER_PID>(&udp4, offset_of!(MIB_UDPTABLE_OWNER_PID, table))
+    {
+        sockets.push(NativeSocket {
+            proto: "udp",
+            local: SocketAddr::from((
+                ipv4_from_table(row.dwLocalAddr),
+                port_from_table(row.dwLocalPort),
+            )),
+            remote: None,
+            pid: row.dwOwningPid,
+        });
+    }
+    if let Ok(udp6) = udp(AF_INET6) {
+        for row in
+            table_rows::<MIB_UDP6ROW_OWNER_PID>(&udp6, offset_of!(MIB_UDP6TABLE_OWNER_PID, table))
+        {
+            sockets.push(NativeSocket {
+                proto: "udp",
+                local: SocketAddr::from((
+                    Ipv6Addr::from(row.ucLocalAddr),
+                    port_from_table(row.dwLocalPort),
+                )),
+                remote: None,
+                pid: row.dwOwningPid,
+            });
+        }
+    }
+    Ok(sockets)
+}
+
+/// Calls an IP Helper table function, growing the buffer until the table fits.
+#[cfg(windows)]
+fn ip_helper_table(
+    mut query: impl FnMut(*mut std::ffi::c_void, *mut u32) -> u32,
+) -> Result<Vec<u64>, u32> {
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+
+    let mut buffer: Vec<u64> = Vec::new();
+    // The table can grow between the size probe and the read; retry a few times.
+    for _ in 0..4 {
+        let mut size = (buffer.len() * std::mem::size_of::<u64>()) as u32;
+        let pointer = if buffer.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        match query(pointer, &mut size) {
+            NO_ERROR => return Ok(buffer),
+            ERROR_INSUFFICIENT_BUFFER => {
+                buffer = vec![0; (size as usize).div_ceil(std::mem::size_of::<u64>()) + 1];
+            }
+            status => return Err(status),
+        }
+    }
+    Err(ERROR_INSUFFICIENT_BUFFER)
+}
+
+/// Reads the rows of an IP Helper table: a `u32` count followed by `Row` entries at `offset`.
+#[cfg(windows)]
+fn table_rows<Row: Copy>(buffer: &[u64], offset: usize) -> Vec<Row> {
+    let bytes = std::mem::size_of_val(buffer);
+    if bytes < offset {
+        return Vec::new();
+    }
+    let base = buffer.as_ptr().cast::<u8>();
+    let count = unsafe { base.cast::<u32>().read() } as usize;
+    let count = count.min((bytes - offset) / std::mem::size_of::<Row>());
+    (0..count)
+        .map(|index| unsafe { base.add(offset).cast::<Row>().add(index).read_unaligned() })
+        .collect()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -94,28 +328,6 @@ fn discover_unix(
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
     Ok(result)
-}
-
-#[cfg(any(windows, test))]
-fn parse_discovery_output(text: &str) -> LocalDiscovery {
-    let mut result = LocalDiscovery::default();
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("PROCESS|") {
-            result.game_processes.push(value.to_owned());
-        } else if line.starts_with("SOCKET|") {
-            let (socket, pid) = line
-                .rsplit_once('|')
-                .filter(|(_, pid)| pid.parse::<u32>().is_ok())
-                .map_or((line, None), |(socket, pid)| {
-                    (socket, pid.parse::<u32>().ok())
-                });
-            if let Some(pid) = pid {
-                result.socket_owners.insert(socket.into(), pid);
-            }
-            result.sockets.push(socket.to_owned());
-        }
-    }
-    result
 }
 
 fn interesting_game_port(proto: &str, local_port: u16, remote_port: u16) -> bool {
@@ -186,56 +398,6 @@ fn parse_lsof_socket_line(line: &str) -> Option<String> {
         return None;
     }
     format_socket_line(&proto, local, remote)
-}
-
-#[cfg(windows)]
-fn append_windows_netstat_sockets(result: &mut LocalDiscovery) {
-    let pids: Vec<_> = result
-        .game_processes
-        .iter()
-        .filter_map(|entry| entry.split('|').next()?.parse::<u32>().ok())
-        .collect();
-    let Ok(output) = crate::monitor::quiet("netstat.exe").args(["-ano"]).output() else {
-        return;
-    };
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let parts: Vec<_> = line.split_whitespace().collect();
-        let Some(pid) = parts.last().and_then(|value| value.parse::<u32>().ok()) else {
-            continue;
-        };
-        let proto = match parts.first().copied() {
-            Some("TCP") => "tcp",
-            Some("UDP") => "udp",
-            _ => continue,
-        };
-        let Some(local) = parts.get(1).copied() else {
-            continue;
-        };
-        let Some(remote) = parts.get(2).copied() else {
-            continue;
-        };
-        let local_port = local.rsplit(':').next().and_then(|port| port.parse().ok());
-        let remote_port = remote
-            .rsplit(':')
-            .next()
-            .and_then(|port| port.parse().ok())
-            .unwrap_or(0);
-        let owned = pids.contains(&pid);
-        let interesting =
-            local_port.is_some_and(|port| interesting_game_port(proto, port, remote_port));
-        if !owned && !interesting {
-            continue;
-        }
-        if remote == "*:*" || remote.contains('*') {
-            continue;
-        }
-        if let Some(socket) = format_socket_line(proto, local, remote) {
-            result.socket_owners.insert(socket.clone(), pid);
-            if !result.sockets.iter().any(|existing| existing == &socket) {
-                result.sockets.push(socket);
-            }
-        }
-    }
 }
 
 fn format_socket_line(proto: &str, local: &str, remote: &str) -> Option<String> {
@@ -1195,50 +1357,16 @@ pub fn call_of_duty_pid() -> Option<Option<u32>> {
 
 #[cfg(windows)]
 fn process_names_pid(needles: &[&str]) -> Option<Option<u32>> {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
-        System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-            TH32CS_SNAPPROCESS,
-        },
-    };
-
     // The process list is sufficient here. No game process handle is needed.
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return None;
+    let mut found = None;
+    walk_windows_processes(|pid, exe| {
+        if exe_matches_needles(exe, needles) {
+            found = Some(pid);
+            return false;
         }
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = None;
-        if Process32FirstW(snapshot, &mut entry) != 0 {
-            loop {
-                let name = entry
-                    .szExeFile
-                    .split(|unit| *unit == 0)
-                    .next()
-                    .unwrap_or_default();
-                let process = String::from_utf16_lossy(name);
-                if needles.iter().any(|needle| {
-                    let needle = needle.trim_end_matches(".exe");
-                    process.eq_ignore_ascii_case(needle)
-                        || process.eq_ignore_ascii_case(&format!("{needle}.exe"))
-                }) {
-                    found = Some(Some(entry.th32ProcessID));
-                    break;
-                }
-                if Process32NextW(snapshot, &mut entry) == 0 {
-                    if GetLastError() == ERROR_NO_MORE_FILES {
-                        found = Some(None);
-                    }
-                    break;
-                }
-            }
-        }
-        CloseHandle(snapshot);
-        found
-    }
+        true
+    })?;
+    Some(found)
 }
 
 #[cfg(test)]
@@ -1304,8 +1432,14 @@ mod tests {
 
     #[test]
     fn discovered_socket_owner_supports_custom_profiles_without_changing_socket_format() {
-        let discovery = parse_discovery_output(
-            "PROCESS|99|othergame.exe\nSOCKET|tcp|192.168.1.30:52344|203.0.113.10:4444|99\n",
+        let discovery = native_discovery(
+            &[(99, "othergame".into())],
+            &[NativeSocket {
+                proto: "tcp",
+                local: "192.168.1.30:52344".parse().unwrap(),
+                remote: Some("203.0.113.10:4444".parse().unwrap()),
+                pid: 99,
+            }],
         );
         assert_eq!(
             discovery.sockets,
@@ -1323,6 +1457,150 @@ mod tests {
             Some(99)
         );
     }
+    #[test]
+    fn ip_helper_ports_and_addresses_use_network_byte_order() {
+        assert_eq!(
+            port_from_table(u32::from_ne_bytes([0x0c, 0x02, 0, 0])),
+            3074
+        );
+        assert_eq!(
+            port_from_table(u32::from_ne_bytes([0x63, 0xdd, 0, 0])),
+            25565
+        );
+        assert_eq!(
+            ipv4_from_table(u32::from_ne_bytes([203, 0, 113, 42])),
+            Ipv4Addr::new(203, 0, 113, 42)
+        );
+    }
+
+    #[test]
+    fn native_process_names_match_needles_like_powershell() {
+        assert_eq!(process_display_name("cod.exe"), "cod");
+        assert_eq!(process_display_name("JAVAW.EXE"), "JAVAW");
+        assert_eq!(
+            process_display_name("Minecraft.Windows.exe"),
+            "Minecraft.Windows"
+        );
+        assert_eq!(process_display_name("exe"), "exe");
+        let needles = crate::games::process_name_needles();
+        assert!(exe_matches_needles("cod.exe", &needles));
+        assert!(exe_matches_needles("CS2.EXE", &needles));
+        assert!(exe_matches_needles("Minecraft.Windows.exe", &needles));
+        assert!(exe_matches_needles(
+            "FortniteClient-Win64-Shipping.exe",
+            &needles
+        ));
+        assert!(!exe_matches_needles("codex.exe", &needles));
+        assert!(!exe_matches_needles("javascript.exe", &needles));
+    }
+
+    #[test]
+    fn native_discovery_keeps_game_sockets_and_known_game_ports_only() {
+        let socket = |proto, local: &str, remote: Option<&str>, pid| NativeSocket {
+            proto,
+            local: local.parse().unwrap(),
+            remote: remote.map(|remote| remote.parse().unwrap()),
+            pid,
+        };
+        let discovery = native_discovery(
+            &[(1234, "cod".into())],
+            &[
+                socket("udp", "0.0.0.0:3074", None, 1234),
+                socket("tcp", "192.168.1.30:50000", Some("198.51.100.7:443"), 1234),
+                socket("tcp", "192.168.1.30:50000", Some("198.51.100.7:443"), 1234),
+                socket("udp", "[::]:3074", None, 1234),
+                socket("tcp", "192.168.1.30:52344", Some("203.0.113.10:25565"), 77),
+                socket("tcp", "192.168.1.30:52345", Some("203.0.113.11:443"), 88),
+                socket("udp", "0.0.0.0:3074", None, 99),
+            ],
+        );
+        assert_eq!(discovery.game_processes, ["1234|cod"]);
+        assert_eq!(
+            discovery.sockets,
+            [
+                "SOCKET|udp|0.0.0.0:3074|*",
+                "SOCKET|tcp|192.168.1.30:50000|198.51.100.7:443",
+                "SOCKET|udp|[::]:3074|*",
+                "SOCKET|tcp|192.168.1.30:52344|203.0.113.10:25565",
+            ]
+        );
+        assert_eq!(discovery.socket_owners["SOCKET|udp|0.0.0.0:3074|*"], 1234);
+        assert_eq!(
+            discovery.socket_owners["SOCKET|tcp|192.168.1.30:52344|203.0.113.10:25565"],
+            77
+        );
+        assert!(local_game_active(
+            &discovery,
+            GameProfile::Game(crate::games::CALL_OF_DUTY),
+            3074
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_socket_tables_report_this_process_sockets() {
+        use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+
+        let pid = std::process::id();
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp6 = UdpSocket::bind("[::1]:0").ok();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_server, _) = listener.accept().unwrap();
+        let rows = windows_socket_rows().expect("native socket tables");
+        let has = |proto: &str, local: SocketAddr, remote: Option<SocketAddr>| {
+            rows.iter().any(|row| {
+                row.proto == proto && row.local == local && row.remote == remote && row.pid == pid
+            })
+        };
+        assert!(has("udp", udp.local_addr().unwrap(), None));
+        if let Some(udp6) = udp6 {
+            assert!(has("udp", udp6.local_addr().unwrap(), None));
+        }
+        assert!(has(
+            "tcp",
+            client.local_addr().unwrap(),
+            Some(listener.local_addr().unwrap())
+        ));
+        assert!(rows.iter().any(|row| row.proto == "tcp"
+            && row.local == listener.local_addr().unwrap()
+            && row.pid == pid));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_process_snapshot_finds_this_process() {
+        let pid = std::process::id();
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.file_name().unwrap().to_string_lossy().into_owned();
+        let mut found = None;
+        walk_windows_processes(|candidate, name| {
+            if candidate == pid {
+                found = Some(name.to_owned());
+                return false;
+            }
+            true
+        })
+        .expect("process snapshot");
+        assert!(found.is_some_and(|name| name.eq_ignore_ascii_case(&exe)));
+        assert_eq!(process_names_pid(&[exe.as_str()]), Some(Some(pid)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_discovery_attributes_live_sockets_to_their_process() {
+        let pid = std::process::id();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let discovery = native_discovery(
+            &[(pid, "packetboss-test".into())],
+            &windows_socket_rows().unwrap(),
+        );
+        let line = format!("SOCKET|udp|{}|*", udp.local_addr().unwrap());
+        assert!(discovery.sockets.contains(&line));
+        assert_eq!(discovery.socket_owners.get(&line), Some(&pid));
+        assert!(discover_windows().is_ok());
+    }
+
     #[test]
     fn parses_local_tcp_socket_into_endpoint() {
         let discovery = LocalDiscovery {
