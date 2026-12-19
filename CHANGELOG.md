@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Gate the Windows HUD OCR worker on OCR-capable detection profiles and slow its polling from 1s to 3s when the game window is unfocused, cutting idle OCR CPU usage without affecting in-match readings.
+
 - Split Settings into grouped sections with a sidebar: Game detection, Network path, Router SSH, Alerts, Replays & video, Setup checks, App & startup, and Diagnostics. Each toggle sits with its related controls, Setup checks shows a count of readiness items that need attention, and opening router SSH setup jumps to its section. On narrow windows the sidebar becomes a row of tabs.
 
 - Harden administrator mode on Windows. PacketBoss now remembers the no-prompt administrator launch only when installed in Program Files (the installer now defaults to an all-users install); other installs ask at each launch. The Call of Duty OCR script is passed to PowerShell directly instead of through a writable file, and Packet Monitor and task files go in administrator-only folders. Router SSH tools come from Windows' built-in OpenSSH. In a Program Files install, PresentMon and FFmpeg load only from its `tools` folder.

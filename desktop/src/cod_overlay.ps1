@@ -231,6 +231,7 @@ public static class OverlayWindow {
     }
     [Console]::WriteLine('READY')
     while ($true) {
+        $sleepMs = 2000
         $process = Get-Process -Name 'cod' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($null -ne $process) {
             $window = [OverlayWindow]::FindVisibleWindow([uint32]$process.Id)
@@ -238,6 +239,8 @@ public static class OverlayWindow {
             $origin = New-Object OverlayWindow+Point
             if ($window -ne [IntPtr]::Zero -and [OverlayWindow]::GetClientRect($window, [ref]$rect) -and
                 [OverlayWindow]::ClientToScreen($window, [ref]$origin) -and $rect.R -gt 0 -and $rect.B -gt 0) {
+                $foreground = $window -eq [OverlayWindow]::GetForegroundWindow()
+                $sleepMs = if ($foreground) { 1000 } else { 3000 }
                 $width = [Math]::Min($rect.R, $engineType::MaxImageDimension)
                 # Keep the original top-row crop — taller strips hurt ping/loss OCR and match detect.
                 $height = [Math]::Min(160, [Math]::Max(48, [int]($rect.B * 0.075)))
@@ -247,13 +250,13 @@ public static class OverlayWindow {
                     try {
                         $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $image.Size)
                     } finally { $graphics.Dispose() }
-                    Read-Overlay $image ($window -eq [OverlayWindow]::GetForegroundWindow())
+                    Read-Overlay $image $foreground
                 } catch {
                     [Console]::WriteLine('SAMPLE||||')
                 } finally { $image.Dispose() }
             }
         }
-        Start-Sleep -Milliseconds 1000
+        Start-Sleep -Milliseconds $sleepMs
     }
 } catch {
     [Console]::WriteLine('ERROR|' + ($_.Exception.Message -replace '[\r\n]', ' '))
