@@ -8,6 +8,8 @@ use std::{
 pub struct LocalDiscovery {
     pub game_processes: Vec<String>,
     pub sockets: Vec<String>,
+    #[cfg(any(windows, test))]
+    pub socket_owners: BTreeMap<String, u32>,
 }
 
 pub fn discover_local_game() -> Result<LocalDiscovery, String> {
@@ -47,10 +49,10 @@ $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $names -con
 $procs | ForEach-Object {{ 'PROCESS|' + $_.Id + '|' + $_.ProcessName }}
 foreach ($p in $procs) {{
   Get-NetTCPConnection -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {{
-    'SOCKET|tcp|' + $_.LocalAddress + ':' + $_.LocalPort + '|' + $_.RemoteAddress + ':' + $_.RemotePort
+    'SOCKET|tcp|' + $_.LocalAddress + ':' + $_.LocalPort + '|' + $_.RemoteAddress + ':' + $_.RemotePort + '|' + $p.Id
   }}
   Get-NetUDPEndpoint -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object {{
-    'SOCKET|udp|' + $_.LocalAddress + ':' + $_.LocalPort + '|*'
+    'SOCKET|udp|' + $_.LocalAddress + ':' + $_.LocalPort + '|*|' + $p.Id
   }}
 }}
 "#
@@ -94,14 +96,23 @@ fn discover_unix(
     Ok(result)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn parse_discovery_output(text: &str) -> LocalDiscovery {
     let mut result = LocalDiscovery::default();
     for line in text.lines() {
         if let Some(value) = line.strip_prefix("PROCESS|") {
             result.game_processes.push(value.to_owned());
         } else if line.starts_with("SOCKET|") {
-            result.sockets.push(line.to_owned());
+            let (socket, pid) = line
+                .rsplit_once('|')
+                .filter(|(_, pid)| pid.parse::<u32>().is_ok())
+                .map_or((line, None), |(socket, pid)| {
+                    (socket, pid.parse::<u32>().ok())
+                });
+            if let Some(pid) = pid {
+                result.socket_owners.insert(socket.into(), pid);
+            }
+            result.sockets.push(socket.to_owned());
         }
     }
     result
@@ -219,6 +230,7 @@ fn append_windows_netstat_sockets(result: &mut LocalDiscovery) {
             continue;
         }
         if let Some(socket) = format_socket_line(proto, local, remote) {
+            result.socket_owners.insert(socket.clone(), pid);
             if !result.sockets.iter().any(|existing| existing == &socket) {
                 result.sockets.push(socket);
             }
@@ -398,6 +410,66 @@ pub fn discovery_has_process(
         let name = entry.split('|').nth(1).unwrap_or(entry.as_str());
         crate::games::process_belongs_to(name, game)
     })
+}
+
+/// Prefer the detected connection owner; never guess between multiple matching processes.
+#[cfg(any(windows, test))]
+pub fn frame_capture_pid(
+    discovery: &LocalDiscovery,
+    profile: GameProfile,
+    target: Option<&Endpoint>,
+) -> Option<u32> {
+    if let Some(target) = target {
+        let owners: std::collections::BTreeSet<_> = discovery
+            .socket_owners
+            .iter()
+            .filter_map(|(socket, pid)| {
+                let parts: Vec<_> = socket.split('|').collect();
+                (parts.len() == 4
+                    && parts[1] == target.transport
+                    && parse_host_port(parts[3]) == Some((target.address, target.port))
+                    && target.local_port.is_none_or(|port| {
+                        parts[2].rsplit(':').next().and_then(|p| p.parse().ok()) == Some(port)
+                    })
+                    && *pid > 0)
+                    .then_some(*pid)
+            })
+            .collect();
+        if owners.len() == 1 {
+            return owners.first().copied();
+        }
+        if !owners.is_empty() {
+            return None;
+        }
+    }
+    let profile = target.and_then(|endpoint| endpoint.game).unwrap_or(profile);
+    let canonical = |name: &str| {
+        name.rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(name)
+            .to_ascii_lowercase()
+            .trim_end_matches(".exe")
+            .to_owned()
+    };
+    let belongs = |name: &str, game: &dyn crate::games::GameAdapter| {
+        game.process_names()
+            .iter()
+            .any(|needle| canonical(name) == canonical(needle))
+    };
+    let matches = |name: &str| match profile {
+        GameProfile::Automatic => crate::games::ALL.iter().any(|game| belongs(name, *game)),
+        _ => profile.adapter().is_some_and(|game| belongs(name, game)),
+    };
+    let candidates: std::collections::BTreeSet<_> = discovery
+        .game_processes
+        .iter()
+        .filter_map(|entry| {
+            let (pid, name) = entry.split_once('|')?;
+            let pid = pid.parse::<u32>().ok()?;
+            (pid > 0 && matches(name)).then_some(pid)
+        })
+        .collect();
+    (candidates.len() == 1).then(|| *candidates.first().unwrap())
 }
 
 pub fn discovery_process_label(
@@ -1110,7 +1182,7 @@ pub fn adapter_process_pid(
 
 #[cfg(windows)]
 pub fn call_of_duty_pid() -> Option<Option<u32>> {
-    adapter_process_pid(|game| game.requires_running_process() || game.supports_overlay_ocr())
+    adapter_process_pid(|game| game.supports_overlay_ocr())
 }
 
 #[cfg(windows)]
@@ -1164,11 +1236,91 @@ fn process_names_pid(needles: &[&str]) -> Option<Option<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_capture_follows_detected_game_instead_of_another_running_game() {
+        let discovery = LocalDiscovery {
+            game_processes: vec!["11|cod.exe".into(), "22|javaw.exe".into()],
+            ..LocalDiscovery::default()
+        };
+        let target = parse_socket_endpoint(
+            "SOCKET|tcp|192.168.1.30:52344|203.0.113.10:25565",
+            GameProfile::Automatic,
+            0,
+            crate::monitor::now(),
+        )
+        .unwrap();
+        assert_eq!(
+            frame_capture_pid(&discovery, GameProfile::Automatic, Some(&target)),
+            Some(22)
+        );
+        assert_eq!(
+            frame_capture_pid(&discovery, GameProfile::Automatic, None),
+            None
+        );
+        let other_edition = LocalDiscovery {
+            game_processes: vec!["44|Minecraft.Windows.exe".into()],
+            ..LocalDiscovery::default()
+        };
+        assert_eq!(
+            frame_capture_pid(&other_edition, GameProfile::Automatic, Some(&target)),
+            None
+        );
+    }
+
+    #[test]
+    fn frame_capture_prefers_socket_owner_and_rejects_ambiguous_processes() {
+        let socket = "SOCKET|tcp|192.168.1.30:52344|203.0.113.10:25565";
+        let mut discovery = LocalDiscovery {
+            game_processes: vec!["22|javaw.exe".into(), "33|javaw.exe".into()],
+            ..LocalDiscovery::default()
+        };
+        let target =
+            parse_socket_endpoint(socket, GameProfile::Automatic, 0, crate::monitor::now())
+                .unwrap();
+        assert_eq!(
+            frame_capture_pid(&discovery, GameProfile::Automatic, Some(&target)),
+            None
+        );
+        discovery.socket_owners.insert(socket.into(), 33);
+        assert_eq!(
+            frame_capture_pid(&discovery, GameProfile::Automatic, Some(&target)),
+            Some(33)
+        );
+        discovery.socket_owners.clear();
+        assert_eq!(
+            frame_capture_pid(&discovery, GameProfile::Automatic, Some(&target)),
+            None
+        );
+    }
+
+    #[test]
+    fn discovered_socket_owner_supports_custom_profiles_without_changing_socket_format() {
+        let discovery = parse_discovery_output(
+            "PROCESS|99|othergame.exe\nSOCKET|tcp|192.168.1.30:52344|203.0.113.10:4444|99\n",
+        );
+        assert_eq!(
+            discovery.sockets,
+            ["SOCKET|tcp|192.168.1.30:52344|203.0.113.10:4444"]
+        );
+        let target = parse_socket_endpoint(
+            &discovery.sockets[0],
+            GameProfile::CustomTcp,
+            4444,
+            crate::monitor::now(),
+        )
+        .unwrap();
+        assert_eq!(
+            frame_capture_pid(&discovery, GameProfile::CustomTcp, Some(&target)),
+            Some(99)
+        );
+    }
     #[test]
     fn parses_local_tcp_socket_into_endpoint() {
         let discovery = LocalDiscovery {
             game_processes: vec!["1234|cod.exe".into()],
             sockets: vec!["SOCKET|udp|192.168.1.30:3074|203.0.113.42:3074".into()],
+            ..LocalDiscovery::default()
         };
         let time = crate::monitor::now();
         let mut ticks = BTreeMap::new();
@@ -1215,6 +1367,7 @@ mod tests {
         let discovery = LocalDiscovery {
             game_processes: Vec::new(),
             sockets: vec!["SOCKET|tcp|192.168.1.30:52344|203.0.113.10:25565".into()],
+            ..LocalDiscovery::default()
         };
         assert!(local_game_active(
             &discovery,
@@ -1233,6 +1386,7 @@ mod tests {
         let minecraft_only = LocalDiscovery {
             game_processes: vec!["4321|javaw".into()],
             sockets: vec!["SOCKET|udp|192.168.1.30:3074|203.0.113.42:33791".into()],
+            ..LocalDiscovery::default()
         };
         assert!(!local_game_active(
             &minecraft_only,
@@ -1242,6 +1396,7 @@ mod tests {
         let with_cod = LocalDiscovery {
             game_processes: vec!["1111|cod.exe".into()],
             sockets: minecraft_only.sockets.clone(),
+            ..LocalDiscovery::default()
         };
         assert!(local_game_active(
             &with_cod,

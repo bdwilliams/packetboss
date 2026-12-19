@@ -1,4 +1,7 @@
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_REF_NAME -cnotmatch '^desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+  throw 'Official releases require a stable desktop-vX.Y.Z tag; alpha and other development builds use CI artifacts.'
+}
 $files = @(Get-ChildItem -File packages)
 $checksums = @($files | Where-Object Name -like '*.sha256')
 # Three platform packages (+ optional Windows installer) and matching .sha256 sidecars.
@@ -18,7 +21,6 @@ $version = $env:GITHUB_REF_NAME.Substring('desktop-v'.Length)
 $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
 ./Release-Notes.ps1 -Version $version -OutputPath $notes
 $assets = @($files.FullName) + 'CHANGELOG.md'
-$channel = if ($version.Contains('-')) { '--prerelease' } else { '--latest' }
-gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft $channel `
+gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft --latest `
   --title "PacketBoss $version" --notes-file $notes
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the release draft.' }

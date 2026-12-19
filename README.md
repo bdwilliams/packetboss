@@ -28,6 +28,7 @@
 - **Optional router SSH enrichment** — read-only conntrack for stronger NAT-side game server identification.
 - **Sessions and Path health** — review captures, compare the same server, and export ISP-ready Markdown and case packages.
 - **First-run setup wizard** — path targets, Windows options, and optional router SSH in one flow.
+- **Setup & readiness in Settings** — guided PresentMon/FFmpeg downloads, a per-user tools folder, executable checks, WebView2 download, and monitoring/administrator readiness. Frame capture follows the detected game process; CoD HUD OCR stays game-specific.
 - **Windows installer and update check** — Inno Setup package on GitHub Releases, with in-app “Check for updates”.
 
 ## Download
@@ -141,7 +142,9 @@ powershell -File desktop/build-windows.ps1
 powershell -File desktop/installer/build-installer.ps1
 ```
 
-To release, move the `[Unreleased]` notes in [`CHANGELOG.md`](CHANGELOG.md) under a heading for the Cargo version, then push a tag of `desktop-v` plus that version (for example `desktop-v3.0.0`). CI builds Windows, macOS, and Linux packages, the Windows installer, and SHA-256 sidecars, then drafts a GitHub release with that changelog section as notes and `CHANGELOG.md` attached. Versions with a pre-release suffix (such as `-alpha.N`) are marked as prereleases.
+Alpha versions are development builds: version bumps and commits do not create tags or GitHub Releases. Use local builds or the Windows/macOS/Linux artifacts attached to successful Actions runs. CI ignores prerelease tags for the release-build trigger.
+
+For an official **stable** release, move the `[Unreleased]` notes in [`CHANGELOG.md`](CHANGELOG.md) under a heading for the Cargo version, then push a tag of `desktop-v` plus that version (for example `desktop-v3.0.0`). CI builds Windows, macOS, and Linux packages, the Windows installer, and SHA-256 sidecars, then drafts a GitHub release with that changelog section as notes and `CHANGELOG.md` attached. Only stable `desktop-vX.Y.Z` tags can create release drafts; alpha, beta, RC, and build-metadata tags are excluded. Request a stable release explicitly before creating its tag.
 
 ## Contributing
 

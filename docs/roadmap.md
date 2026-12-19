@@ -8,7 +8,7 @@ Prioritized from the December 18, 2026 product review. These are proposals, not 
 
 Use PresentMon on Windows to distinguish application frame-pacing spikes from network symptoms. Surface source, freshness, average/peak frame intervals, p95, and lows in Live and save source/statistics in telemetry bookmarks. Preserve explicit OCR/RTSS fallback labels.
 
-Initial implementation: optional external PresentMon console executable, CoD PID targeting, bounded rolling statistics, and Performance tile integration. Remaining acceptance: validate in a real Windows CoD match, process exit/restart, missing dependency, ETW permissions, capture overhead, and coexistence with other ETW consumers. Extend process targeting beyond CoD and consider dependency distribution after validation.
+Initial implementation: optional external PresentMon console executable, detected-game PID targeting, bounded rolling statistics, and Performance tile integration. Remaining acceptance: validate in real Windows game matches, process exit/restart, missing dependency, ETW permissions, capture overhead, and coexistence with other ETW consumers. Settings now provides guided dependency setup and executable checks; consider bundled dependency distribution after validation.
 
 ## Next candidates
 

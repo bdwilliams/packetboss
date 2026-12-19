@@ -347,7 +347,7 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
                 "ok",
                 "Windows permissions",
                 "Administrator",
-                "Packet Monitor, full-match capture, and UDP flow RTT sampling can run.",
+                "Packet Monitor, full-match capture, UDP flow RTT sampling, and PresentMon ETW capture have administrator permissions.",
             )
         } else {
             requirement(
@@ -355,17 +355,9 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
                 "warn",
                 "Windows permissions",
                 "Standard user",
-                "Turn on “Request administrator access on launch” below and restart PacketBoss, or run the app as administrator. Match traffic capture and Packet Monitor need elevation.",
+                "Turn on “Launch as administrator” below and restart PacketBoss, or run the app as administrator. Match traffic capture and Packet Monitor need elevation.",
             )
         });
-
-        rows.push(requirement(
-            true,
-            "ok",
-            "Web interface (WebView2)",
-            "Running",
-            "This screen uses the Microsoft Edge WebView2 runtime. If the window is blank after an update, install the WebView2 Runtime from Microsoft’s WebView2 download page.",
-        ));
 
         if app.full_packet_capture_enabled && !app.packet_monitor_elevated {
             rows.push(requirement(
@@ -377,7 +369,7 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
             ));
         }
 
-        let ocr_profile = app.profile_tracks_game_process()
+        let ocr_profile = app.session_supports_overlay_ocr()
             || app
                 .game_profile
                 .adapter()
@@ -386,7 +378,7 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
             rows.push(requirement(
                 false,
                 "warn",
-                "In-game overlay telemetry (OCR)",
+                "Call of Duty HUD telemetry (OCR)",
                 "Disabled",
                 "Enable “Read in-game overlay telemetry (OCR)” below and show Ping and Packet Loss on the in-game HUD (borderless fullscreen helps).",
             ));
@@ -397,7 +389,7 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
                 requirement(
                     true,
                     "ok",
-                    "In-game overlay telemetry (OCR)",
+                    "Call of Duty HUD telemetry (OCR)",
                     "Reading HUD",
                     &app.cod_ocr_status,
                 )
@@ -405,7 +397,7 @@ fn setup_requirements(app: &Dashboard, now: Timestamp) -> Vec<Value> {
                 requirement(
                     false,
                     "warn",
-                    "In-game overlay telemetry (OCR)",
+                    "Call of Duty HUD telemetry (OCR)",
                     "No fresh readings",
                     "The game is open but PacketBoss is not reading ping/loss. Show both HUD widgets, use borderless windowed mode if needed, or use Retry OCR on session details.",
                 )
@@ -554,7 +546,7 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
             ),
             (
                 "cod-ocr",
-                "Read in-game overlay telemetry (OCR)",
+                "Read Call of Duty HUD telemetry (OCR)",
                 app.cod_ocr_enabled,
             ),
             (
@@ -575,6 +567,13 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         "router": app.path_router, "isp_first": app.path_isp_first, "isp_upstream": app.path_isp_upstream,
         "path_status": app.path_test_status, "path_busy": app.path_test_request.is_some(),
         "requirements": setup_requirements(app, now),
+        "readiness": {
+            "tools": app.readiness.tools,
+            "busy": app.readiness.busy(),
+            "status": app.readiness.status,
+            "windows": cfg!(windows),
+            "tools_folder": crate::readiness::tools_dir().map(|path| path.display().to_string()),
+        },
         "diagnostics": diagnostics(app, now),
         "sockets": app.local_discovery.sockets.iter().take(20).collect::<Vec<_>>(),
         "build_id": crate::debug_log::build_id(),
@@ -632,7 +631,7 @@ fn capture_readiness_note(app: &Dashboard) -> String {
         return "Video capture is off.".into();
     }
     if !ffmpeg {
-        return "FFmpeg is not installed (or not on PATH). Install FFmpeg, then restart PacketBoss."
+        return "FFmpeg is missing. Use Setup & readiness above to download it, open the tools folder, and Recheck."
             .into();
     }
     if !hw {

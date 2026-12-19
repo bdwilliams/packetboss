@@ -84,6 +84,11 @@ mod commands {
             command: String,
         },
         CheckUpdates,
+        SetupDependency {
+            tool: String,
+        },
+        OpenToolsFolder,
+        RecheckReadiness,
         OpenRouter,
         RouterCommand {
             command: String,
@@ -157,6 +162,9 @@ mod commands {
                     "settings" => View::Settings,
                     _ => return Err("Unknown PacketBoss page.".into()),
                 };
+                if page == "settings" {
+                    app.readiness.recheck();
+                }
                 app.selected_server = None;
                 app.live_session_details = false;
                 if page == "sessions" || page == "map" || page == "replays" {
@@ -338,6 +346,13 @@ mod commands {
             }
             WebAction::TestSound => alerts::play_loss_alert(),
             WebAction::Onboarding { command } => onboarding_command(ctx, app, &command)?,
+            WebAction::SetupDependency { tool } => {
+                crate::updater::open_url(crate::readiness::download_url(&tool)?)?;
+                app.message =
+                    "Download opened. Follow the Settings setup steps, then choose Recheck.".into();
+            }
+            WebAction::OpenToolsFolder => crate::readiness::open_tools_dir()?,
+            WebAction::RecheckReadiness => app.readiness.recheck(),
             WebAction::CheckUpdates => {
                 if app.update_request.is_some() {
                     app.message = "Update check already running…".into();

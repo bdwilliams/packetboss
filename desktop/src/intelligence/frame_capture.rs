@@ -1,6 +1,36 @@
 //! Optional PresentMon console backend. ETW stays outside the game process.
 
 use super::system_perf::FrameMetrics;
+use std::path::PathBuf;
+
+pub fn find_presentmon() -> Option<PathBuf> {
+    let dirs = crate::readiness::tool_directories();
+    for dir in dirs {
+        if dir.join("PresentMon.exe").is_file() {
+            return Some(dir.join("PresentMon.exe"));
+        }
+        let mut versioned: Vec<_> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                name.starts_with("presentmon-2.") && name.ends_with("-x64.exe") && path.is_file()
+            })
+            .collect();
+        versioned.sort();
+        if let Some(path) = versioned.pop() {
+            return Some(path);
+        }
+    }
+    None
+}
+
 #[cfg(any(windows, test))]
 use super::system_perf::MetricSample;
 #[cfg(any(windows, test))]
@@ -214,7 +244,6 @@ mod windows {
     use super::*;
     use std::io::BufReader;
     use std::os::windows::process::CommandExt;
-    use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
@@ -235,7 +264,7 @@ mod windows {
     impl Worker {
         fn start(pid: u32) -> Result<Self, String> {
             let exe = find_presentmon().ok_or(
-                "PresentMon 2.x not found. Place PresentMon.exe beside PacketBoss or on PATH.",
+                "PresentMon 2.x not found. Open Settings → Setup & readiness for download and setup steps.",
             )?;
             static NEXT_SESSION: std::sync::atomic::AtomicU64 =
                 std::sync::atomic::AtomicU64::new(0);
@@ -319,45 +348,6 @@ mod windows {
                 });
             }
         }
-    }
-
-    fn find_presentmon() -> Option<PathBuf> {
-        let mut dirs = Vec::new();
-        if let Some(dir) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(PathBuf::from))
-        {
-            dirs.push(dir);
-        }
-        if let Some(path) = std::env::var_os("PATH") {
-            dirs.extend(std::env::split_paths(&path));
-        }
-        for dir in dirs {
-            if dir.join("PresentMon.exe").is_file() {
-                return Some(dir.join("PresentMon.exe"));
-            }
-            let mut versioned: Vec<_> = std::fs::read_dir(&dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    let name = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_ascii_lowercase();
-                    name.starts_with("presentmon-2.")
-                        && name.ends_with("-x64.exe")
-                        && path.is_file()
-                })
-                .collect();
-            versioned.sort();
-            if let Some(path) = versioned.pop() {
-                return Some(path);
-            }
-        }
-        None
     }
 
     impl FrameCapture {

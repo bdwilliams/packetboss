@@ -563,11 +563,12 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
         // Derived instantaneous frame time from OCR FPS (milliseconds).
         snap.frames.frame_time_ms =
             MetricSample::measured(1000.0 / fps, "ms", "CoD OCR · derived from FPS");
-    } else if let Some((fps, frame_ms)) = sample_rtss_fps() {
+    } else if let Some((fps, frame_ms)) = sample_rtss_fps(monitor.game_pid) {
         snap.backends.push("rtss-shared-memory".into());
         snap.frames.fps = MetricSample::measured(fps, "fps", "RTSS");
         snap.frames.avg_fps = snap.frames.fps.clone();
-        snap.frames.frame_time_ms = MetricSample::measured(frame_ms, "ms", "RTSS");
+        snap.frames.frame_time_ms =
+            MetricSample::measured(frame_ms, "ms", "RTSS · derived from FPS");
     }
 
     if let Some(pct) = monitor.game_vram_pct {
@@ -816,7 +817,8 @@ fn gpu_dedicated_budget_mb() -> Option<f64> {
 
 /// Best-effort game FPS from RivaTuner Statistics Server shared memory (MSI Afterburner).
 #[cfg(windows)]
-fn sample_rtss_fps() -> Option<(f64, f64)> {
+fn sample_rtss_fps(game_pid: Option<u32>) -> Option<(f64, f64)> {
+    let game_pid = game_pid?;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Memory::{
         MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
@@ -834,7 +836,7 @@ fn sample_rtss_fps() -> Option<(f64, f64)> {
         }
         return None;
     }
-    let result = unsafe { read_rtss_fps(view.Value as *const u8) };
+    let result = unsafe { read_rtss_fps(view.Value as *const u8, game_pid) };
     unsafe {
         UnmapViewOfFile(view);
         CloseHandle(mapping);
@@ -843,7 +845,7 @@ fn sample_rtss_fps() -> Option<(f64, f64)> {
 }
 
 #[cfg(windows)]
-unsafe fn read_rtss_fps(base: *const u8) -> Option<(f64, f64)> {
+unsafe fn read_rtss_fps(base: *const u8, game_pid: u32) -> Option<(f64, f64)> {
     // RTSSSharedMemory layout (v2.x): signature, version, app entry size/offset/count…
     if base.is_null() {
         return None;
@@ -868,7 +870,7 @@ unsafe fn read_rtss_fps(base: *const u8) -> Option<(f64, f64)> {
         let entry = base.add(entry_arr_offset + i * entry_size);
         // DWORD dwProcessID at 0
         let pid = std::ptr::read_unaligned(entry as *const u32);
-        if pid == 0 {
+        if pid != game_pid {
             continue;
         }
         // float flFramerate around offset 326 in classic layouts; also try 320–340 scan.
