@@ -950,7 +950,6 @@ body.phase-waiting .status-dot {
   min-height: var(--alert-rail-min-height);
   background: var(--event-bg);
   border: 1px solid var(--event-border);
-  border-left: 4px solid #c43d52;
   border-radius: 10px;
   padding: 11px 14px;
 }
@@ -958,7 +957,6 @@ body.phase-waiting .status-dot {
 .event-banner.is-idle {
   background: var(--card);
   border-color: var(--card-border);
-  border-left-color: var(--card-border);
   cursor: default;
 }
 
@@ -980,8 +978,7 @@ body.phase-waiting .status-dot {
 
 .event-banner.is-standby {
   background: var(--card);
-  border-color: var(--card-border);
-  border-left-color: var(--accent);
+  border-color: rgba(20, 216, 144, 0.35);
   cursor: default;
 }
 
@@ -1035,22 +1032,22 @@ button.event-banner {
 }
 
 .event-banner.tone-green {
-  border-left-color: #3d9a6a;
+  border-color: rgba(61, 154, 106, 0.55);
   background: #13251c;
 }
 
 .event-banner.tone-amber {
-  border-left-color: #c48a2e;
+  border-color: rgba(196, 138, 46, 0.55);
   background: #2a2214;
 }
 
 .event-banner.tone-red {
-  border-left-color: #c43d52;
+  border-color: rgba(196, 61, 82, 0.65);
   background: var(--event-bg);
 }
 
 .event-banner.tone-gray {
-  border-left-color: #6b7c90;
+  border-color: rgba(107, 124, 144, 0.55);
   background: #182230;
 }
 
