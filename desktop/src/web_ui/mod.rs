@@ -83,6 +83,9 @@ mod commands {
             profile: String,
             port: u16,
         },
+        SetHotkey {
+            hotkey: String,
+        },
         PathTargets {
             router: String,
             first: String,
@@ -391,6 +394,23 @@ mod commands {
             }
             WebAction::LocateServers if app.map_lookup.is_none() => app.lookup_web_map_locations(),
             WebAction::SetPreference { key, value } => set_preference(ctx, app, &key, value)?,
+            WebAction::SetHotkey { hotkey } => {
+                let normalized = crate::intelligence::replay::normalize_hotkey(&hotkey)
+                    .ok_or("Unsupported bookmark hotkey.")?;
+                app.replays.config.hotkey = normalized.to_owned();
+                if let Some(root) = &app.workspace {
+                    std::fs::write(
+                        root.join("work").join("packetboss-replay-hotkey.txt"),
+                        normalized,
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+                app.message = if normalized == "Disabled" {
+                    "Replay bookmark hotkey disabled.".into()
+                } else {
+                    format!("Replay bookmark hotkey set to {normalized}.")
+                };
+            }
             WebAction::SetProfile { profile, port } if can_reconfigure(app) => {
                 let selected = GameProfile::options()
                     .into_iter()

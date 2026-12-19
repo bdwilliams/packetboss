@@ -618,6 +618,8 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
         })),
         "intelligence": {
             "hotkey": app.replays.config.hotkey,
+            "hotkey_options": crate::intelligence::replay::HOTKEY_OPTIONS,
+            "hotkey_conflict": crate::intelligence::replay::hotkey_conflict_note(&app.replays.config.hotkey),
             "video_enabled": app.replays.config.video_enabled,
             "auto_record_incidents": app.replays.config.auto_record_incidents,
             "encoder_available": app.replays.encoder_available(),

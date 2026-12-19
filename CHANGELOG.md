@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Make the replay bookmark hotkey remappable in Settings → Replays & video (`F6`–`F12`, `Pause`, `ScrollLock`, or `Disabled`) with conflict notes for keys commonly used by Steam, overlays, or fullscreen toggles.
+
 - Prefer GPU-accelerated DXGI Desktop Duplication (`ddagrab`) over `gdigrab` for Windows gameplay video capture when supported by the installed FFmpeg build, reducing capture CPU overhead and fullscreen flicker while keeping `gdigrab` as a fallback.
 
 - Gate the Windows HUD OCR worker on OCR-capable detection profiles and slow its polling from 1s to 3s when the game window is unfocused, cutting idle OCR CPU usage without affecting in-match readings.

@@ -61,6 +61,66 @@ impl OverlayPreset {
     }
 }
 
+/// Supported global replay bookmark hotkeys (Windows virtual-key codes).
+pub const HOTKEY_OPTIONS: &[&str] = &[
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+    "Pause",
+    "ScrollLock",
+    "Disabled",
+];
+
+pub fn normalize_hotkey(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    HOTKEY_OPTIONS
+        .iter()
+        .copied()
+        .find(|option| option.eq_ignore_ascii_case(trimmed))
+}
+
+/// Windows virtual-key code for a configured hotkey, or `None` when disabled/unknown.
+#[cfg(any(windows, test))]
+pub fn parse_hotkey_vk(raw: &str) -> Option<i32> {
+    match normalize_hotkey(raw)? {
+        "F6" => Some(0x75),
+        "F7" => Some(0x76),
+        "F8" => Some(0x77),
+        "F9" => Some(0x78),
+        "F10" => Some(0x79),
+        "F11" => Some(0x7A),
+        "F12" => Some(0x7B),
+        "Pause" => Some(0x13),
+        "ScrollLock" => Some(0x91),
+        _ => None,
+    }
+}
+
+pub fn hotkey_conflict_note(raw: &str) -> Option<&'static str> {
+    match normalize_hotkey(raw)? {
+        "F9" => Some("F9 is often used by GeForce Experience / ShadowPlay or OBS."),
+        "F10" => Some("F10 is used by some overlays and in-game menus."),
+        "F11" => Some("F11 often toggles fullscreen in games and browsers."),
+        "F12" => Some("F12 is Steam's default screenshot key."),
+        "Disabled" => Some("Global hotkey is off. You can still use Save Replay on Live."),
+        _ => None,
+    }
+}
+
+pub fn load_hotkey(workspace: Option<&Path>) -> String {
+    workspace
+        .and_then(|root| {
+            std::fs::read_to_string(root.join("work").join("packetboss-replay-hotkey.txt")).ok()
+        })
+        .and_then(|raw| normalize_hotkey(&raw))
+        .unwrap_or("F8")
+        .to_owned()
+}
+
 #[derive(Clone, Debug)]
 pub struct ReplayConfig {
     pub pre_event: Duration,
@@ -728,6 +788,24 @@ fn write_bundle(dir: &Path, bundle: &ReplayBundle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hotkey_mapping_and_conflict_notes() {
+        assert_eq!(normalize_hotkey("f8"), Some("F8"));
+        assert_eq!(normalize_hotkey(" scrolllock "), Some("ScrollLock"));
+        assert_eq!(normalize_hotkey("Disabled"), Some("Disabled"));
+        assert_eq!(normalize_hotkey("Alt+F4"), None);
+
+        assert_eq!(parse_hotkey_vk("F8"), Some(0x77));
+        assert_eq!(parse_hotkey_vk("F12"), Some(0x7B));
+        assert_eq!(parse_hotkey_vk("Pause"), Some(0x13));
+        assert_eq!(parse_hotkey_vk("Disabled"), None);
+
+        assert!(hotkey_conflict_note("F12").is_some());
+        assert!(hotkey_conflict_note("F11").is_some());
+        assert!(hotkey_conflict_note("Disabled").is_some());
+        assert!(hotkey_conflict_note("F8").is_none());
+    }
     use crate::intelligence::types::{
         Classification, Confidence, IncidentSeverity, PeakMeasurements,
     };

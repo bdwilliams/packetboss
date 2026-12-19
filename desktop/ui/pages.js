@@ -819,7 +819,21 @@ function mountSettings(data) {
     groups.alerts.toggles,
     toolbar(action("Test sound", "test-sound")),
   );
-  section(groups.replays.body, "Replays & video").append(groups.replays.toggles, intelNote);
+  const hotkeySelect = node("select");
+  const hotkeyLabel = node("label", "Bookmark hotkey", "field");
+  hotkeyLabel.append(hotkeySelect);
+  const hotkeyConflict = node("p", null, "muted");
+  hotkeyConflict.hidden = true;
+  hotkeySelect.addEventListener("change", () => {
+    post("set-hotkey", { hotkey: hotkeySelect.value });
+    if (typeof pollSoon === "function") pollSoon();
+  });
+  section(groups.replays.body, "Replays & video").append(
+    toolbar(hotkeyLabel),
+    hotkeyConflict,
+    groups.replays.toggles,
+    intelNote,
+  );
   section(groups.app.body, "App & startup").append(
     groups.app.toggles,
     toolbar(
@@ -842,7 +856,7 @@ function mountSettings(data) {
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
   pageParts = { groups, readinessStatus, toolsFolder, recheck, openTools, toolsHost, requirementsHost, detection, port, router, first, upstream, save, test, suggest, pathStatus,
-    buildInfo, intelNote, updateStatus, speedtest, speedtestBar, speedtestBarFill, speedtestStatus, speedtestLatency, wizardHost, wizard: null, diagnostics: diagnosticPanel(groups.diagnostics.body) };
+    buildInfo, intelNote, hotkeySelect, hotkeyConflict, updateStatus, speedtest, speedtestBar, speedtestBarFill, speedtestStatus, speedtestLatency, wizardHost, wizard: null, diagnostics: diagnosticPanel(groups.diagnostics.body) };
   selectSettingsGroup(pageParts, settingsGroup);
 }
 
@@ -956,6 +970,16 @@ function renderSettings(data) {
   }
   if (state.intelNote && data.intelligence) {
     const intel = data.intelligence;
+    if (state.hotkeySelect && intel.hotkey_options) {
+      update(state.hotkeySelect, intel.hotkey_options, (opts) => opts.map((opt) => new Option(opt, opt)));
+      if (document.activeElement !== state.hotkeySelect) {
+        state.hotkeySelect.value = intel.hotkey || "F8";
+      }
+    }
+    if (state.hotkeyConflict) {
+      state.hotkeyConflict.textContent = intel.hotkey_conflict || "";
+      state.hotkeyConflict.hidden = !intel.hotkey_conflict;
+    }
     const encoder = intel.encoder ? ` · ${intel.encoder}` : "";
     const ffmpeg = intel.ffmpeg_available ? "FFmpeg found" : "FFmpeg missing";
     const readiness = intel.readiness ? ` ${intel.readiness}` : "";
