@@ -3162,6 +3162,20 @@ impl Dashboard {
             }
         }
         let now = monitor::now();
+        let ocr_profile = self.game_profile == GameProfile::Automatic
+            || self
+                .game_profile
+                .adapter()
+                .is_some_and(|game| game.supports_overlay_ocr());
+        if !ocr_profile {
+            self.cod_ocr_worker = None;
+            self.cod_ocr_loss = None;
+            self.cod_ocr_status = "Not used for this detection profile.".into();
+            self.cod_ocr_failed = false;
+            self.cod_ocr_retry_after = None;
+            self.cod_ocr_backoff_secs = 8;
+            return;
+        }
         if !self.cod_ocr_enabled {
             self.cod_ocr_worker = None;
             self.cod_ocr_loss = None;
