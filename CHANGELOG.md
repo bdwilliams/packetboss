@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Measure loaded latency during the link speedtest: idle, download, and upload TCP connect RTT with increase over idle and probe loss, shown in Settings. The speedtest no longer starts during an active match.
+
 - Explain each diagnosed incident with separated synchronized observations, healthy/disagreeing checks, missing evidence, confidence, and a concrete next check on Live and Details.
 
 - Replace placeholder Windows bandwidth with native adapter rates and per-process TCP/UDP attribution, show app/PID rates on Live, retain them in replay evidence, and compare upload/download pressure with separate speedtest references.

@@ -14,7 +14,7 @@ This describes the implementation, not hardware validation. Windows is the prima
 - Opt-in Windows FFmpeg rolling desktop capture and MP4 clip export, with hardware encoder discovery (NVENC/AMF/QSV). FFmpeg must be installed separately. Capture uses GDI desktop grab, has no audio, and currently caps capture at 30 FPS / 8 Mbps.
 - Replay video player with telemetry HUD presets and time-based overlay lookup. Telemetry-only bookmarks also render a HUD; exact video/event alignment remains a limitation below.
 - Windows PC-adapter receive/send rates from IP Helper counters and per-process TCP/UDP rates from a private kernel-network ETW session. Live shows PID/name/rates and saves the leading rows in replay telemetry. Administrator permissions are needed for ETW; missing/incomplete/stale attribution stays unavailable.
-- Cloudflare download/upload capacity baseline. Congestion comparisons use separate directional references; this is not a loaded-latency test.
+- Cloudflare download/upload capacity baseline. Congestion comparisons use separate directional references. The speedtest also records loaded latency: TCP connect RTT to 1.1.1.1:443 sampled while idle, during download, and during upload. This is TCP connect time, not ICMP or game traffic, and it is not validated on a Windows gaming PC under real congestion.
 
 ## Partial or unavailable
 
