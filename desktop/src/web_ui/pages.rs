@@ -180,6 +180,12 @@ fn replay_clips_json(app: &Dashboard, stamp: &str) -> Vec<Value> {
                 "video_url": video_url,
                 "telemetry_url": format!("/api/replay/{}/telemetry.json", clip.id),
                 "duration_secs": clip.duration_secs,
+                "clip_id": clip.id,
+                "video_start": clip.video_start.map(|t| t.to_rfc3339()),
+                "bookmark_offset_secs": clip.bookmark_offset_secs,
+                "post_event_complete": clip.post_event_complete,
+                "video_post_complete": clip.video_post_complete,
+                "exportable": clip.has_video && clip.video_start.is_some() && clip.bookmark_offset_secs.is_some(),
             })
         })
         .collect()

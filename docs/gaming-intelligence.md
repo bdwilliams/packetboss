@@ -68,7 +68,8 @@ Default **F8** (Windows `GetAsyncKeyState`) bookmarks the rolling telemetry wind
 
 - Telemetry bookmarks and the in-app video/HUD player are implemented.
 - Windows FFmpeg desktop capture writes rolling MP4 segments and clips when explicitly enabled and FFmpeg/hardware encoding are available; audio is disabled.
-- Native WGC/Media Foundation capture remains a scaffold. Exact video/telemetry alignment and post-event completion still need work.
+- Bookmarks complete their post-event window (telemetry and video) when it elapses; the video start is estimated from segment timestamps (about ±2 s). "Export shareable clip" cuts the bookmark window and can burn in the telemetry HUD.
+- Native WGC/Media Foundation capture remains a scaffold.
 - Optional PresentMon captures application frame intervals independently of CoD OCR. Fresh measured data wins; estimates stay labeled. See [setup](frame-capture.md).
 - See [known limitations](known-limitations.md) for current collector and capture gaps and [the roadmap](roadmap.md) for planned work.
 

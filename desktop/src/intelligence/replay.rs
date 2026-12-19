@@ -111,6 +111,18 @@ pub struct ReplayClipMeta {
     pub overlay_preset: OverlayPreset,
     #[serde(default)]
     pub video_url: Option<String>,
+    /// Wall-clock start of `gameplay.mp4`, estimated from segment timestamps (about ±2 s).
+    #[serde(default)]
+    pub video_start: Option<Stamp>,
+    /// Seconds from `video_start` to the bookmark moment.
+    #[serde(default)]
+    pub bookmark_offset_secs: Option<f64>,
+    /// Telemetry includes the configured post-event window.
+    #[serde(default)]
+    pub post_event_complete: bool,
+    /// Gameplay video includes the configured post-event window.
+    #[serde(default)]
+    pub video_post_complete: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -183,7 +195,25 @@ pub trait CaptureBackend: Send {
     fn save_clip(&mut self, pre: Duration, post: Duration, dest: &Path) -> Result<PathBuf, String>;
     fn health(&self) -> CaptureHealth;
     fn encoder_available(&self) -> bool;
+    /// Estimated wall-clock start of the most recently saved clip, when known.
+    fn last_clip_start(&self) -> Option<Stamp> {
+        None
+    }
 }
+
+/// Bookmark waiting for its post-event window before telemetry and video are finalized.
+struct PendingFinalize {
+    id: String,
+    dir: PathBuf,
+    workspace: PathBuf,
+    bookmark_mono: u64,
+    bookmark_wall: Stamp,
+    due: Stamp,
+    incident: Incident,
+}
+
+/// Segments are about 2 s; wait this long past the post window so the newest segment is closed.
+const POST_EVENT_SEGMENT_MARGIN_SECS: i64 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VideoSettings {
@@ -276,12 +306,12 @@ pub struct ReplayController {
     pub video: VideoSettings,
     pub ring: TelemetryRing,
     pub clips: Vec<ReplayClipMeta>,
-    pub pending_post_until: Option<Stamp>,
     pub last_auto_clip: Option<Stamp>,
     /// User pressed Stop on Live — don't auto-restart until match ends or they resume.
     pub user_paused_capture: bool,
     /// Manual test run outside a live match (Settings/Live "Test capture").
     pub test_capture: bool,
+    pending: Vec<PendingFinalize>,
     capture: Box<dyn CaptureBackend>,
 }
 
@@ -292,10 +322,10 @@ impl Default for ReplayController {
             video: VideoSettings::default(),
             ring: TelemetryRing::default(),
             clips: Vec::new(),
-            pending_post_until: None,
             last_auto_clip: None,
             user_paused_capture: false,
             test_capture: false,
+            pending: Vec::new(),
             capture: Box::new(NullCaptureBackend::default()),
         }
     }
@@ -478,9 +508,8 @@ impl ReplayController {
         let telemetry = self
             .ring
             .slice_around(mono, self.config.pre_event, Duration::from_secs(0));
-        // Post-event samples continue via pending_post_until; start with pre buffer.
-        self.pending_post_until =
-            Some(now + chrono::Duration::from_std(self.config.post_event).unwrap_or_default());
+        // Save the pre-event buffer now so a bookmark exists even if the app closes early.
+        // `finish_pending` later rewrites telemetry and video with the post-event window.
 
         let id = format!("replay-{}", now.format("%Y%m%d-%H%M%S-%3f"));
         let dir = workspace
@@ -514,6 +543,10 @@ impl ReplayController {
             path: dir.display().to_string(),
             overlay_preset: self.config.overlay_preset,
             video_url: None,
+            video_start: None,
+            bookmark_offset_secs: None,
+            post_event_complete: self.config.post_event.is_zero(),
+            video_post_complete: false,
         };
 
         let bundle = ReplayBundle {
@@ -535,6 +568,8 @@ impl ReplayController {
                     meta.has_video = true;
                     meta.bytes = bytes;
                     meta.video_url = Some(format!("/api/replay/{id}/gameplay.mp4"));
+                    meta.video_post_complete = self.config.post_event.is_zero();
+                    self.apply_video_anchor(&mut meta, now);
                     if let Some(slot) = self.clips.iter_mut().find(|c| c.id == id) {
                         *slot = meta.clone();
                     }
@@ -551,11 +586,80 @@ impl ReplayController {
             }
         }
 
+        if !self.config.post_event.is_zero() {
+            self.pending.push(PendingFinalize {
+                id,
+                dir,
+                workspace: workspace.to_path_buf(),
+                bookmark_mono: mono,
+                bookmark_wall: now,
+                due: now
+                    + chrono::Duration::from_std(self.config.post_event).unwrap_or_default()
+                    + chrono::Duration::seconds(POST_EVENT_SEGMENT_MARGIN_SECS),
+                incident: incident.clone(),
+            });
+        }
+
         Ok(ReplayBundle {
             meta,
             telemetry: bundle.telemetry,
             incident: bundle.incident,
         })
+    }
+
+    fn apply_video_anchor(&self, meta: &mut ReplayClipMeta, bookmark: Stamp) {
+        if let Some(start) = self.capture.last_clip_start() {
+            meta.video_start = Some(start);
+            let offset = (bookmark - start).num_milliseconds() as f64 / 1000.0;
+            meta.bookmark_offset_secs = Some(offset.max(0.0));
+        }
+    }
+
+    /// Finalize bookmarks whose post-event window has elapsed. Returns non-fatal errors.
+    pub fn finish_pending(&mut self, now: Stamp) -> Vec<String> {
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|item| now >= item.due);
+        self.pending = waiting;
+        due.into_iter()
+            .filter_map(|item| self.finalize(item).err())
+            .collect()
+    }
+
+    fn finalize(&mut self, item: PendingFinalize) -> Result<(), String> {
+        let pre = self.config.pre_event;
+        let post = self.config.post_event;
+        let Some(mut meta) = self.clips.iter().find(|c| c.id == item.id).cloned() else {
+            return Ok(());
+        };
+        let telemetry = self.ring.slice_around(item.bookmark_mono, pre, post);
+
+        if self.config.video_enabled && self.capture.health().rolling {
+            if let Ok(path) = self.capture.save_clip(pre, post, &item.dir) {
+                let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                if bytes > 0 {
+                    meta.has_video = true;
+                    meta.bytes = bytes;
+                    meta.video_url = Some(format!("/api/replay/{}/gameplay.mp4", item.id));
+                    meta.video_post_complete = true;
+                    self.apply_video_anchor(&mut meta, item.bookmark_wall);
+                }
+            }
+        }
+        meta.post_event_complete = true;
+
+        write_bundle(
+            &item.dir,
+            &ReplayBundle {
+                meta: meta.clone(),
+                telemetry,
+                incident: Some(item.incident),
+            },
+        )?;
+        if let Some(slot) = self.clips.iter_mut().find(|c| c.id == item.id) {
+            *slot = meta;
+        }
+        self.save_index(&item.workspace)
     }
 
     pub fn maybe_auto_clip(
@@ -743,6 +847,63 @@ mod tests {
         assert!(PathBuf::from(&bundle.meta.path)
             .join("telemetry.json")
             .is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_event_finalizes_only_after_window_elapses() {
+        let dir =
+            std::env::temp_dir().join(format!("packetboss-replay-post-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ReplayConfig {
+            post_event: Duration::from_secs(15),
+            ..ReplayConfig::default()
+        };
+        let mut ctrl = ReplayController::new(cfg);
+        let incident = Incident {
+            id: "inc-post".into(),
+            classification: Classification::GameReportedOnly,
+            severity: IncidentSeverity::Impact,
+            confidence: Confidence::High,
+            headline: "GAME IMPACT".into(),
+            summary: "test".into(),
+            supporting: vec![],
+            contradictory: vec![],
+            missing_evidence: vec![],
+            started: stamp(),
+            ended: None,
+            active: true,
+            peaks: PeakMeasurements::default(),
+            recommended_action: None,
+            manual_bookmark: true,
+            session_id: Some("sess-post".into()),
+            endpoint: None,
+            game: None,
+            replay_id: None,
+        };
+        let bundle = ctrl.bookmark(stamp(), &incident, &dir).unwrap();
+        assert!(!bundle.meta.post_event_complete);
+        let id = bundle.meta.id.clone();
+
+        assert!(ctrl
+            .finish_pending(stamp() + chrono::Duration::seconds(5))
+            .is_empty());
+        assert!(
+            !ctrl
+                .clips
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .post_event_complete
+        );
+
+        assert!(ctrl
+            .finish_pending(stamp() + chrono::Duration::seconds(30))
+            .is_empty());
+        let finished = ctrl.clips.iter().find(|c| c.id == id).unwrap();
+        assert!(finished.post_event_complete);
+        assert!(!finished.video_post_complete);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

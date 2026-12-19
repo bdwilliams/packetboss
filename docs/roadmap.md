@@ -26,15 +26,17 @@ Initial implementation: the existing speedtest samples TCP connect RTT to 1.1.1.
 
 Remaining acceptance: validate on a Windows gaming PC with a saturating download and upload, confirm the measured bufferbloat matches what a second device sees, and decide whether to surface the result on Live.
 
+### 6. Finish shareable incident replays
+
+Initial implementation: bookmarks finish their post-event window for telemetry and video, the video start is anchored to the wall clock (estimated from segment timestamps, about ±2 s), and the player syncs the HUD to that clock. "Export shareable clip" cuts the bookmark window with stream copy, or re-encodes with the telemetry HUD burned in. Export was verified with FFmpeg on Linux.
+
+Remaining acceptance: validate Windows gdigrab capture overhead, fullscreen behavior, post-event completion during a real match, and the alignment error against a known event.
+
 ## Next candidates
 
 ### 5. Compare troubleshooting changes
 
 Allow labels such as Ethernet/Wi-Fi, VPN on/off, and QoS enabled/disabled. Compare latency distributions, loss, frame pacing, and incident frequency across comparable game/server conditions. Show sample counts and confounders instead of implying a controlled experiment.
-
-### 6. Finish shareable incident replays
-
-Build on the existing FFmpeg capture and video/HUD player. Establish video/telemetry alignment, finish pre/post-event recording, and export a short clip with optional burned-in evidence. Validate overhead and fullscreen behavior before treating capture as reliable.
 
 ## Supporting improvements
 

@@ -1127,6 +1127,19 @@ button.event-banner {
   font-weight: 600;
 }
 
+.replay-export-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.replay-clip-caption {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
 .report-redact-toggle {
   display: inline-flex;
   align-items: center;
