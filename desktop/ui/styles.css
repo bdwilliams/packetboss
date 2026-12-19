@@ -1110,6 +1110,23 @@ button.event-banner {
   color: var(--body);
 }
 
+.evidence-action-label {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.incident-evidence {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--card-sub);
+}
+
+.incident-evidence > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 600;
+}
+
 .metric-baseline {
   margin-top: 4px;
   font-size: 12px;

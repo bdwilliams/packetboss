@@ -183,6 +183,34 @@ impl EvidenceItem {
             measured: false,
         }
     }
+
+    pub fn display_label(&self) -> &str {
+        match self.source.as_str() {
+            "game_reports" => "Game HUD",
+            "router" => "Router",
+            "isp" => "ISP hop",
+            "public_internet" => "Public internet",
+            "game_server_probe" => "Game server probe",
+            "bandwidth" => "Bandwidth",
+            "frames" => "Frames",
+            "cpu" => "CPU",
+            "gpu" => "GPU",
+            "vram" => "VRAM",
+            "memory" => "Memory",
+            "thermal" => "Thermal",
+            "background" => "Background",
+            "recording" => "Recording",
+            "system" => "System",
+            other => other,
+        }
+    }
+
+    pub fn display_text(&self) -> String {
+        let label = self.display_label();
+        let prefix = format!("{}: ", self.source);
+        let detail = self.detail.strip_prefix(&prefix).unwrap_or(&self.detail);
+        format!("{label}: {detail}")
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -215,6 +243,8 @@ pub struct Incident {
     pub summary: String,
     pub supporting: Vec<EvidenceItem>,
     pub contradictory: Vec<EvidenceItem>,
+    #[serde(default)]
+    pub missing_evidence: Vec<EvidenceItem>,
     pub started: Stamp,
     pub ended: Option<Stamp>,
     pub active: bool,

@@ -1091,7 +1091,27 @@ function renderDetails(data) {
         );
         if (incident.summary) card.append(node("div", incident.summary, "replay-stats"));
         if (incident.recommended_action) {
-          card.append(node("div", incident.recommended_action, "replay-date"));
+          card.append(node("div", `Next check: ${incident.recommended_action}`, "replay-date"));
+        }
+        const groups = [
+          ["Synchronized observations", incident.supporting],
+          ["Healthy / disagreeing checks", incident.contradictory],
+          ["Missing evidence", incident.missing_evidence],
+        ].filter(([, items]) => Array.isArray(items) && items.length > 0);
+        if (groups.length) {
+          const det = document.createElement("details");
+          det.className = "incident-evidence";
+          det.append(node("summary", "Evidence & missing checks"));
+          for (const [title, items] of groups) {
+            det.append(node("div", title, "evidence-title"));
+            const ul = document.createElement("ul");
+            ul.className = "evidence-list";
+            for (const item of items) {
+              ul.append(node("li", item));
+            }
+            det.append(ul);
+          }
+          card.append(det);
         }
         return card;
       }),
