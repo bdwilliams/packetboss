@@ -299,9 +299,36 @@ function renderSessionDetail(entry) {
   children.push(chips);
   const actions = [];
   if (entry.endpoint) actions.push(action("Server details", "open-server", { endpoint: entry.endpoint }));
-  actions.push(action("Copy ISP report", "export-report", { copy: true }));
-  actions.push(action("Export case package", "export-case-package", { copy: true }));
-  children.push(toolbar(...actions));
+  const redactLabel = node("label", null, "check-field report-redact-toggle");
+  const redactToggle = document.createElement("input");
+  redactToggle.type = "checkbox";
+  redactToggle.checked = true;
+  redactLabel.append(redactToggle, document.createTextNode(" Redact IPs & hostnames"));
+  actions.push(
+    button("Copy ISP report", () => post("export-report", { copy: true, redact: redactToggle.checked })),
+  );
+  actions.push(
+    button("Export case package", () => post("export-case-package", { copy: true, redact: redactToggle.checked })),
+  );
+  children.push(toolbar(...actions, redactLabel));
+  if (entry.report_preview) {
+    const preview = node("details", null, "report-preview");
+    const summaryText = entry.report_preview.summary || "Preview ISP report";
+    preview.append(node("summary", `Preview shared report (${summaryText})`));
+    const pre = node("pre", entry.report_preview.redacted || entry.report_preview.raw || "", "report-preview-body");
+    const note = node(
+      "p",
+      "Toggle \"Redact IPs & hostnames\" above to compare redacted vs. raw output before copying or exporting. Video clips are not automatically redacted.",
+      "muted",
+    );
+    redactToggle.addEventListener("change", () => {
+      pre.textContent = redactToggle.checked
+        ? (entry.report_preview.redacted || "")
+        : (entry.report_preview.raw || "");
+    });
+    preview.append(note, pre);
+    children.push(preview);
+  }
   const clips = entry.replays || [];
   let playerHost = null;
   if (clips.length) {

@@ -861,12 +861,19 @@ pub fn session_review(entry: &Entry) -> serde_json::Value {
     })
 }
 
-pub fn report(root: &Path, entries: &[Entry]) -> io::Result<PathBuf> {
+pub fn report_with_redaction(root: &Path, entries: &[Entry], redact: bool) -> io::Result<PathBuf> {
+    let suffix = if redact { " (redacted)" } else { "" };
     let file = root.join("outputs").join(format!(
-        "PacketBoss ISP report - {}.md",
+        "PacketBoss ISP report - {}{suffix}.md",
         monitor::now().format("%Y-%m-%d_%H%M%S")
     ));
-    fs::write(&file, isp_report_markdown(entries))?;
+    let markdown = isp_report_markdown(entries);
+    let contents = if redact {
+        crate::redact::redact_text(&markdown)
+    } else {
+        markdown
+    };
+    fs::write(&file, contents)?;
     Ok(file)
 }
 

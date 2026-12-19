@@ -40,10 +40,14 @@ mod commands {
         },
         ExportReport {
             copy: bool,
+            #[serde(default)]
+            redact: bool,
         },
         ExportCasePackage {
             #[serde(default)]
             copy: bool,
+            #[serde(default)]
+            redact: bool,
         },
         OpenServer {
             endpoint: String,
@@ -62,6 +66,8 @@ mod commands {
         },
         ExportPathHealth {
             copy: bool,
+            #[serde(default)]
+            redact: bool,
         },
         LocateServers,
         SetPreference {
@@ -193,7 +199,7 @@ mod commands {
                 app.path_health_days = days;
                 app.message = format!("Path health keeps {days} days of incidents.");
             }
-            WebAction::ExportPathHealth { copy } => {
+            WebAction::ExportPathHealth { copy, redact } => {
                 let now = monitor::now();
                 let markdown = crate::path_health::isp_report_markdown(
                     app.workspace.as_deref(),
@@ -201,9 +207,18 @@ mod commands {
                     app.path_health_days,
                     now,
                 );
+                let markdown = if redact {
+                    crate::redact::redact_text(&markdown)
+                } else {
+                    markdown
+                };
                 if copy {
                     ctx.copy_text(markdown);
-                    app.message = "Copied path health report.".into();
+                    app.message = if redact {
+                        "Copied redacted path health report.".into()
+                    } else {
+                        "Copied path health report.".into()
+                    };
                 } else if let Some(root) = &app.workspace {
                     let path = crate::path_health::save_report(
                         root,
@@ -211,6 +226,9 @@ mod commands {
                         app.path_health_days,
                         now,
                     )?;
+                    if redact {
+                        std::fs::write(&path, &markdown).map_err(|e| e.to_string())?;
+                    }
                     app.message = format!("Saved {}", path.display());
                 } else {
                     return Err("Workspace is not available for export.".into());
@@ -242,28 +260,44 @@ mod commands {
                     app.selected_entry = None;
                 }
             }
-            WebAction::ExportReport { copy } => {
-                let selected: Vec<_> = app
-                    .entries
-                    .iter()
-                    .filter(|entry| {
-                        crate::matches_session(entry, &app.query, app.history_endpoint.as_deref())
-                            && (!app.history_replays_only || crate::session_has_replay(app, entry))
-                    })
-                    .cloned()
-                    .collect();
+            WebAction::ExportReport { copy, redact } => {
+                let selected: Vec<_> = if let Some(index) = app.selected_entry {
+                    app.entries.get(index).cloned().into_iter().collect()
+                } else {
+                    app.entries
+                        .iter()
+                        .filter(|entry| {
+                            crate::matches_session(
+                                entry,
+                                &app.query,
+                                app.history_endpoint.as_deref(),
+                            ) && (!app.history_replays_only
+                                || crate::session_has_replay(app, entry))
+                        })
+                        .cloned()
+                        .collect()
+                };
                 if selected.is_empty() {
                     return Err("No matching sessions to report.".into());
                 }
                 if copy {
-                    ctx.copy_text(archive::isp_report_markdown(&selected));
-                    app.message = format!("Copied ISP report for {} sessions.", selected.len());
+                    let markdown = archive::isp_report_markdown(&selected);
+                    let markdown = if redact {
+                        crate::redact::redact_text(&markdown)
+                    } else {
+                        markdown
+                    };
+                    ctx.copy_text(markdown);
+                    let tag = if redact { "redacted " } else { "" };
+                    app.message =
+                        format!("Copied {tag}ISP report for {} session(s).", selected.len());
                 } else if let Some(root) = &app.workspace {
-                    let report = archive::report(root, &selected).map_err(|e| e.to_string())?;
+                    let report = archive::report_with_redaction(root, &selected, redact)
+                        .map_err(|e| e.to_string())?;
                     app.message = format!("Saved {}", report.display());
                 }
             }
-            WebAction::ExportCasePackage { copy } => {
+            WebAction::ExportCasePackage { copy, redact } => {
                 let Some(index) = app.selected_entry else {
                     return Err("Open a session first to export a case package.".into());
                 };
@@ -284,15 +318,18 @@ mod commands {
                     &clips,
                     app.path_health_days,
                     monitor::now(),
+                    redact,
                 )?;
+                let tag = if redact {
+                    "Redacted case package"
+                } else {
+                    "Case package"
+                };
                 if copy {
                     ctx.copy_text(package.path.display().to_string());
-                    app.message = format!(
-                        "Case package ready (path copied): {}",
-                        package.path.display()
-                    );
+                    app.message = format!("{tag} ready (path copied): {}", package.path.display());
                 } else {
-                    app.message = format!("Case package saved to {}", package.path.display());
+                    app.message = format!("{tag} saved to {}", package.path.display());
                 }
             }
             WebAction::OpenServer { endpoint } if known_endpoint(app, &endpoint) => {

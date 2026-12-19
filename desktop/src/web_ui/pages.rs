@@ -82,6 +82,8 @@ fn history(app: &Dashboard) -> Value {
             .as_deref()
             .map(|root| archive::session_scrub_series(root, entry))
             .unwrap_or_else(|| json!({ "game_samples": [], "path_samples": [] }));
+        let raw_report = archive::isp_report_markdown(std::slice::from_ref(entry));
+        let (redacted_report, redaction_summary) = crate::redact::redact_with_summary(&raw_report);
         json!({
             "id": index,
             "title": entry.title,
@@ -108,6 +110,11 @@ fn history(app: &Dashboard) -> Value {
             "same_server": endpoint.map(|key| same_server_list(app, key, Some(index))),
             "map": endpoint.map(|key| session_focus_map(app, key)).unwrap_or_else(|| map_data(app, false)),
             "replays": replays,
+            "report_preview": {
+                "raw": raw_report,
+                "redacted": redacted_report,
+                "summary": redaction_summary.label(),
+            },
         })
     } else {
         Value::Null

@@ -19,6 +19,7 @@ mod packet_monitor;
 mod path_health;
 mod path_probes;
 mod readiness;
+mod redact;
 mod router_wizard;
 mod server;
 mod session;
