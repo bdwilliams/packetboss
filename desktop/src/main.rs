@@ -752,6 +752,7 @@ impl Dashboard {
                         preference_enabled_exact(Some(root), "video-capture");
                     ctrl.config.auto_record_incidents =
                         preference_enabled(Some(root), "auto-record-incidents");
+                    ctrl.config.hotkey = intelligence::replay::load_hotkey(Some(root));
                 }
                 ctrl
             },
@@ -1703,8 +1704,13 @@ impl Dashboard {
     fn poll_replay_hotkey(&mut self) {
         #[cfg(windows)]
         {
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F8};
-            let down = unsafe { GetAsyncKeyState(VK_F8 as i32) } as u16 & 0x8000 != 0;
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+            let Some(vk) = intelligence::replay::parse_hotkey_vk(&self.replays.config.hotkey)
+            else {
+                self.hotkey_f8_down = false;
+                return;
+            };
+            let down = unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0;
             if down && !self.hotkey_f8_down {
                 self.save_replay_bookmark(Some("Manual hotkey bookmark".into()));
             }
