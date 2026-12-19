@@ -595,6 +595,7 @@ fn settings(app: &Dashboard, now: Timestamp) -> Value {
             "download_mbps": cap.download_mbps,
             "upload_mbps": cap.upload_mbps,
             "summary": cap.summary(),
+            "loaded_latency_summary": cap.loaded_latency.as_ref().map(|l| l.summary()),
         })),
         "wizard": wizard.open.then(|| json!({
             "router": wizard.router, "client": wizard.client, "username": wizard.ssh_user,

@@ -707,6 +707,7 @@ function mountSettings(data) {
     if (typeof pollSoon === "function") pollSoon();
   });
   const speedtestStatus = node("p", null, "muted");
+  const speedtestLatency = node("p", null, "muted");
   const speedtestBarFill = node("i");
   const speedtestBar = node("div", null, "sub-bar");
   speedtestBar.hidden = true;
@@ -717,7 +718,7 @@ function mountSettings(data) {
     "Cloudflare WAN test: a 25 MB warm-up, then parallel streams on fast links (up to ~625 MB down). Use away from a match. This measures ISP capacity, not game UDP path health.",
     "muted",
   );
-  link.append(toolbar(speedtest), speedtestBar, speedtestStatus, speedtestNote);
+  link.append(toolbar(speedtest), speedtestBar, speedtestStatus, speedtestLatency, speedtestNote);
   const wizardHost = node("div");
   const updateStatus = node("p", null, "muted");
   prefs.append(
@@ -741,7 +742,7 @@ function mountSettings(data) {
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
   pageParts = { readinessStatus, toolsFolder, recheck, openTools, toolsHost, requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
-    buildInfo, intelNote, updateStatus, speedtest, speedtestBar, speedtestBarFill, speedtestStatus, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
+    buildInfo, intelNote, updateStatus, speedtest, speedtestBar, speedtestBarFill, speedtestStatus, speedtestLatency, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
 }
 
 function renderSettings(data) {
@@ -817,6 +818,11 @@ function renderSettings(data) {
   }
   if (state.speedtestStatus) {
     state.speedtestStatus.textContent = data.speedtest_status || "";
+  }
+  if (state.speedtestLatency) {
+    const latency = data.link_capacity && data.link_capacity.loaded_latency_summary;
+    state.speedtestLatency.textContent = latency || "";
+    state.speedtestLatency.hidden = !latency;
   }
   if (state.speedtest) {
     const busy = Boolean(data.speedtest_busy);

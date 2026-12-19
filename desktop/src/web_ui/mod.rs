@@ -550,6 +550,12 @@ mod commands {
                     app.message = "Speedtest already running…".into();
                     return Ok(());
                 }
+                if app.match_is_active_for_api(monitor::now()) {
+                    app.message =
+                        "Run the speedtest outside a match so its test traffic does not distort game measurements."
+                            .into();
+                    return Ok(());
+                }
                 app.speedtest_progress_pct = Some(5);
                 app.speedtest_status = "Starting Cloudflare speedtest…".into();
                 app.message = app.speedtest_status.clone();

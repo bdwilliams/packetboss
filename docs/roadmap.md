@@ -20,11 +20,13 @@ Initial Windows implementation is complete: native adapter counter deltas, per-p
 
 Remaining acceptance: validate sustained upload/download, UDP and IPv6, process restarts, NIC/VPN changes, standard-user fallback, and overhead on a Windows gaming PC. Router-device attribution remains future work. [Measurement scopes and checks](bandwidth.md).
 
-## Next candidates
-
 ### 4. Measure loaded latency / bufferbloat
 
-Measure baseline RTT and latency during separate download/upload stages of the existing speedtest. Report latency increase and probe loss separately from throughput. Make deliberate test traffic and bandwidth consumption clear; run outside a match.
+Initial implementation: the existing speedtest samples TCP connect RTT to 1.1.1.1:443 during a 2-second idle baseline, the download stage, and the upload stage. Settings reports the idle median, per-stage median (with the increase over idle) and probe loss, separately from throughput. The speedtest now refuses to run during an active match.
+
+Remaining acceptance: validate on a Windows gaming PC with a saturating download and upload, confirm the measured bufferbloat matches what a second device sees, and decide whether to surface the result on Live.
+
+## Next candidates
 
 ### 5. Compare troubleshooting changes
 

@@ -3,16 +3,27 @@
 //! This is ISP/public TCP throughput — not game UDP path health. Store once
 //! (or on demand) so Live/diagnosis can compare utilization against capacity.
 
+use crate::monitor;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CHUNK_BYTES: u64 = 25_000_000;
 const UPLOAD_BYTES: usize = 8_000_000;
 const DOWNLOAD_URL: &str = "https://speed.cloudflare.com/__down";
 const UPLOAD_URL: &str = "https://speed.cloudflare.com/__up";
+/// TCP connect RTT target used for loaded-latency samples (not ICMP, not game traffic).
+const LATENCY_TARGET: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
+const LATENCY_PORT: u16 = 443;
+const IDLE_LATENCY_SECS: u64 = 2;
+const LATENCY_INTERVAL: Duration = Duration::from_millis(250);
+const MIN_LATENCY_SAMPLES: usize = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LinkCapacityBaseline {
@@ -21,6 +32,168 @@ pub struct LinkCapacityBaseline {
     /// Unix seconds when the test finished.
     pub measured_at: i64,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded_latency: Option<LoadedLatency>,
+}
+
+/// Latency measured while the speedtest saturates the link, compared with idle.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LoadedLatency {
+    pub target: String,
+    pub idle: LatencyStats,
+    pub download: Option<LatencyStats>,
+    pub upload: Option<LatencyStats>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LatencyStats {
+    pub attempts: usize,
+    pub timeouts: usize,
+    /// Only set when at least `MIN_LATENCY_SAMPLES` probes answered.
+    pub median_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+}
+
+impl LatencyStats {
+    fn from_values(values: &[Option<f64>]) -> Self {
+        let mut answered: Vec<f64> = values.iter().flatten().copied().collect();
+        answered.sort_by(f64::total_cmp);
+        let enough = answered.len() >= MIN_LATENCY_SAMPLES;
+        Self {
+            attempts: values.len(),
+            timeouts: values.iter().filter(|v| v.is_none()).count(),
+            median_ms: enough.then(|| percentile(&answered, 0.5)).flatten(),
+            p95_ms: enough.then(|| percentile(&answered, 0.95)).flatten(),
+        }
+    }
+}
+
+fn percentile(sorted: &[f64], quantile: f64) -> Option<f64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let rank = ((quantile * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
+    Some(sorted[rank - 1])
+}
+
+impl LoadedLatency {
+    fn from_samples(samples: &[(LatencyStage, Option<f64>)]) -> Self {
+        let values = |stage: LatencyStage| -> Vec<Option<f64>> {
+            samples
+                .iter()
+                .filter(|(s, _)| *s == stage)
+                .map(|(_, ms)| *ms)
+                .collect()
+        };
+        let stage_stats = |stage: LatencyStage| {
+            let values = values(stage);
+            (!values.is_empty()).then(|| LatencyStats::from_values(&values))
+        };
+        Self {
+            target: format!("TCP to {LATENCY_TARGET}:{LATENCY_PORT}"),
+            idle: LatencyStats::from_values(&values(LatencyStage::Idle)),
+            download: stage_stats(LatencyStage::Download),
+            upload: stage_stats(LatencyStage::Upload),
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        let Some(idle) = self.idle.median_ms else {
+            return format!(
+                "Loaded latency ({}): not enough idle samples to compare.",
+                self.target
+            );
+        };
+        let stage = |label: &str, stats: &Option<LatencyStats>| match stats
+            .as_ref()
+            .and_then(|s| s.median_ms)
+        {
+            Some(loaded) => format!("{label} {loaded:.0} ms (+{:.0})", loaded - idle),
+            None => format!("{label} n/a (too few samples)"),
+        };
+        let lost: usize = [self.download.as_ref(), self.upload.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|s| s.timeouts)
+            .sum();
+        let mut text = format!(
+            "Loaded latency ({}, test traffic): idle {idle:.0} ms · {} · {}",
+            self.target,
+            stage("download", &self.download),
+            stage("upload", &self.upload),
+        );
+        if lost > 0 {
+            text.push_str(&format!(" · {lost} probe(s) lost"));
+        }
+        text
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LatencyStage {
+    Idle = 0,
+    Download = 1,
+    Upload = 2,
+}
+
+impl LatencyStage {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Download,
+            2 => Self::Upload,
+            _ => Self::Idle,
+        }
+    }
+}
+
+/// Background TCP-connect RTT sampler tagged with the speedtest stage in progress.
+struct LatencySampler {
+    stage: Arc<AtomicU8>,
+    stop: Arc<AtomicBool>,
+    samples: Arc<Mutex<Vec<(LatencyStage, Option<f64>)>>>,
+    worker: JoinHandle<()>,
+}
+
+impl LatencySampler {
+    fn start() -> Self {
+        let stage = Arc::new(AtomicU8::new(LatencyStage::Idle as u8));
+        let stop = Arc::new(AtomicBool::new(false));
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let worker = {
+            let stage = Arc::clone(&stage);
+            let stop = Arc::clone(&stop);
+            let samples = Arc::clone(&samples);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    let current = LatencyStage::from_u8(stage.load(Ordering::Acquire));
+                    let ms = monitor::tcp_time(LATENCY_TARGET, LATENCY_PORT);
+                    if let Ok(mut rows) = samples.lock() {
+                        rows.push((current, ms));
+                    }
+                    std::thread::sleep(LATENCY_INTERVAL);
+                }
+            })
+        };
+        Self {
+            stage,
+            stop,
+            samples,
+            worker,
+        }
+    }
+
+    fn set_stage(&self, stage: LatencyStage) {
+        self.stage.store(stage as u8, Ordering::Release);
+    }
+
+    fn finish(self) -> Vec<(LatencyStage, Option<f64>)> {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.worker.join();
+        self.samples
+            .lock()
+            .map(|rows| rows.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl LinkCapacityBaseline {
@@ -72,17 +245,46 @@ pub enum SpeedtestUpdate {
 
 /// Blocking download (+ optional upload) speed sample with stage progress updates.
 pub fn run_speedtest_with_progress(tx: &std::sync::mpsc::Sender<SpeedtestUpdate>) {
-    let _ = tx.send(SpeedtestUpdate::Progress {
-        pct: 10,
-        status: "Warming up download (25 MB)…".into(),
-    });
-    let warmup_bps = match measure_download(CHUNK_BYTES) {
-        Ok(bps) => bps,
+    let latency = LatencySampler::start();
+    let throughput = measure_throughput(tx, &latency);
+    let samples = latency.finish();
+    let (download_mbps, upload_mbps) = match throughput {
+        Ok(rates) => rates,
         Err(err) => {
             let _ = tx.send(SpeedtestUpdate::Done(Err(err)));
             return;
         }
     };
+
+    let measured_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+
+    let _ = tx.send(SpeedtestUpdate::Done(Ok(LinkCapacityBaseline {
+        download_mbps,
+        upload_mbps,
+        measured_at,
+        source: "cloudflare".into(),
+        loaded_latency: Some(LoadedLatency::from_samples(&samples)),
+    })));
+}
+
+fn measure_throughput(
+    tx: &std::sync::mpsc::Sender<SpeedtestUpdate>,
+    latency: &LatencySampler,
+) -> Result<(f64, Option<f64>), String> {
+    let _ = tx.send(SpeedtestUpdate::Progress {
+        pct: 2,
+        status: format!("Measuring idle latency ({IDLE_LATENCY_SECS} s)…"),
+    });
+    std::thread::sleep(Duration::from_secs(IDLE_LATENCY_SECS));
+    latency.set_stage(LatencyStage::Download);
+    let _ = tx.send(SpeedtestUpdate::Progress {
+        pct: 10,
+        status: "Warming up download (25 MB)…".into(),
+    });
+    let warmup_bps = measure_download(CHUNK_BYTES)?;
     let warmup_mbps = bytes_per_sec_to_mbps(warmup_bps);
     // One short TCP stream cannot fill a multi-gig line, so faster links get more
     // parallel streams with several reused-connection chunks each.
@@ -107,32 +309,22 @@ pub fn run_speedtest_with_progress(tx: &std::sync::mpsc::Sender<SpeedtestUpdate>
         }
     }
     if download_mbps < 0.5 {
-        let _ = tx.send(SpeedtestUpdate::Done(Err(format!(
+        return Err(format!(
             "Speedtest download looked broken ({download_mbps:.2} Mbps). Check internet and try again."
-        ))));
-        return;
+        ));
     }
 
     let _ = tx.send(SpeedtestUpdate::Progress {
         pct: 65,
         status: format!("Download {download_mbps:.0} Mbps · testing upload (8 MB)…"),
     });
+    latency.set_stage(LatencyStage::Upload);
     let upload_mbps = measure_upload(UPLOAD_BYTES)
         .ok()
         .map(bytes_per_sec_to_mbps)
         .filter(|v| *v >= 0.25);
 
-    let measured_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-
-    let _ = tx.send(SpeedtestUpdate::Done(Ok(LinkCapacityBaseline {
-        download_mbps,
-        upload_mbps,
-        measured_at,
-        source: "cloudflare".into(),
-    })));
+    Ok((download_mbps, upload_mbps))
 }
 
 fn measure_download(bytes: u64) -> Result<f64, String> {
@@ -306,5 +498,56 @@ mod tests {
     #[test]
     fn mbps_conversion() {
         assert!((bytes_per_sec_to_mbps(12_500_000.0) - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn latency_stats_count_timeouts_and_require_enough_answers() {
+        let stats = LatencyStats::from_values(&[Some(10.0), Some(12.0), Some(14.0), None]);
+        assert_eq!(stats.attempts, 4);
+        assert_eq!(stats.timeouts, 1);
+        assert_eq!(stats.median_ms, Some(12.0));
+        assert_eq!(stats.p95_ms, Some(14.0));
+
+        let sparse = LatencyStats::from_values(&[Some(10.0), None, None]);
+        assert_eq!(sparse.median_ms, None);
+        assert_eq!(sparse.timeouts, 2);
+    }
+
+    #[test]
+    fn loaded_latency_reports_increase_per_stage_with_loss() {
+        let mut samples = vec![
+            (LatencyStage::Idle, Some(14.0)),
+            (LatencyStage::Idle, Some(15.0)),
+            (LatencyStage::Idle, Some(16.0)),
+        ];
+        samples.extend([
+            (LatencyStage::Download, Some(120.0)),
+            (LatencyStage::Download, Some(130.0)),
+            (LatencyStage::Download, Some(140.0)),
+            (LatencyStage::Upload, Some(200.0)),
+            (LatencyStage::Upload, None),
+            (LatencyStage::Upload, Some(260.0)),
+            (LatencyStage::Upload, Some(280.0)),
+        ]);
+        let loaded = LoadedLatency::from_samples(&samples);
+        assert_eq!(loaded.idle.median_ms, Some(15.0));
+        assert_eq!(
+            loaded.download.as_ref().and_then(|s| s.median_ms),
+            Some(130.0)
+        );
+        let summary = loaded.summary();
+        assert!(summary.contains("idle 15 ms"), "{summary}");
+        assert!(summary.contains("download 130 ms (+115)"), "{summary}");
+        assert!(summary.contains("upload 260 ms (+245)"), "{summary}");
+        assert!(summary.contains("1 probe(s) lost"), "{summary}");
+    }
+
+    #[test]
+    fn baseline_without_loaded_latency_still_loads() {
+        let json =
+            r#"{"download_mbps":500.0,"upload_mbps":20.0,"measured_at":0,"source":"cloudflare"}"#;
+        let baseline: LinkCapacityBaseline = serde_json::from_str(json).expect("old baseline");
+        assert!(baseline.loaded_latency.is_none());
+        assert_eq!(baseline.download_mbps, 500.0);
     }
 }
