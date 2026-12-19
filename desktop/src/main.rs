@@ -18,6 +18,7 @@ mod monitor;
 mod packet_monitor;
 mod path_health;
 mod path_probes;
+mod readiness;
 mod router_wizard;
 mod server;
 mod session;
@@ -307,6 +308,7 @@ struct Dashboard {
     /// First-run wizard step: welcome | path | options | router | done.
     onboarding_step: String,
     setup_complete: bool,
+    readiness: readiness::Readiness,
     update_status: String,
     update_request: Option<mpsc::Receiver<Result<String, String>>>,
     link_capacity: Option<intelligence::link_capacity::LinkCapacityBaseline>,
@@ -593,6 +595,7 @@ impl Dashboard {
                 "welcome".into()
             },
             setup_complete,
+            readiness: readiness::Readiness::default(),
             update_status: String::new(),
             update_request: None,
             link_capacity: None,
@@ -816,6 +819,7 @@ impl Dashboard {
     }
 
     fn refresh(&mut self) {
+        self.readiness.poll();
         if let Some(result) = self
             .path_test_request
             .as_ref()
@@ -1560,24 +1564,40 @@ impl Dashboard {
         self.bandwidth.tick();
         let match_active = self.match_is_active_for_api(time);
         #[cfg(windows)]
-        let collectors_match = self.cod_session_phase(time).budgets_match_collectors();
+        let collectors_match = if self.session_supports_overlay_ocr() {
+            self.cod_session_phase(time).budgets_match_collectors()
+        } else {
+            match_active
+        };
         #[cfg(not(windows))]
         let collectors_match = match_active;
         // Prefer explicit CoD phase so lobby OCR does not keep PDH/GPU on a match cadence.
         self.system_perf.set_match_active(collectors_match);
         #[cfg(windows)]
         {
-            // Reuse the cached CoD PID — a full process snapshot every tick
-            // starved auto-detect / OCR drain on the UI thread.
-            self.system_perf
-                .set_game_pid(self.cod_pid.filter(|_| self.session_supports_overlay_ocr()));
-            // Keep OCR FPS/VRAM on the strip whenever samples are fresh — gating on
-            // MatchActive left FPS/Frame blank under the health bar during join-in.
-            self.system_perf.set_game_overlay(
-                self.cod_ocr_latest.fps(time),
-                self.cod_ocr_latest.vram_pct(time),
-                self.cod_ocr_latest.vram_used_mb(time),
+            let fresh_discovery = self
+                .last_pc_observation
+                .is_some_and(|last| (0..=10).contains(&(time - last).num_seconds()));
+            let target = self
+                .candidate
+                .as_ref()
+                .or_else(|| self.auto_session.as_ref().map(|session| &session.endpoint));
+            self.system_perf.set_game_pid(
+                fresh_discovery
+                    .then(|| {
+                        session::frame_capture_pid(&self.local_discovery, self.game_profile, target)
+                    })
+                    .flatten(),
             );
+            if self.session_supports_overlay_ocr() {
+                self.system_perf.set_game_overlay(
+                    self.cod_ocr_latest.fps(time),
+                    self.cod_ocr_latest.vram_pct(time),
+                    self.cod_ocr_latest.vram_used_mb(time),
+                );
+            } else {
+                self.system_perf.set_game_overlay(None, None, None);
+            }
         }
         self.system_perf.tick();
         if let Some(root) = self.workspace.clone() {
@@ -3008,13 +3028,15 @@ impl Dashboard {
         }
         #[cfg(windows)]
         {
-            // Prefer explicit phase so standby ↔ MATCH ACTIVE does not flicker on lobby OCR.
-            match self.cod_session_phase(now) {
-                session::CodSessionPhase::MatchActive => return true,
-                session::CodSessionPhase::Lobby | session::CodSessionPhase::PostMatch => {
-                    return false;
+            // OCR phase applies only to a game with that telemetry adapter.
+            if self.session_supports_overlay_ocr() {
+                match self.cod_session_phase(now) {
+                    session::CodSessionPhase::MatchActive => return true,
+                    session::CodSessionPhase::Lobby | session::CodSessionPhase::PostMatch => {
+                        return false;
+                    }
+                    session::CodSessionPhase::Unknown => {}
                 }
-                session::CodSessionPhase::Unknown => {}
             }
         }
         if self.match_is_active(now) {

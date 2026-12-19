@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Capture frame intervals for the detected game process, prefer its connection owner, and keep CoD OCR/lobby state separate from other games. Add Settings setup/readiness with guided PresentMon/FFmpeg downloads, executable checks, and a shared tools folder.
+
 - Add optional Windows PresentMon frame capture for active CoD matches, measured frame intervals, p95/1% lows, source/status labels, and frame-peak telemetry; update limitations and record the product roadmap.
 
 - Validate release packaging, checksums, notes, and GitHub CLI arguments in PR checks before a release tag is pushed.

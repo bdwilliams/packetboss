@@ -28,6 +28,7 @@
 - **Optional router SSH enrichment** — read-only conntrack for stronger NAT-side game server identification.
 - **Sessions and Path health** — review captures, compare the same server, and export ISP-ready Markdown and case packages.
 - **First-run setup wizard** — path targets, Windows options, and optional router SSH in one flow.
+- **Setup & readiness in Settings** — guided PresentMon/FFmpeg downloads, a per-user tools folder, executable checks, WebView2 download, and monitoring/administrator readiness. Frame capture follows the detected game process; CoD HUD OCR stays game-specific.
 - **Windows installer and update check** — Inno Setup package on GitHub Releases, with in-app “Check for updates”.
 
 ## Download

@@ -50,16 +50,17 @@ pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
     let bandwidth = app.bandwidth.snapshot();
     let match_active = app.match_is_active_for_api(now);
     #[cfg(windows)]
-    let pregame_ui = matches!(
-        app.cod_session_phase(now),
-        crate::session::CodSessionPhase::Lobby | crate::session::CodSessionPhase::PostMatch
-    ) || app.cod_phase.ocr_label(now).is_some_and(|label| {
-        matches!(
-            crate::session::classify_ocr_phase_label(label),
-            Some(crate::session::CodSessionPhase::Lobby)
-                | Some(crate::session::CodSessionPhase::PostMatch)
-        )
-    });
+    let pregame_ui = app.session_supports_overlay_ocr()
+        && (matches!(
+            app.cod_session_phase(now),
+            crate::session::CodSessionPhase::Lobby | crate::session::CodSessionPhase::PostMatch
+        ) || app.cod_phase.ocr_label(now).is_some_and(|label| {
+            matches!(
+                crate::session::classify_ocr_phase_label(label),
+                Some(crate::session::CodSessionPhase::Lobby)
+                    | Some(crate::session::CodSessionPhase::PostMatch)
+            )
+        }));
     #[cfg(not(windows))]
     let pregame_ui = false;
 
@@ -181,6 +182,9 @@ fn server_window(app: &Dashboard, now: Timestamp, seconds: i64) -> PathWindow {
 fn game_reports(app: &Dashboard, now: Timestamp) -> (Option<f64>, Option<f64>, bool) {
     #[cfg(windows)]
     {
+        if !app.session_supports_overlay_ocr() {
+            return (None, None, false);
+        }
         let latency = app.cod_ocr_latest.latency(now);
         let loss = app.cod_ocr_latest.loss(now);
         let fresh = latency.is_some() || loss.is_some();

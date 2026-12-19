@@ -1404,6 +1404,10 @@ body.phase-match .waiting-only {
   padding-bottom: 12px;
 }
 
+.setup-tools-path {
+  overflow-wrap: anywhere;
+}
+
 .setup-checklist {
   list-style: none;
   margin: 0;

@@ -669,7 +669,16 @@ function mountSettings(data) {
     action("Check for updates", "check-updates"),
     action("Copy debug dump", "copy-debug-dump"),
   );
-  const requirements = section(pane, "What you need");
+  const readiness = section(pane, "Setup & readiness");
+  readiness.append(node("p", "Check optional capture tools before you play. Downloads open the vendor site; follow the steps below, then Recheck. Network monitoring and telemetry bookmarks work without these tools.", "muted"));
+  const readinessStatus = node("p", "Checking installed tools…", "muted");
+  readinessStatus.setAttribute("role", "status");
+  const toolsFolder = node("p", null, "muted setup-tools-path");
+  const recheck = action("Recheck", "recheck-readiness");
+  const openTools = action("Open tools folder", "open-tools-folder");
+  const toolsHost = node("div");
+  readiness.append(toolbar(recheck, openTools), toolsFolder, readinessStatus, toolsHost);
+  const requirements = section(pane, "Monitoring readiness");
   const requirementsHost = node("div");
   requirements.append(requirementsHost);
   const prefs = section(pane, "Monitoring and startup");
@@ -731,12 +740,40 @@ function mountSettings(data) {
   };
   detection.addEventListener("change", setProfile);
   port.control.addEventListener("change", setProfile);
-  pageParts = { requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
+  pageParts = { readinessStatus, toolsFolder, recheck, openTools, toolsHost, requirementsHost, controls, detection, port, router, first, upstream, save, test, suggest, pathStatus,
     buildInfo, intelNote, updateStatus, speedtest, speedtestBar, speedtestBarFill, speedtestStatus, wizardHost, wizard: null, diagnostics: diagnosticPanel(pane) };
 }
 
 function renderSettings(data) {
   const state = pageParts;
+  const readiness = data.readiness || {};
+  state.readinessStatus.textContent = readiness.status || "Choose Recheck to check installed tools.";
+  state.toolsFolder.textContent = readiness.windows && readiness.tools_folder ? `Tools folder: ${readiness.tools_folder}` : "PresentMon and gameplay video capture require Windows.";
+  state.openTools.hidden = !readiness.windows;
+  clearBusy(state.openTools);
+  if (!readiness.busy) clearBusy(state.recheck);
+  state.recheck.disabled = Boolean(readiness.busy);
+  state.recheck.textContent = readiness.busy ? "Checking…" : "Recheck";
+  update(state.toolsHost, readiness.tools || [], (tools) => {
+    const list = node("ul", null, "setup-checklist");
+    for (const tool of tools) {
+      const row = node("li", null, `setup-check ${tool.ok ? "ok" : "warn"}`);
+      const head = node("div", null, "setup-check-head");
+      head.append(node("span", tool.title, "setup-check-title"), node("span", tool.status, "setup-check-status"));
+      row.append(head, node("p", tool.detail, "setup-check-detail"));
+      if (readiness.windows) row.append(toolbar(action(tool.download_label || "Download", "setup-dependency", { tool: tool.key })));
+      list.append(row);
+    }
+    if (readiness.windows) {
+      const runtime = node("li", null, "setup-check ok");
+      const head = node("div", null, "setup-check-head");
+      head.append(node("span", "Microsoft WebView2 · app interface", "setup-check-title"), node("span", "Running", "setup-check-status"));
+      runtime.append(head, node("p", "The interface is running in WebView2. For another PC or a runtime repair, use Microsoft's Evergreen installer.", "setup-check-detail"), toolbar(action("Get WebView2 Runtime", "setup-dependency", { tool: "webview2" })));
+      list.append(runtime);
+    }
+    return [list];
+  });
+  for (const control of state.toolsHost.querySelectorAll("button")) clearBusy(control);
   renderRequirements(state.requirementsHost, data.requirements);
   update(state.controls, data.toggles || [], (toggles) => toggles.map(([key, label, checked]) => {
     const toggle = node("input");

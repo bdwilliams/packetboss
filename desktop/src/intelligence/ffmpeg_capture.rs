@@ -11,16 +11,21 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 pub fn find_ffmpeg() -> Option<PathBuf> {
-    which("ffmpeg").or_else(|| {
-        [
-            r"C:\ffmpeg\bin\ffmpeg.exe",
-            r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-            r"C:\ProgramData\chocolatey\bin\ffmpeg.exe",
-        ]
+    crate::readiness::tool_directories()
         .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
-    })
+        .map(|dir| dir.join("ffmpeg.exe"))
+        .find(|path| path.is_file())
+        .or_else(|| which("ffmpeg"))
+        .or_else(|| {
+            [
+                r"C:\ffmpeg\bin\ffmpeg.exe",
+                r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
+                r"C:\ProgramData\chocolatey\bin\ffmpeg.exe",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+        })
 }
 
 fn which(name: &str) -> Option<PathBuf> {
