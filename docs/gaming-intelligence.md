@@ -76,7 +76,7 @@ Default **F8** (Windows `GetAsyncKeyState`) bookmarks the rolling telemetry wind
 
 - Gameplay capture must be explicitly enabled
 - Microphone defaults off
-- Automatic IP/hostname redaction is not implemented; review reports and replay folders before sharing
+- Explicit IP/hostname redaction and a live preview are available when copying/exporting ISP reports and case packages; video clips are not automatically redacted — review video frames before sharing
 - Incomplete or unavailable measurements are labeled; never fabricated
 
 ## Tests

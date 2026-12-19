@@ -41,7 +41,7 @@ Build on the existing FFmpeg capture and video/HUD player. Establish video/telem
 - Complete game-specific CPU/memory/disk attribution.
 - Add hardware temperature, clock, power, and throttle sensors where supported.
 - Make F8 remappable and explain hotkey conflicts.
-- Add explicit IP/hostname redaction and a preview for shared reports/case packages.
+- Explicit IP/hostname redaction and a live preview for shared ISP reports and case packages are implemented (video clips still require manual review).
 - Add update download/install handling beyond opening the release asset.
 - Add session/replay storage limits and cleanup controls; path-health retention already exists.
 - Keep macOS/Linux capability descriptions explicit rather than promising Windows parity.

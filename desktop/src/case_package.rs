@@ -23,8 +23,9 @@ pub fn export(
     clips: &[&ReplayClipMeta],
     retention_days: i64,
     now: Timestamp,
+    redact: bool,
 ) -> Result<CasePackage, String> {
-    let folder_name = package_folder_name(entry, now);
+    let folder_name = package_folder_name(entry, now, redact);
     let root = workspace
         .join("work")
         .join("case-packages")
@@ -35,11 +36,21 @@ pub fn export(
     let mut missing = Vec::new();
 
     let report = archive::isp_report_markdown(std::slice::from_ref(entry));
+    let report = if redact {
+        crate::redact::redact_text(&report)
+    } else {
+        report
+    };
     write_file(&root.join("isp-investigation-report.md"), &report)?;
     included.push("isp-investigation-report.md".into());
 
     match path_health_for_session(workspace, entry, retention_days) {
         Some((markdown, label)) => {
+            let markdown = if redact {
+                crate::redact::redact_text(&markdown)
+            } else {
+                markdown
+            };
             write_file(&root.join("path-health.md"), &markdown)?;
             included.push(format!("path-health.md ({label})"));
         }
@@ -59,14 +70,19 @@ pub fn export(
                 continue;
             }
             let dest = replays_dir.join(&clip.id);
-            copy_dir(&src, &dest)
+            copy_dir(&src, &dest, redact)
                 .map_err(|error| format!("Failed to copy replay {}: {error}", clip.id))?;
             let kind = if clip.has_video { "video" } else { "telemetry" };
             included.push(format!("replays/{}/ ({kind})", clip.id));
         }
     }
 
-    let case_md = build_case_index(entry, &included, &missing, now);
+    let case_md = build_case_index(entry, &included, &missing, now, redact);
+    let case_md = if redact {
+        crate::redact::redact_text(&case_md)
+    } else {
+        case_md
+    };
     write_file(&root.join("CASE.md"), &case_md)?;
 
     Ok(CasePackage { path: root })
@@ -99,6 +115,7 @@ fn build_case_index(
     included: &[String],
     missing: &[String],
     now: Timestamp,
+    redact: bool,
 ) -> String {
     let outcome = entry.outcome.as_deref().unwrap_or("unknown");
     let endpoint = entry
@@ -134,20 +151,26 @@ fn build_case_index(
             text.push_str(&format!("- {item}\n"));
         }
     }
+    if redact {
+        text.push_str(
+            "\n## Redaction\n\nIP addresses and hostnames were redacted in text, Markdown, CSV, and JSON files. Video clips (if present) are not automatically redacted — review video frames before sharing.\n",
+        );
+    }
     text.push_str(
         "\n## How to use\n\nAttach this folder (or zip it) to an ISP support ticket. Start with `isp-investigation-report.md` and `path-health.md`; include `replays/` when the agent asks for synchronized telemetry around a spike.\n",
     );
     text
 }
 
-fn package_folder_name(entry: &Entry, now: Timestamp) -> String {
+fn package_folder_name(entry: &Entry, now: Timestamp, redact: bool) -> String {
     let base = entry
         .stamp
         .as_deref()
         .map(sanitize_name)
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| now.format("%Y-%m-%d_%H%M%S").to_string());
-    format!("case-{}-{}", base, now.format("%Y%m%d_%H%M%S"))
+    let suffix = if redact { "-redacted" } else { "" };
+    format!("case-{}-{}{suffix}", base, now.format("%Y%m%d_%H%M%S"))
 }
 
 fn sanitize_name(value: &str) -> String {
@@ -164,7 +187,7 @@ fn write_file(path: &Path, contents: &str) -> Result<(), String> {
     fs::write(path, contents).map_err(|error| error.to_string())
 }
 
-fn copy_dir(src: &Path, dest: &Path) -> io::Result<()> {
+fn copy_dir(src: &Path, dest: &Path, redact: bool) -> io::Result<()> {
     fs::create_dir_all(dest)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
@@ -172,9 +195,23 @@ fn copy_dir(src: &Path, dest: &Path) -> io::Result<()> {
         let from = entry.path();
         let to = dest.join(entry.file_name());
         if ty.is_dir() {
-            copy_dir(&from, &to)?;
+            copy_dir(&from, &to, redact)?;
         } else if ty.is_file() {
-            fs::copy(&from, &to)?;
+            let is_text = from
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "json" | "md" | "txt" | "csv"
+                    )
+                });
+            if redact && is_text {
+                let raw = fs::read_to_string(&from)?;
+                fs::write(&to, crate::redact::redact_text(&raw))?;
+            } else {
+                fs::copy(&from, &to)?;
+            }
         }
     }
     Ok(())
@@ -260,7 +297,7 @@ mod tests {
         };
 
         let entry = sample_entry();
-        let package = export(&dir, &entry, &[&clip], 7, start).expect("export");
+        let package = export(&dir, &entry, &[&clip], 7, start, false).expect("export");
         assert!(package.path.join("CASE.md").is_file());
         assert!(package.path.join("isp-investigation-report.md").is_file());
         assert!(package.path.join("path-health.md").is_file());
@@ -275,6 +312,12 @@ mod tests {
         assert!(case.contains("203.0.113.10:3074"));
         assert!(case.contains("isp-investigation-report.md"));
         assert!(case.contains("replays/clip-1/"));
+
+        let redacted = export(&dir, &entry, &[&clip], 7, start, true).expect("redacted export");
+        let redacted_case = fs::read_to_string(redacted.path.join("CASE.md")).expect("case");
+        assert!(!redacted_case.contains("203.0.113.10"));
+        assert!(redacted_case.contains("[REDACTED-IP]:3074"));
+        assert!(redacted_case.contains("## Redaction"));
 
         let _ = fs::remove_dir_all(&dir);
     }
