@@ -10,9 +10,27 @@ use chrono::{DateTime, Local};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
+/// Live and Settings snapshots ask on every frame; a short cache keeps that off the disk
+/// while still noticing an FFmpeg dropped into the tools folder within seconds.
 pub fn find_ffmpeg() -> Option<PathBuf> {
+    static CACHE: Mutex<Option<(Instant, Option<PathBuf>)>> = Mutex::new(None);
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((checked, path)) = cache.as_ref() {
+        if checked.elapsed() < Duration::from_secs(5) {
+            return path.clone();
+        }
+    }
+    let path = locate_ffmpeg();
+    *cache = Some((Instant::now(), path.clone()));
+    path
+}
+
+fn locate_ffmpeg() -> Option<PathBuf> {
     crate::readiness::tool_directories()
         .into_iter()
         .map(|dir| dir.join("ffmpeg.exe"))

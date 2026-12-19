@@ -18,7 +18,26 @@ pub struct EncoderInfo {
 }
 
 /// Detect available hardware encoders without starting capture.
+///
+/// Cached because each probe loads vendor driver DLLs and the UI asks every frame.
 pub fn detect_encoders() -> Vec<EncoderInfo> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static CACHE: Mutex<Option<(Instant, Vec<EncoderInfo>)>> = Mutex::new(None);
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((checked, found)) = cache.as_ref() {
+        if checked.elapsed() < Duration::from_secs(60) {
+            return found.clone();
+        }
+    }
+    let found = probe_encoders();
+    *cache = Some((Instant::now(), found.clone()));
+    found
+}
+
+fn probe_encoders() -> Vec<EncoderInfo> {
     let mut found = Vec::new();
     // Probe common vendor DLL/API presence. Presence does not guarantee runtime success.
     if dll_present("nvEncodeAPI64.dll") || dll_present("nvEncodeAPI.dll") {
