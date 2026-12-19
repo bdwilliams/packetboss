@@ -78,6 +78,8 @@ fn pick_hw_encoder(prefer_hardware: bool) -> Result<&'static str, String> {
 pub struct FfmpegCaptureBackend {
     health: CaptureHealth,
     ffmpeg: Option<PathBuf>,
+    #[cfg(windows)]
+    ddagrab: Option<bool>,
     child: Option<Child>,
     ring_dir: Option<PathBuf>,
     segment_secs: u32,
@@ -101,6 +103,8 @@ impl Default for FfmpegCaptureBackend {
                 capture_latency_ms: None,
             },
             ffmpeg,
+            #[cfg(windows)]
+            ddagrab: None,
             child: None,
             ring_dir: None,
             segment_secs: 2,
@@ -108,6 +112,87 @@ impl Default for FfmpegCaptureBackend {
             clip_start: None,
         }
     }
+}
+
+#[cfg(any(windows, test))]
+fn filters_include_ddagrab(output: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.split_whitespace().nth(1) == Some("ddagrab"))
+}
+
+#[cfg(windows)]
+fn probe_ddagrab(ffmpeg: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new(ffmpeg)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-hide_banner", "-filters"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .is_some_and(|out| {
+            out.status.success() && filters_include_ddagrab(&String::from_utf8_lossy(&out.stdout))
+        })
+}
+
+/// Prefer DXGI Desktop Duplication (`ddagrab`) over `gdigrab` to avoid GDI BitBlt CPU overhead
+/// and exclusive-fullscreen flicker, falling back to `gdigrab` on older FFmpeg builds.
+#[cfg(any(windows, test))]
+fn build_capture_args(
+    use_ddagrab: bool,
+    encoder: &str,
+    fps: &str,
+    bitrate: &str,
+    seg: &str,
+    wrap: &str,
+    pattern: &str,
+) -> Vec<String> {
+    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    if use_ddagrab {
+        args.extend([
+            "-init_hw_device".into(),
+            "d3d11va".into(),
+            "-filter_complex".into(),
+            format!("ddagrab=framerate={fps}:draw_mouse=0,hwdownload,format=bgra,format=yuv420p"),
+        ]);
+    } else {
+        args.extend([
+            "-f".into(),
+            "gdigrab".into(),
+            "-framerate".into(),
+            fps.into(),
+            "-draw_mouse".into(),
+            "0".into(),
+            "-i".into(),
+            "desktop".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+        ]);
+    }
+    args.extend([
+        "-an".into(),
+        "-c:v".into(),
+        encoder.into(),
+        "-b:v".into(),
+        bitrate.into(),
+        "-g".into(),
+        fps.into(),
+        "-f".into(),
+        "segment".into(),
+        "-segment_time".into(),
+        seg.into(),
+        "-segment_wrap".into(),
+        wrap.into(),
+        "-reset_timestamps".into(),
+        "1".into(),
+        pattern.into(),
+    ]);
+    args
 }
 
 impl FfmpegCaptureBackend {
@@ -185,40 +270,16 @@ impl CaptureBackend for FfmpegCaptureBackend {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
-            // Desktop GDI grab. Prefer borderless/windowed games; Stop from Live if it interferes.
-            cmd.args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-nostdin",
-                "-y",
-                "-f",
-                "gdigrab",
-                "-framerate",
-                &fps,
-                "-draw_mouse",
-                "0",
-                "-i",
-                "desktop",
-                "-an",
-                "-c:v",
+            let use_ddagrab = *self.ddagrab.get_or_insert_with(|| probe_ddagrab(&ffmpeg));
+            cmd.args(build_capture_args(
+                use_ddagrab,
                 encoder,
-                "-b:v",
-                &bitrate,
-                "-pix_fmt",
-                "yuv420p",
-                "-g",
                 &fps,
-                "-f",
-                "segment",
-                "-segment_time",
+                &bitrate,
                 &seg,
-                "-segment_wrap",
                 &wrap,
-                "-reset_timestamps",
-                "1",
                 &pattern_s,
-            ]);
+            ));
         }
         #[cfg(not(windows))]
         {
@@ -368,5 +429,24 @@ mod tests {
     #[test]
     fn find_ffmpeg_does_not_panic() {
         let _ = find_ffmpeg();
+    }
+
+    #[test]
+    fn detects_ddagrab_filter_in_ffmpeg_output() {
+        let sample = "Filters:\n ... ddagrab           |->V       Grab Windows Desktop images using Desktop Duplication API\n";
+        assert!(filters_include_ddagrab(sample));
+        assert!(!filters_include_ddagrab(" ... gdigrab           |->V\n"));
+    }
+
+    #[test]
+    fn capture_args_prefer_ddagrab_and_fall_back_to_gdigrab() {
+        let dda = build_capture_args(true, "h264_nvenc", "30", "6000k", "2", "35", "seg_%03d.mp4");
+        assert!(dda.iter().any(|arg| arg.contains("ddagrab=framerate=30")));
+        assert!(!dda.iter().any(|arg| arg == "gdigrab"));
+        assert!(dda.windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+
+        let gdi = build_capture_args(false, "h264_amf", "30", "6000k", "2", "35", "seg_%03d.mp4");
+        assert!(gdi.windows(2).any(|w| w == ["-f", "gdigrab"]));
+        assert!(!gdi.iter().any(|arg| arg.contains("ddagrab")));
     }
 }

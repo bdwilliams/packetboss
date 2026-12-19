@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Prefer GPU-accelerated DXGI Desktop Duplication (`ddagrab`) over `gdigrab` for Windows gameplay video capture when supported by the installed FFmpeg build, reducing capture CPU overhead and fullscreen flicker while keeping `gdigrab` as a fallback.
+
 - Gate the Windows HUD OCR worker on OCR-capable detection profiles and slow its polling from 1s to 3s when the game window is unfocused, cutting idle OCR CPU usage without affecting in-match readings.
 
 - Split Settings into grouped sections with a sidebar: Game detection, Network path, Router SSH, Alerts, Replays & video, Setup checks, App & startup, and Diagnostics. Each toggle sits with its related controls, Setup checks shows a count of readiness items that need attention, and opening router SSH setup jumps to its section. On narrow windows the sidebar becomes a row of tabs.
