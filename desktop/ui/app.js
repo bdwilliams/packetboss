@@ -921,11 +921,12 @@ function applyPayload(data) {
   const tones = sys.tones || {};
   const setSum = (id, dotId, text, tone) => {
     setText(id, text);
-    const dot = $(dotId);
-    if (dot) {
-      dot.classList.remove("ok", "warn", "bad");
-      dot.classList.add(tone === "red" ? "bad" : tone === "amber" ? "warn" : "ok");
+    const cell = $(dotId);
+    if (cell) {
+      cell.classList.remove("ok", "warn", "bad");
+      cell.classList.add(tone === "red" ? "bad" : tone === "amber" ? "warn" : "ok");
     }
+    setText(dotId.replace("-dot", "-status"), tone === "red" ? "Issue" : tone === "amber" ? "Watch" : "OK");
   };
   setSum(
     "sum-perf-val",

@@ -267,31 +267,38 @@
         </section>
 
         <section class="card summary-section" id="summary-section">
-          <div class="panel-head">
-            <h2 class="panel-title">Experience Summary</h2>
-            <span class="panel-sub">This Session</span>
-          </div>
-          <div class="summary-rows">
-            <div class="summary-row">
-              <span class="summary-dot ok" id="sum-perf-dot"></span>
-              <span class="summary-name">Game Performance</span>
-              <span class="summary-val" id="sum-perf-val">Waiting for telemetry</span>
-            </div>
-            <div class="summary-row">
-              <span class="summary-dot ok" id="sum-net-dot"></span>
-              <span class="summary-name">Network Stability</span>
-              <span class="summary-val" id="sum-net-val">Monitoring path</span>
-            </div>
-            <div class="summary-row">
-              <span class="summary-dot ok" id="sum-sys-dot"></span>
-              <span class="summary-name">System Resources</span>
-              <span class="summary-val" id="sum-sys-val">Within normal ranges</span>
-            </div>
-            <div class="summary-row">
-              <span class="summary-dot ok" id="sum-probe-dot"></span>
-              <span class="summary-name">Independent Probe</span>
-              <span class="summary-val" id="sum-probe-val">—</span>
-            </div>
+          <div class="table-wrap">
+            <table class="path-table">
+              <thead>
+                <tr>
+                  <th>SUMMARY</th>
+                  <th>STATUS</th>
+                  <th>RESULT</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Game</td>
+                  <td><div class="status-cell ok" id="sum-perf-dot"><span class="dot"></span><span id="sum-perf-status">OK</span></div></td>
+                  <td id="sum-perf-val">Waiting for telemetry</td>
+                </tr>
+                <tr>
+                  <td>Network</td>
+                  <td><div class="status-cell ok" id="sum-net-dot"><span class="dot"></span><span id="sum-net-status">OK</span></div></td>
+                  <td id="sum-net-val">Monitoring path</td>
+                </tr>
+                <tr>
+                  <td>Resources</td>
+                  <td><div class="status-cell ok" id="sum-sys-dot"><span class="dot"></span><span id="sum-sys-status">OK</span></div></td>
+                  <td id="sum-sys-val">Within normal ranges</td>
+                </tr>
+                <tr>
+                  <td>Probes</td>
+                  <td><div class="status-cell ok" id="sum-probe-dot"><span class="dot"></span><span id="sum-probe-status">OK</span></div></td>
+                  <td id="sum-probe-val">—</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </section>
       </div>

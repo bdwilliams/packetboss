@@ -2662,18 +2662,22 @@ body.phase-match .waiting-only {
   padding: 13px 16px;
 }
 
-.bottom-two-col .path-section {
+.bottom-two-col .path-section,
+.bottom-two-col .summary-section {
   padding: 0;
+  overflow: hidden;
 }
 
-.bottom-two-col .path-section .table-wrap {
+.bottom-two-col .path-section .table-wrap,
+.bottom-two-col .summary-section .table-wrap {
   border: none;
   border-radius: 0;
   background: transparent;
   height: 100%;
 }
 
-.bottom-two-col .path-section .path-table {
+.bottom-two-col .path-section .path-table,
+.bottom-two-col .summary-section .path-table {
   height: 100%;
 }
 
