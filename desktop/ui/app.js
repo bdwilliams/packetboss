@@ -657,7 +657,7 @@ function applyPayload(data) {
   clearBusy($("btn-resume-capture"));
   clearBusy($("btn-test-capture"));
   if (!live) {
-    renderPage(page, data.page_data || {});
+    renderPage(page, { ...(data.page_data || {}), bandwidth: data.bandwidth });
     return;
   }
   leavePage();
@@ -689,9 +689,9 @@ function applyPayload(data) {
     const h = data.health || {};
     const chips = [
       renderHealthChip("Admin", h.elevated_label || "—", Boolean(h.elevated)),
-      renderHealthChip("Path probes", h.path_label || "—", Boolean(h.path_live)),
+      renderHealthChip("Path", h.path_label || "—", Boolean(h.path_live)),
       renderHealthChip(
-        "Router SSH",
+        "Router",
         h.router_enrichment ? h.router_label || "—" : "Off",
         h.router_enrichment ? Boolean(h.router_ok) : true
       ),
@@ -710,6 +710,17 @@ function applyPayload(data) {
           : "Run the Cloudflare link speedtest now (up to ~625 MB down on fast links; not during a match)"
       ),
     ];
+    if (data.bandwidth) {
+      chips.push(
+        renderHealthChip(
+          "PC BW",
+          `↓${data.bandwidth.download || "—"} ↑${data.bandwidth.upload || "—"}`,
+          true,
+          () => post("toggle-details"),
+          "Open Session details for per-app PC bandwidth"
+        )
+      );
+    }
     if (h.ocr_show) {
       chips.push(renderHealthChip("OCR", h.ocr_label || "—", Boolean(h.ocr_ok)));
     }

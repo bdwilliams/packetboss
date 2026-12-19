@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-18
+
+- Move PC bandwidth off the bottom of Live into Session details with a compact footer chip, so Network Path and Experience Summary stay fully visible on a secondary monitor. Tighten the Performance card back to one detail line and shorten the footer chips to Path and Router.
+
 - Finish replay bookmarks after their post-event window (telemetry and video), sync the replay HUD to the video's wall-clock start, and add "Export shareable clip" with an optional telemetry HUD burned in.
 
 - Add explicit IP/hostname redaction and a live report preview before copying or exporting ISP reports and case packages.

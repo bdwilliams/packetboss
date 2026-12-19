@@ -1065,6 +1065,7 @@ function mountDetails() {
     map: mapPanel(pane, true),
     diagnostics: diagnosticPanel(pane),
     incidents: section(pane, "Diagnosed incidents"),
+    bandwidth: section(pane, "PC bandwidth"),
     system: section(pane, "System performance"),
     replays: section(pane, "Replay bookmarks"),
     events: section(pane, "Session events"),
@@ -1101,6 +1102,29 @@ function renderDetails(data) {
       lines.push(sys.notes[0]);
     }
     return [node("h2", "System performance"), ...lines.map((line) => node("p", line, "muted"))];
+  });
+  update(pageParts.bandwidth, data.bandwidth || null, (bw) => {
+    if (!bw) {
+      return [node("h2", "PC bandwidth"), node("p", "Collecting PC bandwidth samples…", "muted")];
+    }
+    const items = [
+      node("h2", "PC bandwidth"),
+      node("p", `Down ${bw.download || "—"} · Up ${bw.upload || "—"}${bw.attribution_available ? "" : " · Apps unavailable"}`),
+      node("p", bw.scope || "PC adapter unavailable", "muted"),
+      node("p", bw.capacity_summary || "No speedtest reference yet. Run a speedtest in Settings outside a match.", "muted"),
+    ];
+    if (bw.top) items.push(node("p", `Top observed background app: ${bw.top}`, "muted"));
+    const reason = [bw.reason, bw.attribution_reason].filter(Boolean).join(" ");
+    if (reason) items.push(node("p", reason, "muted"));
+    if (Array.isArray(bw.processes) && bw.processes.length) {
+      items.push(
+        table(
+          ["Application", "Download", "Upload"],
+          bw.processes.map((p) => [`${p.name}${p.is_game ? " (game)" : ""} · PID ${p.pid}`, p.download, p.upload])
+        )
+      );
+    }
+    return items;
   });
   update(pageParts.incidents, data.incidents || [], (incidents) => {
     if (!incidents.length) {
