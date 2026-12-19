@@ -1,8 +1,7 @@
 use crate::monitor::{self, Capture, Timestamp};
 use std::{
-    fs::{self, OpenOptions},
+    fs::OpenOptions,
     io::{self, BufRead, BufReader},
-    path::PathBuf,
     process::{Child, Stdio},
     sync::mpsc,
 };
@@ -196,32 +195,14 @@ pub struct Worker {
 
 impl Worker {
     pub fn start() -> io::Result<Self> {
-        let system_root = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("Windows system directory is unavailable"))?;
-        let script = write_worker_script()?;
-        let mut command = monitor::quiet(
-            system_root
-                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
-                .to_str()
-                .ok_or_else(|| io::Error::other("Invalid Windows system directory"))?,
-        );
-        // EncodedCommand exceeds the Windows 32767-character limit once the HUD
-        // script includes FPS/VRAM, so PowerShell never started and OCR stayed dead.
+        let mut command = powershell_from_stdin()?;
         let mut child = command
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-            ])
-            .arg(&script)
             .env_remove("PACKETBOSS_OCR_SELF_TEST")
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
+        send_script(&mut child, SCRIPT);
         let stdout = child.stdout.take().expect("stdout was piped");
         let (sender, readings) = mpsc::sync_channel(16);
         std::thread::spawn(move || {
@@ -244,16 +225,36 @@ impl Drop for Worker {
     }
 }
 
-fn write_worker_script() -> io::Result<PathBuf> {
-    let directory = dirs::data_local_dir()
-        .ok_or_else(|| io::Error::other("No local app data directory"))?
-        .join("PacketBoss");
-    fs::create_dir_all(&directory)?;
-    let path = directory.join("cod-overlay.ps1");
-    let mut bytes = vec![0xEF, 0xBB, 0xBF];
-    bytes.extend_from_slice(SCRIPT.as_bytes());
-    fs::write(&path, bytes)?;
-    Ok(path)
+/// PowerShell that reads its script from stdin as UTF-8.
+/// EncodedCommand exceeds the Windows 32767-character limit once the HUD script includes
+/// FPS/VRAM, and a script file under LocalAppData could be swapped by a standard process
+/// before an elevated PowerShell runs it.
+fn powershell_from_stdin() -> io::Result<std::process::Command> {
+    let program = crate::elevation::system_path(r"WindowsPowerShell\v1.0\powershell.exe")?;
+    let mut command = monitor::quiet(
+        program
+            .to_str()
+            .ok_or_else(|| io::Error::other("Invalid Windows system directory"))?,
+    );
+    command.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "$pbReader = [System.IO.StreamReader]::new([Console]::OpenStandardInput(), [System.Text.UTF8Encoding]::new($false)); $pbScript = $pbReader.ReadToEnd(); $pbReader.Dispose(); & ([scriptblock]::Create($pbScript))",
+    ]);
+    Ok(command)
+}
+
+/// Writes the script on a thread so a slow PowerShell start never blocks the caller.
+fn send_script(child: &mut Child, script: &'static str) {
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(script.as_bytes());
+        });
+    }
 }
 
 // PowerShell's EncodedCommand argument is Base64-encoded UTF-16LE.
@@ -355,6 +356,31 @@ fn parses_both_metrics_and_rejects_invalid_or_missing_values() {
     };
     assert_eq!(sample.fps, None);
     assert_eq!(encoded_command("AB"), "QQBCAA==");
+}
+
+#[cfg(test)]
+#[test]
+fn ocr_script_reaches_powershell_intact_over_stdin() {
+    // ScriptBlock::Create parses the whole HUD script before the probe line exits.
+    let script: &'static str = Box::leak(
+        format!("[Console]::WriteLine('PB-PARSED|' + [int][char]'ü'); exit 0\n{SCRIPT}")
+            .into_boxed_str(),
+    );
+    let mut child = powershell_from_stdin()
+        .unwrap()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    send_script(&mut child, script);
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("PB-PARSED|252"),
+        "stdout: {stdout} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[cfg(test)]

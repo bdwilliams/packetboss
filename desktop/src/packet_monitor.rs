@@ -31,8 +31,18 @@ pub struct Flow {
     pub longest_inbound_gap_ms: Option<f64>,
 }
 
+/// Elevated captures write into a folder only administrators can open, so a standard process
+/// cannot swap it for a link between creation and the trace write.
+fn create_capture_dir(folder: &Path) -> io::Result<()> {
+    if elevated() {
+        crate::elevation::create_private_dir(folder)
+    } else {
+        fs::create_dir(folder)
+    }
+}
+
 pub fn capture(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)> {
-    fs::create_dir(folder)?;
+    create_capture_dir(folder)?;
     let command = format!("--packet-monitor \"{}\"", folder.display());
     let result = if elevated() {
         capture_elevated(folder, CAPTURE_SECONDS)
@@ -52,7 +62,7 @@ pub fn capture(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)> {
 }
 
 pub fn confirm_match(folder: &Path) -> io::Result<(Flow, Option<UdpRttEstimate>)> {
-    fs::create_dir(folder)?;
+    create_capture_dir(folder)?;
     let result = (|| {
         capture_elevated(folder, MATCH_CHECK_SECONDS)?;
         let data = fs::read(folder.join("match.pcapng"))?;
@@ -117,7 +127,13 @@ pub fn helper(args: &[String]) -> Option<i32> {
         .is_some_and(|suffix| {
             !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
         });
-    if !allowed || folder.parent() != Some(std::env::temp_dir().as_path()) || !folder.is_dir() {
+    // A junction here would redirect the elevated trace write elsewhere.
+    let linked = fs::symlink_metadata(folder).map_or(true, |meta| meta.file_type().is_symlink());
+    if !allowed
+        || linked
+        || folder.parent() != Some(std::env::temp_dir().as_path())
+        || !folder.is_dir()
+    {
         return Some(2);
     }
     match capture_elevated(folder, CAPTURE_SECONDS) {
@@ -130,9 +146,7 @@ pub fn helper(args: &[String]) -> Option<i32> {
 }
 
 fn pktmon(args: &[&str]) -> io::Result<String> {
-    let system_root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| io::Error::other("Windows system directory is unavailable"))?;
-    let program = Path::new(&system_root).join(r"System32\pktmon.exe");
+    let program = crate::elevation::system_path("pktmon.exe")?;
     let program = program
         .to_str()
         .ok_or_else(|| io::Error::other("Invalid system path"))?;
@@ -275,7 +289,7 @@ impl MatchCapture {
         thread::spawn(move || {
             let outcome = (|| {
                 let attempt = capture_lock().and_then(|lock| {
-                    fs::create_dir(&folder)?;
+                    create_capture_dir(&folder)?;
                     start_trace(&folder, "128")?;
                     Ok(lock)
                 });
@@ -507,7 +521,7 @@ impl UdpRttSampler {
                     monitor::now().timestamp_nanos_opt().unwrap_or_default()
                 ));
                 let result = (|| -> Result<UdpRttEstimate, String> {
-                    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+                    create_capture_dir(&folder).map_err(|error| error.to_string())?;
                     capture_elevated(&folder, Self::SAMPLE_SECONDS)
                         .map_err(|error| error.to_string())?;
                     let data =

@@ -7,8 +7,20 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// A Program Files install running elevated only trusts tools under its own install folder,
+/// since LocalAppData and PATH entries can be replaced by any standard process.
 pub fn tools_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if crate::elevation::elevated_protected_install() {
+        return exe_dir().map(|dir| dir.join("tools"));
+    }
     dirs::data_local_dir().map(|dir| dir.join("PacketBoss").join("tools"))
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
 }
 
 pub fn tool_directories() -> Vec<PathBuf> {
@@ -17,11 +29,12 @@ pub fn tool_directories() -> Vec<PathBuf> {
         dirs.push(dir.clone());
         dirs.push(dir.join("bin"));
     }
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(PathBuf::from))
-    {
+    if let Some(dir) = exe_dir() {
         dirs.push(dir);
+    }
+    #[cfg(windows)]
+    if crate::elevation::elevated_protected_install() {
+        return dirs;
     }
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));

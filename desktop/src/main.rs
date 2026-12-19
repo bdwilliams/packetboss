@@ -6,6 +6,8 @@ mod case_package;
 #[cfg(windows)]
 mod cod_overlay;
 mod debug_log;
+#[cfg(any(windows, test))]
+mod elevation;
 #[cfg(windows)]
 mod firewall;
 mod games;
