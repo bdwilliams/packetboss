@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Finish replay bookmarks after their post-event window (telemetry and video), sync the replay HUD to the video's wall-clock start, and add "Export shareable clip" with an optional telemetry HUD burned in.
+
 - Add explicit IP/hostname redaction and a live report preview before copying or exporting ISP reports and case packages.
 
 - Measure loaded latency during the link speedtest: idle, download, and upload TCP connect RTT with increase over idle and probe loss, shown in Settings. The speedtest no longer starts during an active match.

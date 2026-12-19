@@ -294,6 +294,10 @@ mod tests {
             path: replay_dir.display().to_string(),
             overlay_preset: Default::default(),
             video_url: None,
+            video_start: None,
+            bookmark_offset_secs: None,
+            post_event_complete: true,
+            video_post_complete: false,
         };
 
         let entry = sample_entry();

@@ -316,6 +316,7 @@ struct Dashboard {
     speedtest_status: String,
     speedtest_progress_pct: Option<u8>,
     speedtest_request: Option<mpsc::Receiver<intelligence::link_capacity::SpeedtestUpdate>>,
+    clip_export_request: Option<mpsc::Receiver<Result<PathBuf, String>>>,
     auto_poll: Option<mpsc::Receiver<RouterPoll>>,
     last_auto_poll: Instant,
     last_router_observation: Option<Timestamp>,
@@ -603,6 +604,7 @@ impl Dashboard {
             speedtest_status: String::new(),
             speedtest_progress_pct: None,
             speedtest_request: None,
+            clip_export_request: None,
             auto_poll: None,
             last_auto_poll: Instant::now() - monitor::ROUTER_POLL_INTERVAL,
             last_router_observation: None,
@@ -922,6 +924,16 @@ impl Dashboard {
             }
             if keep {
                 self.speedtest_request = Some(rx);
+            }
+        }
+        if let Some(rx) = self.clip_export_request.take() {
+            match rx.try_recv() {
+                Ok(Ok(path)) => self.message = format!("Shareable clip saved: {}", path.display()),
+                Ok(Err(error)) => self.message = format!("Shareable clip failed: {error}"),
+                Err(mpsc::TryRecvError::Empty) => self.clip_export_request = Some(rx),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.message = "Shareable clip export stopped unexpectedly.".into();
+                }
             }
         }
         if let Some(result) = self
@@ -1605,6 +1617,9 @@ impl Dashboard {
         self.system_perf.tick();
         if let Some(root) = self.workspace.clone() {
             self.replays.sync_capture(match_active, &root);
+        }
+        for error in self.replays.finish_pending(time) {
+            self.message = format!("Replay post-event capture failed: {error}");
         }
         let input = intelligence::snapshot_input(self, time);
         let bandwidth = self.bandwidth.snapshot().unwrap_or_default();

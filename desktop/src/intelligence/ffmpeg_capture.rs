@@ -5,6 +5,8 @@
 //! when hardware encoding is required.
 
 use super::replay::{CaptureBackend, CaptureHealth, VideoSettings};
+use super::types::Stamp;
+use chrono::{DateTime, Local};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -80,6 +82,7 @@ pub struct FfmpegCaptureBackend {
     ring_dir: Option<PathBuf>,
     segment_secs: u32,
     wrap: u32,
+    clip_start: Option<Stamp>,
 }
 
 impl Default for FfmpegCaptureBackend {
@@ -102,6 +105,7 @@ impl Default for FfmpegCaptureBackend {
             ring_dir: None,
             segment_secs: 2,
             wrap: 35,
+            clip_start: None,
         }
     }
 }
@@ -326,11 +330,24 @@ impl CaptureBackend for FfmpegCaptureBackend {
             return Err("FFmpeg could not assemble the replay clip".into());
         }
         let _ = fs::remove_file(list);
+        // Segment files are closed when their mtime stops moving, so the first segment's
+        // mtime minus its length approximates when the clip's video begins.
+        self.clip_start = chosen
+            .first()
+            .and_then(|path| fs::metadata(path).ok()?.modified().ok())
+            .map(|modified| {
+                DateTime::<Local>::from(modified).fixed_offset()
+                    - chrono::Duration::seconds(i64::from(self.segment_secs))
+            });
         Ok(out)
     }
 
     fn health(&self) -> CaptureHealth {
         self.health.clone()
+    }
+
+    fn last_clip_start(&self) -> Option<Stamp> {
+        self.clip_start
     }
 
     fn encoder_available(&self) -> bool {

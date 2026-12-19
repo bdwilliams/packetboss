@@ -1344,12 +1344,14 @@ function mountSessionReplayPlayer(host, clip) {
     video.preload = "metadata";
     video.src = clip.video_url;
     stage.append(video, overlay);
-    host.append(stage);
+    host.append(stage, replayClipCaption(clip), replayExportRow(clip));
     fetch(clip.telemetry_url || `/api/replay/${clip.id}/telemetry.json`)
       .then((res) => (res.ok ? res.json() : []))
       .then((telemetry) => {
         const tick = () => {
-          const sample = sampleAtTime(telemetry, video.currentTime || 0);
+          const sample = clip.video_start
+            ? sampleAtWallTime(telemetry, Date.parse(clip.video_start) + (video.currentTime || 0) * 1000)
+            : sampleAtTime(telemetry, video.currentTime || 0);
           renderOverlayHud(overlay, sample, overlay.dataset.preset);
         };
         video.addEventListener("timeupdate", tick);
@@ -1377,6 +1379,56 @@ function mountSessionReplayPlayer(host, clip) {
       })
       .catch(() => renderOverlayHud(overlay, null, overlay.dataset.preset));
   }
+}
+
+function formatClipTime(secs) {
+  const total = Math.max(0, Math.round(Number(secs) || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function replayClipCaption(clip) {
+  const parts = [];
+  if (clip.bookmark_offset_secs != null) {
+    parts.push(`Bookmark at ${formatClipTime(clip.bookmark_offset_secs)}`);
+  }
+  parts.push(clip.post_event_complete ? "telemetry includes post-event" : "telemetry pre-event only");
+  parts.push(clip.video_post_complete ? "video includes post-event" : "video pre-event only");
+  const note = clip.video_start
+    ? "Overlay synced by wall clock; video start is estimated from segment timestamps (about ±2 s)."
+    : "Overlay uses the telemetry timeline only; video alignment is unknown.";
+  return node("p", `${parts.join(" · ")}. ${note}`, "muted replay-clip-caption");
+}
+
+function replayExportRow(clip) {
+  const row = node("div", null, "replay-export-row");
+  if (!clip.exportable) {
+    row.append(node("span", "Shareable export needs aligned gameplay video.", "muted"));
+    return row;
+  }
+  const burn = document.createElement("input");
+  burn.type = "checkbox";
+  const burnLabel = node("label", null, "check-field report-redact-toggle");
+  burnLabel.append(burn, document.createTextNode(" Burn in telemetry"));
+  const exportButton = button("Export shareable clip", () => {
+    post("export-shareable-clip", { clip_id: clip.clip_id, burn_in: burn.checked });
+    if (typeof pollSoon === "function") pollSoon();
+  });
+  row.append(exportButton, burnLabel);
+  return row;
+}
+
+function sampleAtWallTime(telemetry, wallMs) {
+  if (!telemetry || !telemetry.length || !Number.isFinite(wallMs)) return null;
+  let best = null;
+  let bestDelta = Infinity;
+  for (const sample of telemetry) {
+    const delta = Math.abs(Date.parse(sample.wall) - wallMs);
+    if (delta < bestDelta) {
+      best = sample;
+      bestDelta = delta;
+    }
+  }
+  return bestDelta <= 3000 ? best : null;
 }
 
 function stopReplayOverlay() {

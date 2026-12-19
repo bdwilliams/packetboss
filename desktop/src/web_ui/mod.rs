@@ -49,6 +49,11 @@ mod commands {
             #[serde(default)]
             redact: bool,
         },
+        ExportShareableClip {
+            clip_id: String,
+            #[serde(default)]
+            burn_in: bool,
+        },
         OpenServer {
             endpoint: String,
         },
@@ -331,6 +336,45 @@ mod commands {
                 } else {
                     app.message = format!("{tag} saved to {}", package.path.display());
                 }
+            }
+            WebAction::ExportShareableClip { clip_id, burn_in } => {
+                if app.clip_export_request.is_some() {
+                    app.message = "A shareable clip is already exporting…".into();
+                    return Ok(());
+                }
+                let clip = app
+                    .replays
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == clip_id)
+                    .cloned()
+                    .ok_or("Replay clip not found.")?;
+                let telemetry_path = std::path::Path::new(&clip.path).join("telemetry.json");
+                let telemetry: Vec<crate::intelligence::replay::TelemetrySample> =
+                    std::fs::read(&telemetry_path)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                        .unwrap_or_default();
+                let ffmpeg = crate::intelligence::ffmpeg_capture::find_ffmpeg()
+                    .ok_or("FFmpeg not found. Install FFmpeg to export clips.")?;
+                let job = crate::intelligence::clip_export::plan(
+                    &clip,
+                    ffmpeg,
+                    telemetry,
+                    app.replays.config.pre_event,
+                    app.replays.config.post_event,
+                    burn_in,
+                )?;
+                let (tx, rx) = std::sync::mpsc::channel();
+                app.clip_export_request = Some(rx);
+                app.message = if burn_in {
+                    "Exporting shareable clip with telemetry burned in…".into()
+                } else {
+                    "Exporting shareable clip…".into()
+                };
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::intelligence::clip_export::run(job));
+                });
             }
             WebAction::OpenServer { endpoint } if known_endpoint(app, &endpoint) => {
                 app.selected_server = Some(endpoint);

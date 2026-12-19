@@ -4,6 +4,7 @@ pub mod bandwidth;
 pub mod baselines;
 #[cfg(windows)]
 pub mod capture_windows;
+pub mod clip_export;
 pub mod diagnosis;
 pub mod ffmpeg_capture;
 pub mod frame_capture;
