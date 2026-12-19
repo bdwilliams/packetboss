@@ -83,13 +83,51 @@ pub fn open_update(check: &UpdateCheck) -> Result<(), String> {
     open_url(url)
 }
 
+/// Hosts PacketBoss links to. Update URLs come from the GitHub API response, so anything
+/// else is refused rather than handed to the shell.
+const ALLOWED_HOSTS: &[&str] = &["github.com", "ffmpeg.org", "developer.microsoft.com"];
+
+fn allowed_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    ALLOWED_HOSTS.contains(&host)
+        && !url
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '"' | '<' | '>'))
+}
+
 pub fn open_url(url: &str) -> Result<(), String> {
+    if !allowed_url(url) {
+        return Err("PacketBoss only opens links to its known download sites.".into());
+    }
     #[cfg(windows)]
     {
-        Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-            .map_err(|error| format!("Could not open browser: {error}"))?;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+        let wide = |value: &str| {
+            std::ffi::OsStr::new(value)
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<u16>>()
+        };
+        let (verb, target) = (wide("open"), wide(url));
+        // ShellExecuteW hands the URL to the default browser without a command interpreter.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as usize <= 32 {
+            return Err("Could not open browser.".into());
+        }
         return Ok(());
     }
     #[cfg(target_os = "macos")]
@@ -177,6 +215,22 @@ fn parse_version(raw: &str) -> Option<(u64, u64, u64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_known_https_links_open() {
+        assert!(allowed_url(
+            "https://github.com/bdwilliams/packetboss/releases/download/desktop-v3.1.2/PacketBoss-3.1.2-windows-x64-setup.exe"
+        ));
+        assert!(allowed_url(RELEASES_PAGE));
+        for tool in ["presentmon", "ffmpeg", "webview2"] {
+            assert!(allowed_url(crate::readiness::download_url(tool).unwrap()));
+        }
+        assert!(!allowed_url("http://github.com/bdwilliams/packetboss"));
+        assert!(!allowed_url("https://github.com.evil.example/x"));
+        assert!(!allowed_url("https://github.com@evil.example/x"));
+        assert!(!allowed_url("https://github.com/x\"&calc"));
+        assert!(!allowed_url("file:///C:/Windows/System32/calc.exe"));
+    }
 
     #[test]
     fn alpha_ordering() {

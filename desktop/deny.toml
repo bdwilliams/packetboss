@@ -1,0 +1,10 @@
+# `cargo deny check advisories` runs in CI. Vulnerabilities and yanked crates fail the build;
+# unmaintained crates listed here have no maintained replacement yet and are reviewed on upgrade.
+
+[advisories]
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no drop-in replacement yet for timestamps across the app." },
+    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is a build-time macro dependency of the Linux GTK stack used by wry." },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; egui uses it to load the embedded font." },
+]

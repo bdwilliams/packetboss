@@ -8,6 +8,8 @@
 
 - Detect local game processes and sockets on Windows through native process and socket tables instead of launching PowerShell and netstat on every discovery poll, which reduces CPU spikes and stops background console processes from appearing while you play.
 
+- Open download and update links directly in the browser instead of through the Windows command shell, and only for PacketBoss's known download sites. Update `serde_json` for two security advisories and check dependencies against RustSec advisories in CI.
+
 ## [3.1.1] - 2026-12-18
 
 - Stop frame-pacing incidents while the game window is not focused (the game drops to a background FPS cap), and only open them after the in-match HUD (ping and loss) has been sustained for 10 seconds, so lobby and menu frame dips stop appearing on the timeline.
