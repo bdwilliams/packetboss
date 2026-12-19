@@ -128,6 +128,7 @@ pub fn adapters_where(pred: impl Fn(&dyn GameAdapter) -> bool) -> Vec<&'static d
     ALL.iter().copied().filter(|game| pred(*game)).collect()
 }
 
+#[cfg(windows)]
 pub fn process_needles_where(pred: impl Fn(&dyn GameAdapter) -> bool) -> Vec<&'static str> {
     let mut names = Vec::new();
     for game in adapters_where(pred) {

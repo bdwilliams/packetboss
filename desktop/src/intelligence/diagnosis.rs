@@ -315,6 +315,7 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             .frame_time_ms
             .is_none_or(|ft| (29.0..=37.5).contains(&ft))
         && sys.frame_time_p95_ms.is_none_or(|p95| p95 <= 42.0)
+        && sys.frame_time_max_ms.is_none_or(|peak| peak <= 42.0)
         && sys.gpu_pct.is_none_or(|gpu| gpu < 70.0)
         && sys.cpu_pct.is_none_or(|cpu| cpu < 85.0);
     // High utilization alone is never a bottleneck without frame-time / impact evidence.
@@ -1281,6 +1282,22 @@ mod tests {
         input.system.any_frame_data = true;
         input.system.any_hardware_data = true;
         assert!(engine.evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn measured_peak_is_not_hidden_by_the_30fps_cap_filter() {
+        let mut input = base_input();
+        input.system.fps = Some(30.0);
+        input.system.frame_time_ms = Some(33.3);
+        input.system.frame_time_p95_ms = Some(34.0);
+        input.system.frame_time_max_ms = Some(100.0);
+        input.system.stutter_spike = true;
+        input.system.gpu_pct = Some(16.0);
+        input.system.cpu_pct = Some(19.0);
+        input.system.any_frame_data = true;
+        input.system.any_hardware_data = true;
+        let incident = classify(&input, &DiagnosisConfig::default()).expect("measured hitch");
+        assert_eq!(incident.classification, Classification::FramePacing);
     }
 
     #[test]

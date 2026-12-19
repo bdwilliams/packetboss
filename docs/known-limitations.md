@@ -1,41 +1,47 @@
 # Known limitations — Gaming Intelligence and Replays
 
-## Implemented now
+This describes the implementation, not hardware validation. Windows is the primary platform. See [the roadmap](roadmap.md) for planned work and [frame capture setup](frame-capture.md) for PresentMon requirements.
 
-- Deterministic real-time lag diagnosis with grouping, sticky recovered banners, and expandable evidence
-- Personal baselines and server reputation stores (local JSON)
-- Telemetry replay bookmarks (Save Replay + Windows F8 hotkey)
-- Replays gallery page (telemetry clips)
-- Live reputation / recording / bandwidth panels
-- Live System Health strip + system bottleneck classifications in diagnosis
-- Windows CPU total + PacketBoss self CPU sampling; adaptive idle vs match cadence
-- Settings toggles for video capture (opt-in) and auto-incident bookmarks
-- Windows hardware encoder detection (NVENC / AMF / QSV)
+## Implemented
 
-## Not finished / partial
+- Deterministic lag diagnosis with grouped incidents, confidence, recoveries, and expandable evidence.
+- Local personal baselines and server reputation; session review, telemetry bookmarks, and ISP case-package export.
+- Windows F8 and Save Replay bookmarks, plus automatic incident bookmarks.
+- Windows CPU totals and PacketBoss CPU sampling, system memory/commit metrics, and adaptive idle/match sampling.
+- Windows PDH GPU-engine counters (game PID when available, otherwise system), adapter VRAM counters, and physical-disk activity/latency. These are counter-based measurements, not vendor temperature or power telemetry; physical-disk counters are system aggregates, not attribution to the game drive.
+- CoD OCR FPS and VRAM, with best-effort RTSS fallback for FPS/frame time. OCR reciprocal-FPS frame time is explicitly an estimate, not individual frame capture.
+- Optional PresentMon 2.x console capture for the detected CoD PID during active matches: measured application present intervals, one-second mean FPS/frame time and peak frame interval, five-second p95 and 1%/0.1% lows. Fresh PresentMon data takes precedence over OCR/RTSS; missing or stale capture falls back honestly. Lows require at least 100/1,000 frames respectively. Setup and metric definitions: [frame-capture.md](frame-capture.md).
+- Opt-in Windows FFmpeg rolling desktop capture and MP4 clip export, with hardware encoder discovery (NVENC/AMF/QSV). FFmpeg must be installed separately. Capture uses GDI desktop grab, has no audio, and currently caps capture at 30 FPS / 8 Mbps.
+- Replay video player with telemetry HUD presets and time-based overlay lookup. Telemetry-only bookmarks also render a HUD; exact video/event alignment remains a limitation below.
+- Cloudflare download/upload capacity baseline. This is a speedtest, not passive bandwidth attribution or a loaded-latency test.
 
-| Area | Status |
-|------|--------|
-| PresentMon frame-time / FPS / 1% lows | Not connected; strip shows unavailable |
-| AMD ADLX / NVIDIA NVML / Intel GPU telemetry | Future backends; not linked yet |
-| Per-process game CPU/GPU/disk attribution | Scaffold only |
-| Disk active time / latency collectors | Unavailable until counter backend lands |
-| Native rolling gameplay video (WGC + MF) | Scaffold only; does not write MP4 yet |
-| Synchronized video player + overlays (network/system/full presets) | Not shipped; telemetry JSON includes system fields for sync |
-| Burned-in overlay export | Not shipped |
-| Per-application Windows bandwidth | Totals/process rows scaffolding; live rates not fully sampled yet |
-| Router device bandwidth | Not wired through SSH enrichment yet |
-| macOS/Linux global hotkey | Windows-first (`GetAsyncKeyState`) |
-| FPS impact benchmarks (incl. RX 9070 XT / 9800X3D) | Requires PresentMon + capture pipeline + hardware validation |
-| Sample gameplay replay artifact | Blocked on capture pipeline |
+## Partial or unavailable
 
-## Honest measurement rules (preserved)
+| Area | Current limitation |
+|------|--------------------|
+| PresentMon deployment and validation | External console executable is not bundled or downloaded automatically. Capture currently targets the cached CoD PID only. Requires suitable ETW permissions. Live CoD behavior, overhead, and anti-cheat coexistence need Windows validation; Linux cross-checks cannot establish them. |
+| Frame measurement scope | App present intervals are not display latency, GPU execution time, displayed FPS, or frame-generation counts. Dominant swap-chain selection is a heuristic. Per-frame history is bounded in memory; bookmarks save sampled aggregates/source, not the full raw PresentMon trace. ETW and stdout buffering can delay observations. |
+| FPS/frame-time fallbacks | OCR FPS cannot resolve individual stutters. RTSS support is best effort and does not provide the PresentMon rolling percentile history. |
+| Vendor hardware sensors | AMD ADLX, NVIDIA NVML, Intel telemetry, temperatures, effective clocks, power, and throttle flags are not connected. |
+| Process attribution | Game CPU, game memory, per-process disk activity, and background-process interference collectors are incomplete. GPU-engine attribution is already implemented when a game PID is known. |
+| Storage | Disk activity and latency exist; queue depth, throughput, free space, and game-drive attribution are not fully collected. |
+| Passive bandwidth | Windows totals currently return placeholder zeros and process rows are empty. They must not be read as evidence that the network is idle. Per-process rates and router-device rates remain unfinished. |
+| Native gameplay capture | The WGC/Media Foundation backend remains a scaffold. Working MP4 capture uses FFmpeg instead. Exclusive-fullscreen capture reliability and FPS impact need hardware testing. |
+| Replay alignment and post-event capture | Player/overlay plumbing exists, but exact alignment is not established. The bookmark path saves the available buffer immediately; the configured post-event duration is not a guarantee that future telemetry/video is appended. |
+| Burned-in overlays | HUD presets render in the app; exporting video with the overlay burned in is not implemented. |
+| Sharing privacy | ISP case packages copy reports and replay folders. Automatic IP/hostname redaction is not implemented; review exports before sharing. |
+| Hotkeys | F8 works on Windows. Settings remapping and macOS/Linux global hotkeys are not implemented. |
+| Updates | Check for updates opens the installer download or release page; it does not install an update in the app. |
+| macOS/Linux parity | Path monitoring and packaged builds exist; Windows OCR, PresentMon, system collectors, and gameplay capture do not imply equivalent support on other platforms. |
+| Performance validation | Representative gaming-system overhead measurements and a validated sample gameplay replay are still needed. |
 
-- Game OCR is never substituted for independent latency
-- Missing/stale measurements stay labeled unavailable
-- Nonresponsive game servers are not treated as probe loss
-- High bandwidth alone does not classify congestion without supporting signals
-- High CPU/GPU utilization alone does not classify a bottleneck without frame-time impact
-- Thermal/shader/power causes require supporting evidence
-- Video capture remains local and opt-in; microphone defaults off
-- PacketBoss never injects into games or inspects game memory
+## Measurement rules
+
+- Game OCR is never substituted for independent network latency.
+- Missing/stale measurements remain unavailable; placeholders are not observations.
+- A server ignoring ICMP is not evidence of gameplay packet loss.
+- Intermediate-hop ICMP loss alone does not establish forwarding loss.
+- Bandwidth usage alone does not prove congestion; high utilization alone does not establish a CPU/GPU bottleneck.
+- Thermal, shader, and power explanations require supporting evidence.
+- Video capture remains local and opt-in. The current FFmpeg path captures no microphone or system audio.
+- PacketBoss does not inject into games or inspect game memory; PresentMon uses external ETW collection.

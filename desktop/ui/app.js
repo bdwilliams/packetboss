@@ -890,7 +890,7 @@ function applyPayload(data) {
   // Push rolling 1 Hz history for sparklines + Experience Timeline lanes
   const sys = data.system_health || {};
   pushHistory(liveHistory.fps, parseNum(sys.fps));
-  pushHistory(liveHistory.ft, parseNum(sys.frame_time));
+  pushHistory(liveHistory.ft, parseNum(sys.frame_time_max) ?? parseNum(sys.frame_time));
   pushHistory(liveHistory.gpu, parseNum(sys.gpu));
   pushHistory(liveHistory.cpu, parseNum(sys.cpu));
   pushHistory(liveHistory.ping, parseNum(gr.primary));
@@ -1110,6 +1110,14 @@ function renderSystemHealth(strip, detail) {
   const tones = strip.tones || {};
   setMetric("sys-fps", strip.fps, tones.fps);
   setMetric("sys-frame-time", strip.frame_time, tones.frame_time);
+  const measuredFrames = strip.frame_source === "PresentMon app presents";
+  setText("sys-frame-label", measuredFrames ? "Frame avg (1 s)" : "Frame estimate");
+  setText("sys-frame-stats", `1% low ${strip.low_1pct || "—"} · p95 ${strip.frame_time_p95 || "—"}`);
+  setText("sys-frame-source", strip.frame_source || "No frame telemetry");
+  const frameSource = $("sys-frame-source");
+  if (frameSource) frameSource.title = strip.frame_capture_status || "";
+  const frameStats = $("sys-frame-stats");
+  if (frameStats) frameStats.title = "Five-second window. 1% low is 1000 divided by the mean of the slowest 1% of app present intervals (at least 100 frames). p95 is the 95th percentile frame interval. The timeline uses the one-second maximum when available.";
   setMetric("sys-cpu", strip.cpu, tones.cpu);
   setMetric("sys-gpu", strip.gpu, tones.gpu);
   setMetric("sys-vram", strip.vram, tones.vram);

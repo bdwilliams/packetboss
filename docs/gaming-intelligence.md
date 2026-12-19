@@ -15,6 +15,7 @@ PacketBoss extends network monitoring with local gaming intelligence: explainabl
 | Baselines | `desktop/src/intelligence/baselines.rs` | Game vs independent metrics kept separate |
 | Server reputation | `desktop/src/intelligence/reputation.rs` | Endpoint / IP / region scopes |
 | Bandwidth | `desktop/src/intelligence/bandwidth.rs` | Optional; never auto-kills processes |
+| Frame capture | `desktop/src/intelligence/frame_capture.rs` | Optional Windows PresentMon console collector; [setup and definitions](frame-capture.md) |
 | System performance | `desktop/src/intelligence/system_perf.rs` | CPU/RAM now; FPS/GPU/vendor backends optional |
 | Telemetry replay | `desktop/src/intelligence/replay.rs` | Rolling buffer + clip metadata |
 | Windows capture | `desktop/src/intelligence/capture_windows.rs` | WGC/MF scaffold; hardware encoder detection |
@@ -63,19 +64,19 @@ Recordings and telemetry are not uploaded.
 
 Default **F8** (Windows `GetAsyncKeyState`) bookmarks the rolling telemetry window while a game is focused. Configurable via `ReplayConfig.hotkey` (UI wiring for remapping is Settings follow-up).
 
-## Video capture status
+## Capture status
 
-- Interface: `CaptureBackend` (start/stop rolling, save clip, health, encoder probe)
-- Native Windows backend detects NVENC / AMD AMF / Intel QSV
-- Hardware encoding preferred; software encoding is not silently enabled
-- Rolling WGC/MF encode pipeline is scaffolded but not fully wired; telemetry bookmarks work today
-- OBS WebSocket remains optional future integration; not required
+- Telemetry bookmarks and the in-app video/HUD player are implemented.
+- Windows FFmpeg desktop capture writes rolling MP4 segments and clips when explicitly enabled and FFmpeg/hardware encoding are available; audio is disabled.
+- Native WGC/Media Foundation capture remains a scaffold. Exact video/telemetry alignment and post-event completion still need work.
+- Optional PresentMon captures application frame intervals independently of CoD OCR. Fresh measured data wins; estimates stay labeled. See [setup](frame-capture.md).
+- See [known limitations](known-limitations.md) for current collector and capture gaps and [the roadmap](roadmap.md) for planned work.
 
 ## Privacy
 
 - Gameplay capture must be explicitly enabled
 - Microphone defaults off
-- Exports should redact IPs/hostnames when sharing (export pipeline Phase 6)
+- Automatic IP/hostname redaction is not implemented; review reports and replay folders before sharing
 - Incomplete or unavailable measurements are labeled; never fabricated
 
 ## Tests

@@ -49,6 +49,7 @@ pub struct FrameMetrics {
     pub low_01pct: MetricSample,
     pub frame_time_ms: MetricSample,
     pub frame_time_p95_ms: MetricSample,
+    pub frame_time_max_ms: MetricSample,
     pub stutter_count: MetricSample,
     pub dropped_frames: MetricSample,
     pub present_latency_ms: MetricSample,
@@ -144,6 +145,7 @@ pub struct SelfMetrics {
 #[serde(default)]
 pub struct SystemSnapshot {
     pub in_match: bool,
+    pub frame_capture_status: String,
     pub frames: FrameMetrics,
     pub cpu: CpuMetrics,
     pub gpu: GpuMetrics,
@@ -161,6 +163,11 @@ pub struct SystemSnapshot {
 pub struct SystemHealthStrip {
     pub fps: String,
     pub frame_time: String,
+    pub frame_source: String,
+    pub frame_capture_status: String,
+    pub frame_time_p95: String,
+    pub frame_time_max: String,
+    pub low_1pct: String,
     pub cpu: String,
     pub gpu: String,
     pub vram: String,
@@ -187,6 +194,7 @@ pub struct SystemSignals {
     pub fps: Option<f64>,
     pub frame_time_ms: Option<f64>,
     pub frame_time_p95_ms: Option<f64>,
+    pub frame_time_max_ms: Option<f64>,
     pub stutter_spike: bool,
     pub cpu_pct: Option<f64>,
     pub game_cpu_pct: Option<f64>,
@@ -224,6 +232,7 @@ impl SystemSnapshot {
             fps: self.frames.fps.value,
             frame_time_ms: self.frames.frame_time_ms.value,
             frame_time_p95_ms: self.frames.frame_time_p95_ms.value,
+            frame_time_max_ms: self.frames.frame_time_max_ms.value,
             stutter_spike: stutter,
             cpu_pct: self.cpu.total_pct.value,
             game_cpu_pct: self.cpu.game_pct.value,
@@ -304,6 +313,16 @@ impl SystemSnapshot {
         SystemHealthStrip {
             fps: fmt(&self.frames.fps, 0),
             frame_time: fmt(&self.frames.frame_time_ms, 1),
+            frame_source: self
+                .frames
+                .frame_time_ms
+                .source
+                .clone()
+                .unwrap_or_else(|| "No frame telemetry".into()),
+            frame_capture_status: self.frame_capture_status.clone(),
+            frame_time_p95: fmt(&self.frames.frame_time_p95_ms, 1),
+            frame_time_max: fmt(&self.frames.frame_time_max_ms, 1),
+            low_1pct: fmt(&self.frames.low_1pct, 0),
             cpu: fmt(&self.cpu.total_pct, 0),
             gpu: fmt(&self.gpu.engine_pct, 0),
             vram: fmt(&self.gpu.vram_pressure_pct, 0),
@@ -328,13 +347,19 @@ pub struct SystemPerfMonitor {
     latest: SystemSnapshot,
     last_tick: Option<Instant>,
     last_idle_tick: Option<Instant>,
+    #[cfg(windows)]
     cpu_prev: Option<(u64, u64)>,
+    #[cfg(windows)]
     self_prev: Option<(u64, u64, Instant)>,
     overhead_ms: VecDeque<f64>,
     match_active: bool,
-    /// Prefer CoD HUD OCR for FPS / game VRAM when fresh.
+    frame_capture: super::frame_capture::FrameCapture,
+    /// CoD HUD OCR is the FPS fallback; VRAM stays independently sourced.
+    #[cfg(windows)]
     game_fps: Option<f64>,
+    #[cfg(windows)]
     game_vram_pct: Option<f64>,
+    #[cfg(windows)]
     game_vram_mb: Option<f64>,
     game_pid: Option<u32>,
     #[cfg(windows)]
@@ -346,10 +371,12 @@ impl SystemPerfMonitor {
         self.match_active = active;
     }
 
+    #[cfg(windows)]
     pub fn set_game_pid(&mut self, pid: Option<u32>) {
         self.game_pid = pid;
     }
 
+    #[cfg(windows)]
     pub fn set_game_overlay(
         &mut self,
         fps: Option<f64>,
@@ -402,7 +429,6 @@ fn sample_system(monitor: &mut SystemPerfMonitor) -> SystemSnapshot {
     }
     #[cfg(not(windows))]
     {
-        let _ = monitor;
         snap.cpu.total_pct =
             MetricSample::unavailable("%", "CPU sampling not implemented on this platform yet");
         snap.memory.used_pct =
@@ -411,11 +437,20 @@ fn sample_system(monitor: &mut SystemPerfMonitor) -> SystemSnapshot {
             .push("System collectors prioritize Windows first.".into());
     }
 
+    if let Some(frames) = monitor
+        .frame_capture
+        .sample(monitor.game_pid, monitor.match_active)
+    {
+        snap.backends.push("presentmon".into());
+        snap.frames = frames;
+    }
+    snap.frame_capture_status = monitor.frame_capture.status().into();
+
     if !snap.frames.fps.available {
         snap.frames.fps =
             MetricSample::unavailable("fps", "Enable CoD HUD FPS (or RTSS) for Live strip FPS");
         snap.frames.frame_time_ms =
-            MetricSample::unavailable("ms", "Frame time derives from CoD OCR FPS or RTSS");
+            MetricSample::unavailable("ms", "No fresh frame capture or FPS estimate");
         snap.frames.avg_fps = snap.frames.fps.clone();
         snap.frames.low_1pct =
             MetricSample::unavailable("fps", "1% lows require frame-time history");
@@ -520,13 +555,14 @@ fn sample_windows(monitor: &mut SystemPerfMonitor, snap: &mut SystemSnapshot) {
         }
     }
 
-    // CoD top-bar OCR wins for FPS / game VRAM when present.
+    // OCR and RTSS are fallbacks; fresh PresentMon intervals replace these later.
     if let Some(fps) = monitor.game_fps.filter(|v| *v >= 1.0) {
         snap.backends.push("cod-ocr-fps".into());
         snap.frames.fps = MetricSample::measured(fps, "fps", "CoD OCR");
         snap.frames.avg_fps = snap.frames.fps.clone();
         // Derived instantaneous frame time from OCR FPS (milliseconds).
-        snap.frames.frame_time_ms = MetricSample::measured(1000.0 / fps, "ms", "CoD OCR");
+        snap.frames.frame_time_ms =
+            MetricSample::measured(1000.0 / fps, "ms", "CoD OCR · derived from FPS");
     } else if let Some((fps, frame_ms)) = sample_rtss_fps() {
         snap.backends.push("rtss-shared-memory".into());
         snap.frames.fps = MetricSample::measured(fps, "fps", "RTSS");

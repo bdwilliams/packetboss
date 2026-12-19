@@ -444,6 +444,7 @@ struct Dashboard {
     bandwidth: intelligence::bandwidth::BandwidthMonitor,
     system_perf: intelligence::system_perf::SystemPerfMonitor,
     replays: intelligence::replay::ReplayController,
+    #[cfg(windows)]
     hotkey_f8_down: bool,
 }
 
@@ -743,6 +744,7 @@ impl Dashboard {
                 }
                 ctrl
             },
+            #[cfg(windows)]
             hotkey_f8_down: false,
         };
         if let Some(root) = workspace.as_deref() {
@@ -1567,7 +1569,8 @@ impl Dashboard {
         {
             // Reuse the cached CoD PID — a full process snapshot every tick
             // starved auto-detect / OCR drain on the UI thread.
-            self.system_perf.set_game_pid(self.cod_pid);
+            self.system_perf
+                .set_game_pid(self.cod_pid.filter(|_| self.session_supports_overlay_ocr()));
             // Keep OCR FPS/VRAM on the strip whenever samples are fresh — gating on
             // MatchActive left FPS/Frame blank under the health bar during join-in.
             self.system_perf.set_game_overlay(
@@ -1596,6 +1599,16 @@ impl Dashboard {
                 upload_mbps: input.upload_mbps,
                 fps: input.system.fps,
                 frame_time_ms: input.system.frame_time_ms,
+                frame_source: self
+                    .system_perf
+                    .snapshot()
+                    .frames
+                    .frame_time_ms
+                    .source
+                    .clone(),
+                frame_time_max_ms: self.system_perf.snapshot().frames.frame_time_max_ms.value,
+                frame_time_p95_ms: input.system.frame_time_p95_ms,
+                low_1pct_fps: self.system_perf.snapshot().frames.low_1pct.value,
                 cpu_pct: input.system.cpu_pct,
                 gpu_pct: input.system.gpu_pct,
                 vram_pressure_pct: input.system.vram_pressure_pct,
@@ -2182,6 +2195,7 @@ impl Dashboard {
         Some(sum / self.match_ping_ms.len() as f64)
     }
 
+    #[cfg(windows)]
     fn record_match_ping(&mut self, ms: f64) {
         if !(0.0..=9_999.0).contains(&ms) {
             return;
@@ -2639,6 +2653,7 @@ impl Dashboard {
             .is_some_and(|game| game.supports_overlay_ocr())
     }
 
+    #[cfg(windows)]
     pub(crate) fn session_uses_packet_monitor(&self) -> bool {
         self.session_adapter()
             .is_some_and(|game| game.uses_packet_monitor())
@@ -2674,6 +2689,7 @@ impl Dashboard {
             .unwrap_or("Game")
     }
 
+    #[cfg(windows)]
     fn overlay_ocr_game_name(&self) -> &'static str {
         games::adapters_where(|game| game.supports_overlay_ocr())
             .first()
@@ -2932,7 +2948,7 @@ impl Dashboard {
         });
     }
 
-    fn match_is_active(&self, now: Timestamp) -> bool {
+    fn match_is_active(&self, _now: Timestamp) -> bool {
         if self.manual_cod_match {
             return true;
         }
@@ -2941,11 +2957,11 @@ impl Dashboard {
         }
         #[cfg(windows)]
         {
-            if self.cod_hud_session && !self.cod_match_quiet(now) {
+            if self.cod_hud_session && !self.cod_match_quiet(_now) {
                 return true;
             }
             // Lobby / post-match OCR must not keep "match active" from telemetry alone.
-            if self.cod_session_phase(now).blocks_match_start() {
+            if self.cod_session_phase(_now).blocks_match_start() {
                 return false;
             }
         }
@@ -3950,6 +3966,7 @@ impl eframe::App for Dashboard {
     }
 }
 
+#[cfg(windows)]
 fn passive_traffic(observations: &[Endpoint], target: Option<&Endpoint>, end: Timestamp) -> String {
     let Some(target) = target else {
         return "Server unconfirmed".into();
@@ -4017,6 +4034,7 @@ pub(crate) fn network_check_counts(probes: &[Probe], end: Timestamp) -> [(usize,
     counts
 }
 
+#[cfg(windows)]
 fn network_check_labels(probes: &[Probe], end: Timestamp) -> [(&'static str, String); 3] {
     let counts = network_check_counts(probes, end);
     std::array::from_fn(|i| {

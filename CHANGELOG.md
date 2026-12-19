@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add optional Windows PresentMon frame capture for active CoD matches, measured frame intervals, p95/1% lows, source/status labels, and frame-peak telemetry; update limitations and record the product roadmap.
+
 - Validate release packaging, checksums, notes, and GitHub CLI arguments in PR checks before a release tag is pushed.
 
 ## [3.0.0] - 2026-12-18

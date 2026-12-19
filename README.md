@@ -92,7 +92,7 @@ Assets load same-origin inside the WebView (Windows uses `https://packetboss.loc
 - **Link capacity** is TCP throughput to Cloudflare, not game UDP path health. Run it outside a match: it briefly saturates your connection and can use up to about 625 MB on fast links.
 - **Current server** combines the likely endpoint, estimated location, and observation source (local sockets, Packet Monitor, or optional router conntrack).
 
-See [docs/known-limitations.md](docs/known-limitations.md) for capture and OCR caveats, and [docs/gaming-intelligence.md](docs/gaming-intelligence.md) for diagnosis details.
+See [known limitations](docs/known-limitations.md), [PresentMon frame capture setup](docs/frame-capture.md), [diagnosis details](docs/gaming-intelligence.md), and the [roadmap](docs/roadmap.md).
 
 ## Router SSH setup (optional)
 
