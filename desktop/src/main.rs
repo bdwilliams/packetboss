@@ -754,7 +754,7 @@ impl Dashboard {
             if let Some(cap) = intelligence::link_capacity::load(root) {
                 app.speedtest_status = cap.summary();
                 app.bandwidth
-                    .set_link_capacity_mbps(Some(cap.capacity_mbps()));
+                    .set_link_capacity_mbps(Some(cap.download_mbps), cap.upload_mbps);
                 app.link_capacity = Some(cap);
             }
         }
@@ -886,8 +886,10 @@ impl Dashboard {
                     Ok(intelligence::link_capacity::SpeedtestUpdate::Done(Ok(baseline))) => {
                         keep = false;
                         self.speedtest_progress_pct = None;
-                        self.bandwidth
-                            .set_link_capacity_mbps(Some(baseline.capacity_mbps()));
+                        self.bandwidth.set_link_capacity_mbps(
+                            Some(baseline.download_mbps),
+                            baseline.upload_mbps,
+                        );
                         self.speedtest_status = baseline.summary();
                         self.message = baseline.summary();
                         if let Some(root) = &self.workspace {
@@ -1561,7 +1563,6 @@ impl Dashboard {
 
     fn tick_intelligence(&mut self, time: Timestamp) {
         self.poll_replay_hotkey();
-        self.bandwidth.tick();
         let match_active = self.match_is_active_for_api(time);
         #[cfg(windows)]
         let collectors_match = if self.session_supports_overlay_ocr() {
@@ -1582,13 +1583,13 @@ impl Dashboard {
                 .candidate
                 .as_ref()
                 .or_else(|| self.auto_session.as_ref().map(|session| &session.endpoint));
-            self.system_perf.set_game_pid(
-                fresh_discovery
-                    .then(|| {
-                        session::frame_capture_pid(&self.local_discovery, self.game_profile, target)
-                    })
-                    .flatten(),
-            );
+            let game_pid = fresh_discovery
+                .then(|| {
+                    session::frame_capture_pid(&self.local_discovery, self.game_profile, target)
+                })
+                .flatten();
+            self.system_perf.set_game_pid(game_pid);
+            self.bandwidth.set_game_pid(game_pid);
             if self.session_supports_overlay_ocr() {
                 self.system_perf.set_game_overlay(
                     self.cod_ocr_latest.fps(time),
@@ -1599,11 +1600,13 @@ impl Dashboard {
                 self.system_perf.set_game_overlay(None, None, None);
             }
         }
+        self.bandwidth.tick();
         self.system_perf.tick();
         if let Some(root) = self.workspace.clone() {
             self.replays.sync_capture(match_active, &root);
         }
         let input = intelligence::snapshot_input(self, time);
+        let bandwidth = self.bandwidth.snapshot().unwrap_or_default();
         self.replays
             .push_sample(intelligence::replay::TelemetrySample {
                 t_mono_ms: 0,
@@ -1617,6 +1620,8 @@ impl Dashboard {
                 jitter_ms: input.jitter_ms,
                 download_mbps: input.download_mbps,
                 upload_mbps: input.upload_mbps,
+                bandwidth_adapter: bandwidth.adapter,
+                bandwidth_processes: bandwidth.processes.into_iter().take(8).collect(),
                 fps: input.system.fps,
                 frame_time_ms: input.system.frame_time_ms,
                 frame_source: self

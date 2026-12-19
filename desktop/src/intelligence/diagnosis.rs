@@ -456,7 +456,7 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             .top_bandwidth_process
             .as_deref()
             .unwrap_or("background traffic");
-        let detail = format!("Estimated utilization {pct:.0}% ({proc})");
+        let detail = format!("PC adapter traffic ≈ {pct:.0}% of the measured directional speedtest reference ({proc}); LAN/VPN traffic can be included");
         if congestion_signal {
             supporting.push(EvidenceItem::measured("bandwidth", detail));
         } else if pct >= 40.0 {
@@ -474,10 +474,9 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
         && !router_bad
         && !(isp_bad && public_bad)
     {
-        let proc = input
-            .top_bandwidth_process
-            .clone()
-            .unwrap_or_else(|| "a background application".into());
+        let candidate = input.top_bandwidth_process.as_deref();
+        let attribution = candidate.map(|name| format!(" Largest attributed background app: {name}; this is a candidate, not a proven cause."))
+            .unwrap_or_else(|| " No background application can be identified from the current measurements.".into());
         (
             Classification::BandwidthCongestion,
             if game_impact {
@@ -488,9 +487,10 @@ fn classify(input: &DiagnosisInput, config: &DiagnosisConfig) -> Option<Incident
             Confidence::Medium,
             "POSSIBLE NETWORK CONGESTION".to_owned(),
             format!(
-                "{proc} bandwidth rose while latency or loss increased. High utilization alone is not proof — supporting path/game signals were present."
+                "High PC adapter traffic coincided with latency or loss; LAN/VPN traffic may be included.{attribution}"
             ),
-            Some(format!("Consider pausing {proc} uploads or downloads.")),
+            Some(candidate.map(|name| format!("Consider pausing {name} uploads or downloads to test the correlation."))
+                .unwrap_or_else(|| "Review per-app traffic before choosing an application to pause.".into())),
         )
     } else if router_bad && (isp_bad || public_bad || game_impact) {
         (
@@ -960,10 +960,21 @@ fn push_path_evidence(
 }
 
 fn utilization(input: &DiagnosisInput) -> Option<f64> {
-    let capacity = input.capacity_mbps.filter(|v| *v > 0.0)?;
-    let down = input.download_mbps.unwrap_or(0.0);
-    let up = input.upload_mbps.unwrap_or(0.0);
-    Some(((down.max(up)) / capacity) * 100.0)
+    let down = input
+        .download_mbps
+        .zip(input.capacity_mbps)
+        .filter(|(rate, capacity)| {
+            rate.is_finite() && *rate >= 0.0 && capacity.is_finite() && *capacity > 0.0
+        })
+        .map(|(rate, capacity)| rate / capacity * 100.0);
+    let up = input
+        .upload_mbps
+        .zip(input.upload_capacity_mbps)
+        .filter(|(rate, capacity)| {
+            rate.is_finite() && *rate >= 0.0 && capacity.is_finite() && *capacity > 0.0
+        })
+        .map(|(rate, capacity)| rate / capacity * 100.0);
+    down.into_iter().chain(up).max_by(f64::total_cmp)
 }
 
 fn count_true(flags: impl IntoIterator<Item = bool>) -> usize {
@@ -1125,6 +1136,28 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("OneDrive"));
+    }
+
+    #[test]
+    fn upload_pressure_uses_upload_baseline_and_never_invents_an_application() {
+        let mut input = base_input();
+        input.capacity_mbps = Some(1000.0);
+        input.upload_capacity_mbps = Some(20.0);
+        input.download_mbps = Some(1.0);
+        input.upload_mbps = Some(18.0);
+        assert_eq!(utilization(&input), Some(90.0));
+        assert!(classify(&input, &DiagnosisConfig::default()).is_none());
+        input.game_latency_ms = Some(90.0);
+        input.game_latency_baseline_ms = Some(28.0);
+        let incident = classify(&input, &DiagnosisConfig::default()).unwrap();
+        assert_eq!(incident.classification, Classification::BandwidthCongestion);
+        assert!(incident
+            .summary
+            .contains("No background application can be identified"));
+        input.upload_capacity_mbps = None;
+        assert_eq!(utilization(&input), Some(0.1));
+        input.download_mbps = None;
+        assert_eq!(utilization(&input), None);
     }
 
     #[test]

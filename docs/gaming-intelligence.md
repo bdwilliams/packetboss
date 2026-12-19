@@ -14,7 +14,7 @@ PacketBoss extends network monitoring with local gaming intelligence: explainabl
 | Real-time diagnosis | `desktop/src/intelligence/diagnosis.rs` | Deterministic rules; no external AI |
 | Baselines | `desktop/src/intelligence/baselines.rs` | Game vs independent metrics kept separate |
 | Server reputation | `desktop/src/intelligence/reputation.rs` | Endpoint / IP / region scopes |
-| Bandwidth | `desktop/src/intelligence/bandwidth.rs` | Optional; never auto-kills processes |
+| Bandwidth | `desktop/src/intelligence/bandwidth.rs`, `bandwidth_windows.rs` | Native Windows adapter counters + per-process TCP/UDP ETW; [measurement scopes](bandwidth.md) |
 | Frame capture | `desktop/src/intelligence/frame_capture.rs` | Optional Windows PresentMon console collector; [setup and definitions](frame-capture.md) |
 | System performance | `desktop/src/intelligence/system_perf.rs` | CPU/RAM now; FPS/GPU/vendor backends optional |
 | Telemetry replay | `desktop/src/intelligence/replay.rs` | Rolling buffer + clip metadata |

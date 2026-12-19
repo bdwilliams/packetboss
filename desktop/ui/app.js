@@ -1230,8 +1230,47 @@ function renderIntel(data, match) {
       hint.textContent = `${rec.hotkey || "F8"} bookmark`;
     }
   }
+  renderBandwidth(data.bandwidth);
+}
+
+function renderBandwidth(data) {
   const panel = $("bandwidth-panel");
-  if (panel) panel.hidden = true;
+  if (!panel) return;
+  panel.hidden = !data;
+  if (!data) return;
+  setText("bandwidth-summary", `PC bandwidth · Down ${data.download || "—"} · Up ${data.upload || "—"}${data.attribution_available ? "" : " · Apps unavailable"}`);
+  setText("bandwidth-scope", data.scope || "PC adapter unavailable");
+  setText("bandwidth-capacity", data.capacity_summary || "No speedtest reference yet. Run a speedtest in Settings outside a match.");
+  const reason = $("bandwidth-reason");
+  if (reason) {
+    reason.textContent = [data.reason, data.attribution_reason].filter(Boolean).join(" ");
+    reason.hidden = !reason.textContent;
+  }
+  const top = $("bandwidth-top");
+  if (top) {
+    top.textContent = data.top ? `Top observed background app: ${data.top}` : "";
+    top.hidden = !data.top;
+  }
+  const rows = $("bandwidth-rows");
+  if (!rows) return;
+  rows.replaceChildren();
+  for (const process of data.processes || []) {
+    const row = document.createElement("tr");
+    for (const text of [`${process.name}${process.is_game ? " (game)" : ""} · PID ${process.pid}`, process.download, process.upload]) {
+      const cell = document.createElement("td");
+      cell.textContent = text || "—";
+      row.append(cell);
+    }
+    rows.append(row);
+  }
+  if (!rows.children.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 3;
+    cell.textContent = data.attribution_available ? "No app traffic attributed in this interval." : "Application attribution unavailable — see status above.";
+    row.append(cell);
+    rows.append(row);
+  }
 }
 
 function renderEvidence(host, ev) {
