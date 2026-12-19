@@ -1004,16 +1004,25 @@ function initChartLayout() {
 }
 
 
+let lastPayloadText = "";
+
 async function poll() {
+  if (document.hidden) return;
   try {
     const response = await fetch(LIVE_URL, { cache: "no-store" });
     if (!response.ok) return;
-    const data = await response.json();
-    applyPayload(data);
+    const text = await response.text();
+    if (text === lastPayloadText) return;
+    lastPayloadText = text;
+    applyPayload(JSON.parse(text));
   } catch (_) {
     /* offline until host serves first snapshot */
   }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) void poll();
+});
 
 function wireControls() {
   const beginDrag = (event) => {
