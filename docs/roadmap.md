@@ -38,6 +38,20 @@ Remaining acceptance: validate Windows gdigrab capture overhead, fullscreen beha
 
 Allow labels such as Ethernet/Wi-Fi, VPN on/off, and QoS enabled/disabled. Compare latency distributions, loss, frame pacing, and incident frequency across comparable game/server conditions. Show sample counts and confounders instead of implying a controlled experiment.
 
+### 7. Multi-game adapters and per-game HUD OCR profiles
+
+Provisional adapters are registered for Fortnite, Destiny 2, ARC Raiders, and Counter-Strike 2 (alongside Call of Duty and Minecraft Java/Bedrock), with process-aware disambiguation for shared UDP ports. Remaining work: validate process names and live gameplay port ranges in real matches, then refactor the Windows OCR worker into per-game HUD profiles calibrated from real screenshots (starting with Counter-Strike 2's telemetry HUD) without changing Call of Duty behavior.
+
+Games to add after validation (no adapters yet; process names and ports are unconfirmed):
+
+- Valorant
+- Apex Legends
+- Rainbow Six Siege
+- Overwatch 2
+- Rocket League
+- Marvel Rivals
+- Battlefield 6
+
 ## Supporting improvements
 
 - Complete game-specific CPU/memory/disk attribution.

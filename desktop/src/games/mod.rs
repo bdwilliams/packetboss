@@ -3,17 +3,29 @@
 //! To add a game: implement [`GameAdapter`], add a module, and append `&YourAdapter` to [`ALL`].
 //! Detection, ports, process names, OCR capability, and quiet timing all flow from that registration.
 
+mod arc_raiders;
 mod call_of_duty;
+mod counter_strike;
+mod destiny2;
+mod fortnite;
 mod minecraft;
 
 use crate::monitor::GameProfile;
+use arc_raiders::ArcRaiders;
 use call_of_duty::CallOfDuty;
+use counter_strike::CounterStrike2;
+use destiny2::Destiny2;
+use fortnite::Fortnite;
 use minecraft::{MinecraftBedrock, MinecraftJava};
 use std::net::Ipv4Addr;
 
 pub const CALL_OF_DUTY: &str = "call-of-duty";
 pub const MINECRAFT_JAVA: &str = "minecraft-java";
 pub const MINECRAFT_BEDROCK: &str = "minecraft-bedrock";
+pub const FORTNITE: &str = "fortnite";
+pub const DESTINY_2: &str = "destiny-2";
+pub const ARC_RAIDERS: &str = "arc-raiders";
+pub const COUNTER_STRIKE_2: &str = "counter-strike-2";
 
 /// Everything PacketBoss needs to detect and monitor one supported game.
 pub trait GameAdapter: Send + Sync {
@@ -63,7 +75,15 @@ pub trait GameAdapter: Send + Sync {
 }
 
 /// Sole registration list. Append new adapters here only.
-pub static ALL: &[&dyn GameAdapter] = &[&CallOfDuty, &MinecraftJava, &MinecraftBedrock];
+pub static ALL: &[&dyn GameAdapter] = &[
+    &CallOfDuty,
+    &MinecraftJava,
+    &MinecraftBedrock,
+    &Fortnite,
+    &Destiny2,
+    &ArcRaiders,
+    &CounterStrike2,
+];
 
 pub fn adapter(id: &str) -> Option<&'static dyn GameAdapter> {
     ALL.iter().copied().find(|game| game.id() == id)
@@ -85,6 +105,26 @@ pub fn identify_socket(
     ALL.iter()
         .copied()
         .find(|game| game.matches_socket(proto, local_port, remote_port, custom_port))
+}
+
+/// Prefer the adapter whose process names match `process_name` (disambiguating shared ports
+/// such as UDP 3074 between Call of Duty and Destiny 2) before falling back to port-only match.
+pub fn identify_socket_for_process(
+    process_name: Option<&str>,
+    proto: &str,
+    local_port: u16,
+    remote_port: u16,
+    custom_port: u16,
+) -> Option<&'static dyn GameAdapter> {
+    if let Some(name) = process_name {
+        if let Some(game) = ALL.iter().copied().find(|game| {
+            process_belongs_to(name, *game)
+                && game.matches_socket(proto, local_port, remote_port, custom_port)
+        }) {
+            return Some(game);
+        }
+    }
+    identify_socket(proto, local_port, remote_port, custom_port)
 }
 
 pub fn interesting_socket(proto: &str, local_port: u16, remote_port: u16) -> bool {
@@ -158,7 +198,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_identifies_cod_and_minecraft_sockets() {
+    fn registry_identifies_all_supported_games_and_disambiguates_shared_ports() {
         assert_eq!(
             identify_socket("udp", 3074, 33791, 0).map(GameAdapter::id),
             Some(CALL_OF_DUTY)
@@ -168,8 +208,44 @@ mod tests {
             Some(MINECRAFT_JAVA)
         );
         assert_eq!(
-            identify_socket("udp", 19100, 19132, 19132).map(GameAdapter::id),
+            identify_socket("udp", 19100, 19132, 0).map(GameAdapter::id),
             Some(MINECRAFT_BEDROCK)
+        );
+        assert_eq!(
+            identify_socket("udp", 19100, 19133, 0).map(GameAdapter::id),
+            Some(MINECRAFT_BEDROCK)
+        );
+        assert_eq!(
+            identify_socket("udp", 55000, 9024, 0).map(GameAdapter::id),
+            Some(FORTNITE)
+        );
+        assert_eq!(
+            identify_socket("udp", 3097, 30000, 0).map(GameAdapter::id),
+            Some(DESTINY_2)
+        );
+        assert_eq!(
+            identify_socket_for_process(Some("destiny2.exe"), "udp", 3074, 30000, 0)
+                .map(GameAdapter::id),
+            Some(DESTINY_2)
+        );
+        assert_eq!(
+            identify_socket_for_process(Some("cod.exe"), "udp", 3074, 30000, 0)
+                .map(GameAdapter::id),
+            Some(CALL_OF_DUTY)
+        );
+        assert_eq!(
+            identify_socket("udp", 55000, 7777, 0).map(GameAdapter::id),
+            Some(ARC_RAIDERS)
+        );
+        assert_eq!(
+            identify_socket_for_process(Some("cs2.exe"), "udp", 55000, 27015, 0)
+                .map(GameAdapter::id),
+            Some(COUNTER_STRIKE_2)
+        );
+        assert_eq!(
+            identify_socket_for_process(Some("destiny2.exe"), "udp", 55000, 27015, 0)
+                .map(GameAdapter::id),
+            Some(DESTINY_2)
         );
         assert!(identify_socket("tcp", 52344, 443, 0).is_none());
     }
@@ -180,6 +256,10 @@ mod tests {
         assert!(ids.contains(&CALL_OF_DUTY));
         assert!(ids.contains(&MINECRAFT_JAVA));
         assert!(ids.contains(&MINECRAFT_BEDROCK));
+        assert!(ids.contains(&FORTNITE));
+        assert!(ids.contains(&DESTINY_2));
+        assert!(ids.contains(&ARC_RAIDERS));
+        assert!(ids.contains(&COUNTER_STRIKE_2));
         assert_eq!(profile_options().len(), 2 + ALL.len() + 2);
     }
 }

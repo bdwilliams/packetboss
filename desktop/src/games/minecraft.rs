@@ -72,7 +72,12 @@ impl GameAdapter for MinecraftBedrock {
         remote_port: u16,
         custom_port: u16,
     ) -> bool {
-        let expected = if custom_port == 0 { 19132 } else { custom_port };
-        proto == "udp" && remote_port == expected
+        if proto != "udp" {
+            return false;
+        }
+        if custom_port != 0 {
+            return remote_port == custom_port;
+        }
+        (19132..=19133).contains(&remote_port)
     }
 }

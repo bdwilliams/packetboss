@@ -260,7 +260,8 @@ fn parse_socket_endpoint(
     }
     let local_port = local.rsplit(':').next()?.parse().ok()?;
     let (address, remote_port) = parse_host_port(remote)?;
-    let game = match_game_socket(profile, port, proto, local_port, remote_port);
+    let process_name = parts.get(3).copied().filter(|s| !s.is_empty());
+    let game = match_game_socket(profile, port, process_name, proto, local_port, remote_port);
     if game.is_none() && !matches_profile_transport(profile, port, proto, local_port, remote_port) {
         return None;
     }
@@ -290,13 +291,20 @@ fn parse_host_port(value: &str) -> Option<(Ipv4Addr, u16)> {
 fn match_game_socket(
     profile: GameProfile,
     port: u16,
+    process_name: Option<&str>,
     proto: &str,
     local_port: u16,
     remote_port: u16,
 ) -> Option<GameProfile> {
     if profile == GameProfile::Automatic {
-        return crate::games::identify_socket(proto, local_port, remote_port, 0)
-            .map(|game| game.profile());
+        return crate::games::identify_socket_for_process(
+            process_name,
+            proto,
+            local_port,
+            remote_port,
+            0,
+        )
+        .map(|game| game.profile());
     }
     if let Some(game) = profile.adapter() {
         return game
