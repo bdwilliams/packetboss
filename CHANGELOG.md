@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-18
+
 - Stop frame-pacing incidents while the game window is not focused (the game drops to a background FPS cap), and only open them after the in-match HUD (ping and loss) has been sustained for 10 seconds, so lobby and menu frame dips stop appearing on the timeline.
 
 ## [3.1.0] - 2026-12-18
