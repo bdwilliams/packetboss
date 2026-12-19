@@ -21,6 +21,10 @@ use crate::glance;
 use crate::monitor::{self, Probe, Timestamp};
 use crate::Dashboard;
 
+/// Seconds of sustained in-match HUD (ping + loss) before frame-pacing incidents may open.
+#[cfg(windows)]
+const GAME_HUD_CONFIRM_SECONDS: i64 = 10;
+
 /// Build a diagnosis input snapshot from the live dashboard (~1 Hz).
 pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
     let window_secs = app.diagnosis.config.window.as_secs() as i64;
@@ -64,11 +68,28 @@ pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
         }));
     #[cfg(not(windows))]
     let pregame_ui = false;
+    // Frame-pacing incidents wait for a sustained in-match HUD when the game has OCR telemetry.
+    #[cfg(windows)]
+    let game_hud_confirmed = !app.session_supports_overlay_ocr()
+        || app.cod_hud.sustained_for(now, GAME_HUD_CONFIRM_SECONDS);
+    #[cfg(not(windows))]
+    let game_hud_confirmed = true;
+
+    let mut system = app.system_perf.snapshot().signals();
+    if app.game_unfocused {
+        // Alt-tabbed games drop to a background FPS cap; that is not a stall.
+        system.fps = None;
+        system.frame_time_ms = None;
+        system.frame_time_p95_ms = None;
+        system.frame_time_max_ms = None;
+        system.stutter_spike = false;
+    }
 
     DiagnosisInput {
         now: Some(now),
         match_active,
         pregame_ui,
+        game_hud_confirmed,
         game_latency_ms,
         game_loss_pct,
         game_fresh,
@@ -89,7 +110,7 @@ pub fn snapshot_input(app: &Dashboard, now: Timestamp) -> DiagnosisInput {
         endpoint: app.candidate.as_ref().map(|e| e.key()),
         game: Some(app.session_game().to_owned()),
         session_id: app.capture.as_ref().map(|c| c.stamp.clone()),
-        system: app.system_perf.snapshot().signals(),
+        system,
     }
 }
 

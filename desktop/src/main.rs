@@ -335,6 +335,8 @@ struct Dashboard {
     cod_running: Option<bool>,
     #[cfg(windows)]
     cod_pid: Option<u32>,
+    /// True while a different window owns focus than the detected game process.
+    game_unfocused: bool,
     #[cfg(windows)]
     last_cod_check: Option<Instant>,
     /// Debounce while Confirm would be offered — auto-join without requiring OCR.
@@ -623,6 +625,7 @@ impl Dashboard {
             cod_running: None,
             #[cfg(windows)]
             cod_pid: None,
+            game_unfocused: false,
             #[cfg(windows)]
             last_cod_check: None,
             #[cfg(windows)]
@@ -1603,6 +1606,7 @@ impl Dashboard {
                 .flatten();
             self.system_perf.set_game_pid(game_pid);
             self.bandwidth.set_game_pid(game_pid);
+            self.game_unfocused = Self::game_unfocused_now(game_pid);
             if self.session_supports_overlay_ocr() {
                 self.system_perf.set_game_overlay(
                     self.cod_ocr_latest.fps(time),
@@ -2987,6 +2991,27 @@ impl Dashboard {
         std::thread::spawn(move || {
             let _ = tx.send((ip, server::reverse_dns(ip)));
         });
+    }
+
+    /// True when a game PID is known and another window owns focus.
+    #[cfg(windows)]
+    fn game_unfocused_now(game_pid: Option<u32>) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        let Some(game_pid) = game_pid else {
+            return false;
+        };
+        let mut focused_pid = 0u32;
+        // SAFETY: GetForegroundWindow takes no arguments; the out-pointer is a valid u32.
+        unsafe {
+            let window = GetForegroundWindow();
+            if window.is_null() {
+                return false;
+            }
+            GetWindowThreadProcessId(window, &mut focused_pid);
+        }
+        focused_pid != 0 && focused_pid != game_pid
     }
 
     fn match_is_active(&self, _now: Timestamp) -> bool {

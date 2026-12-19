@@ -326,6 +326,8 @@ pub struct DiagnosisInput {
     pub match_active: bool,
     /// CoD OCR still says lobby / post-match UI (menus hitch; not gameplay).
     pub pregame_ui: bool,
+    /// In-match HUD (ping + loss) sustained long enough to trust in-match frame timing.
+    pub game_hud_confirmed: bool,
     pub game_latency_ms: Option<f64>,
     pub game_loss_pct: Option<f64>,
     pub game_fresh: bool,

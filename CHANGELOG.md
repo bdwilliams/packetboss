@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Stop frame-pacing incidents while the game window is not focused (the game drops to a background FPS cap), and only open them after the in-match HUD (ping and loss) has been sustained for 10 seconds, so lobby and menu frame dips stop appearing on the timeline.
+
 ## [3.1.0] - 2026-12-18
 
 - Move PC bandwidth off the bottom of Live into Session details with a compact footer chip, so Network Path and Experience Summary stay fully visible on a secondary monitor. Tighten the Performance card back to one detail line and shorten the footer chips to Path and Router.
