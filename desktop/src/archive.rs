@@ -91,10 +91,12 @@ pub fn stamps(root: &Path) -> Vec<String> {
     names
 }
 
+/// Polled every second while idle, so only the newest stamps are checked. A capture being
+/// written right now is always among the most recent, and stamps sort chronologically.
 pub fn current_external(root: &Path) -> Option<String> {
     let output = root.join("outputs");
     let work = root.join("work");
-    stamps(root).into_iter().find(|stamp| {
+    stamps(root).into_iter().take(5).find(|stamp| {
         if work.join(format!("monitor-entry-{stamp}.json")).is_file() {
             return false;
         }
